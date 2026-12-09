@@ -77,6 +77,10 @@ pub(super) fn download(asset: &Wallpaper, file: &mut fs::File) -> Result<(), Str
 }
 
 pub(super) fn client() -> Result<reqwest::blocking::Client, String> {
+    // Wallpaper downloads are off in this build.
+    if muelle_config::WEATHER_ONLY_ONLINE {
+        return Err("Wallpaper downloads are off in this build".into());
+    }
     reqwest::blocking::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())

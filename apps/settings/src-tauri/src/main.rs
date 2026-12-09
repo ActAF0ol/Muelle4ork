@@ -208,6 +208,10 @@ async fn check_update(
     app: tauri::AppHandle,
     pending: State<'_, PendingUpdate>,
 ) -> Result<Option<UpdateInfo>, String> {
+    // Updates are off in this build, so there is never one to install.
+    if muelle_config::WEATHER_ONLY_ONLINE {
+        return Ok(None);
+    }
     let update = app
         .updater()
         .map_err(|error| error.to_string())?
@@ -378,7 +382,7 @@ const UPDATE_ARG: &str = "--update";
 /// there is nothing to do or anything fails: the next try is tomorrow.
 async fn update_in_background(app: AppHandle) {
     let config = get_config();
-    let allowed = config.check_updates && config.auto_update;
+    let allowed = !muelle_config::WEATHER_ONLY_ONLINE && config.check_updates && config.auto_update;
     let found = match app.updater_builder().timeout(Duration::from_secs(60)) {
         // The installer starts the dock again; this app need not come back.
         builder if allowed => match builder.restart_after_install(false).build() {

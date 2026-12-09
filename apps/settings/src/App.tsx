@@ -54,6 +54,10 @@ import { SearchSection } from "./SearchSection";
 import { UpdateBanner } from "./UpdateBanner";
 import { WallpaperGallery } from "./WallpaperGallery";
 import { WeatherSettings } from "./WeatherSettings";
+
+/** Weather is this build's only online feature: no updates, AI usage,
+ * wallpaper picker or GitHub link (muelle_config::WEATHER_ONLY_ONLINE). */
+const WEATHER_ONLY_ONLINE = true;
 import { type Texts, LANGUAGE_OPTIONS, resolveLanguage, textsFor } from "./i18n";
 
 type UpdateState =
@@ -453,12 +457,16 @@ export function App() {
           ))}
         </nav>
         <footer className="sidebar-footer">
-          <button type="button" className="project-link" onClick={showProject}>
-            <SettingIcon name="star" size={20} />
-            <span><strong>{t.githubTitle}</strong><span>{t.githubStar}</span></span>
-            <SettingIcon name="external" size={12} />
-          </button>
-          {projectError ? <p className="project-error" role="alert">{t.githubError}</p> : null}
+          {WEATHER_ONLY_ONLINE ? null : (
+            <>
+              <button type="button" className="project-link" onClick={showProject}>
+                <SettingIcon name="star" size={20} />
+                <span><strong>{t.githubTitle}</strong><span>{t.githubStar}</span></span>
+                <SettingIcon name="external" size={12} />
+              </button>
+              {projectError ? <p className="project-error" role="alert">{t.githubError}</p> : null}
+            </>
+          )}
           <div className="sidebar-version"><span>Muelle</span><span>{version ? `v${version}` : ""}</span></div>
         </footer>
       </aside>
@@ -511,10 +519,12 @@ export function App() {
                   />
                 </SubRow>
               </Card>
-              <WallpaperGallery texts={t} onApplied={(image) => {
-                wallpaperRevision.current += 1;
-                setWallpaper(image);
-              }} />
+              {WEATHER_ONLY_ONLINE ? null : (
+                <WallpaperGallery texts={t} onApplied={(image) => {
+                  wallpaperRevision.current += 1;
+                  setWallpaper(image);
+                }} />
+              )}
             </>
           ) : section === "dock" ? (
             <>
@@ -828,7 +838,7 @@ export function App() {
                 <SubRow label={t.menuBarContent} stacked open={config.menuBar}>
                   <FeatureTiles label={t.menuBarContent} hideLabel>
                     <FeatureTile key="music" label={t.menuBarMusic} hint={t.menuBarMusicHint} preview={<MusicTilePreview />} checked={config.menuBarMusic} onChange={(menuBarMusic) => update({ menuBarMusic })} />
-                    <FeatureTile key="ai" label={t.aiUsage} hint={t.aiUsageHint} preview={<UsageTilePreview />} checked={config.aiUsage} onChange={(aiUsage) => update({ aiUsage })} />
+                    {WEATHER_ONLY_ONLINE ? null : <FeatureTile key="ai" label={t.aiUsage} hint={t.aiUsageHint} preview={<UsageTilePreview />} checked={config.aiUsage} onChange={(aiUsage) => update({ aiUsage })} />}
                     <FeatureTile key="accessories" label={t.accessoryBattery} hint={t.accessoryBatteryHint} preview={<AccessoriesTilePreview />} checked={config.accessoryBattery} onChange={(accessoryBattery) => update({ accessoryBattery })} />
                     <FeatureTile key="monitor" label={t.menuBarSystemMonitor} hint={t.menuBarSystemMonitorHint} preview={<MonitorTilePreview />} checked={config.menuBarSystemMonitor ?? false} onChange={(menuBarSystemMonitor) => update({ menuBarSystemMonitor })} />
                     <FeatureTile key="notifications" label={t.menuBarNotifications} hint={t.menuBarNotificationsHint} preview={<NotificationsTilePreview />} checked={config.menuBarNotifications ?? false} onChange={(menuBarNotifications) => update({ menuBarNotifications })} />
@@ -975,38 +985,40 @@ export function App() {
                   />
                 </Row>
               </Card>
-              <Card title={t.updates}>
-                <Row icon={<SettingIcon name="updates" />} label={t.checkUpdates} hint={t.checkUpdatesHint}>
-                  <Toggle
-                    label={t.checkUpdates}
-                    checked={config.checkUpdates}
-                    onChange={(checkUpdates) => update({ checkUpdates })}
-                  />
-                </Row>
-                <SubRow label={t.autoUpdate} hint={t.autoUpdateHint} open={config.checkUpdates}>
-                  <Toggle
-                    label={t.autoUpdate}
-                    checked={config.autoUpdate}
-                    onChange={(autoUpdate) => update({ autoUpdate })}
-                  />
-                </SubRow>
-                <Row icon={<SettingIcon name="updates" />} label={t.updatesNow} hint={updateHint(t, updateState, version)}>
-                  {waiting && updateState.kind !== "installing" ? (
-                    <button type="button" className="push push-primary" onClick={() => install(waiting)}>
-                      {t.updatesInstall}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="push"
-                      disabled={updateState.kind === "checking" || updateState.kind === "installing"}
-                      onClick={recheck}
-                    >
-                      {t.updatesCheck}
-                    </button>
-                  )}
-                </Row>
-              </Card>
+              {WEATHER_ONLY_ONLINE ? null : (
+                <Card title={t.updates}>
+                  <Row icon={<SettingIcon name="updates" />} label={t.checkUpdates} hint={t.checkUpdatesHint}>
+                    <Toggle
+                      label={t.checkUpdates}
+                      checked={config.checkUpdates}
+                      onChange={(checkUpdates) => update({ checkUpdates })}
+                    />
+                  </Row>
+                  <SubRow label={t.autoUpdate} hint={t.autoUpdateHint} open={config.checkUpdates}>
+                    <Toggle
+                      label={t.autoUpdate}
+                      checked={config.autoUpdate}
+                      onChange={(autoUpdate) => update({ autoUpdate })}
+                    />
+                  </SubRow>
+                  <Row icon={<SettingIcon name="updates" />} label={t.updatesNow} hint={updateHint(t, updateState, version)}>
+                    {waiting && updateState.kind !== "installing" ? (
+                      <button type="button" className="push push-primary" onClick={() => install(waiting)}>
+                        {t.updatesInstall}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="push"
+                        disabled={updateState.kind === "checking" || updateState.kind === "installing"}
+                        onClick={recheck}
+                      >
+                        {t.updatesCheck}
+                      </button>
+                    )}
+                  </Row>
+                </Card>
+              )}
               <Card>
                 <Row icon={<SettingIcon name="reset" />} label={t.reset} hint={confirmingReset ? t.resetConfirmHint : t.resetHint}>
                   <button

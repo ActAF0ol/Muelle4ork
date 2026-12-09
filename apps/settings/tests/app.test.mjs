@@ -195,23 +195,6 @@ test("desktop previews retry on focus and follow a changed Windows wallpaper", a
   } finally { cleanup(); }
 });
 
-test("a pending desktop preview cannot overwrite a new wallpaper chosen in Settings", async () => {
-  let finish;
-  const view = fixture("appearance", {}, undefined, { preview: () => new Promise((resolve) => { finish = resolve; }) });
-  const cleanup = await view.mount();
-  try {
-    const gallery = [...elements(view.body())].find((node) => typeof node.props.onApplied === "function");
-    assert.ok(gallery);
-    const chosen = "data:image/png;base64,CHOSEN";
-    gallery.props.onApplied(chosen);
-    finish("data:image/png;base64,OLD");
-    await settle();
-    const html = renderToStaticMarkup(view.body());
-    assert.ok(html.includes(chosen));
-    assert.ok(!html.includes("base64,OLD"));
-  } finally { cleanup(); }
-});
-
 test("each section renders only its own controls, in every language and visibility state", () => {
   const markers = { appearance: "themeHint", dock: "size", windows: "genie", menubar: "menuBarShow", search: "searchEnabledHint", system: "autostart" };
   for (const language of Object.keys(texts)) for (const menuBar of [true, false]) {
@@ -394,16 +377,16 @@ test("a late rotation snapshot cannot override a newer manual wallpaper choice",
   assert.equal(rotationToggle(view).props.checked, false);
 });
 
-test("the gallery bundles only offline previews and appears only inside Appearance", () => {
+test("this build shows no wallpaper picker, updates, AI usage or GitHub link", () => {
   for (const language of Object.keys(texts)) {
-    assert.equal(texts[language].wallpaperNames.length, wallpaperCount);
     for (const section of ["appearance", "dock", "windows", "menubar", "system"]) {
       const view = fixture(section, { language });
       const html = renderToStaticMarkup(view.body());
-      assert.equal((html.match(/class="wallpaper-choice"/g) ?? []).length, section === "appearance" ? wallpaperCount : 0);
-      if (section === "appearance") {
-        assert.equal((html.match(/loading="lazy"/g) ?? []).length, wallpaperCount);
-        assert.doesNotMatch(html, /https?:\/\//, "opening the gallery never loads remote images");
+      assert.equal((html.match(/class="wallpaper-choice"/g) ?? []).length, 0);
+      assert.doesNotMatch(html, /class="project-link"/);
+      const labels = [...elements(view.body())].filter((node) => "checked" in node.props).map((node) => node.props.label);
+      for (const hidden of [texts[language].checkUpdates, texts[language].autoUpdate, texts[language].aiUsage]) {
+        assert.ok(!labels.includes(hidden), `${section} must not offer ${hidden}`);
       }
       assert.deepEqual(view.wallpaperCalls, [], "rendering must never change the desktop");
     }
@@ -478,7 +461,7 @@ test("retired Windows status-item overrides expose no controls and create no sav
     try {
       const controls = [...elements(view.body())].filter((node) => "checked" in node.props);
       assert.deepEqual(controls.map((node) => node.props.label), [texts[language].menuBarShow,
-        texts[language].menuBarMusic, texts[language].aiUsage,
+        texts[language].menuBarMusic,
         texts[language].accessoryBattery, texts[language].menuBarSystemMonitor,
         texts[language].menuBarNotifications, texts[language].menuBarAllDisplays,
         texts[language].menuBarDimInactive, texts[language].islandHoverExpand, texts[language].musicVisualizer,
@@ -804,11 +787,11 @@ test("a queued newer choice wins over an earlier failed write", async () => {
     view.fire(32);
     await settle();
     view.change(texts.en.menuBarMusic, true);
-    view.change(texts.en.aiUsage, false);
+    view.change(texts.en.accessoryBattery, true);
     view.fire(32);
     rejectFirst(new Error("disk busy"));
     await settle();
-    assert.deepEqual(view.calls, [{ menuBarMusic: false }, { menuBarMusic: true, aiUsage: false }]);
+    assert.deepEqual(view.calls, [{ menuBarMusic: false }, { menuBarMusic: true, accessoryBattery: true }]);
     assert.equal(await view.close(), false);
     assert.equal(view.calls.length, 2, "the obsolete value must not be replayed on close");
   } finally { unmount(); }

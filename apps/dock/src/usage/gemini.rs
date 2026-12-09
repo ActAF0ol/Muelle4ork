@@ -107,6 +107,10 @@ pub(super) fn fetch_gemini_cli_at(client: &Client, path: &Path, endpoint: &str) 
 }
 
 pub(super) fn fetch_antigravity() -> Option<ProviderUsage> {
+    // AI usage is off in this build, including the local quota service.
+    if muelle_config::WEATHER_ONLY_ONLINE {
+        return None;
+    }
     let daemon = home()?.join(".gemini/antigravity/daemon");
     let mut files = fs::read_dir(daemon)
         .ok()?

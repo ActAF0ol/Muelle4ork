@@ -21,6 +21,12 @@ pub use search::*;
 
 pub const CURRENT_VERSION: u32 = 1;
 
+/// In this build weather is the only feature that goes online. Updates, AI
+/// provider usage and wallpaper downloads stay off: every configuration read
+/// or saved turns them off, and each of their network requests refuses to
+/// start.
+pub const WEATHER_ONLY_ONLINE: bool = true;
+
 /// Error reading or saving the configuration.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -119,7 +125,8 @@ pub struct Config {
     /// shows unless the window in front reaches under it. Settings offers it
     /// and `menu_bar_auto_hide` as one choice; auto-hide wins if both are on.
     pub menu_bar_smart_hide: bool,
-    /// Show supported AI providers' plan usage in the menu bar.
+    /// Show supported AI providers' plan usage in the menu bar. Always off
+    /// in this build.
     pub ai_usage: bool,
     /// Show what is playing (title, controls) in the menu bar. With this and
     /// `ai_usage` off there is no island at all (issue #28).
@@ -204,12 +211,11 @@ pub struct Config {
     pub mascot_break_reminder: bool,
     /// Settings asks GitHub Releases for a newer version when it opens. The
     /// only network access in Muelle, so it can be turned off.
-    /// Off by default in this fork: it only ever looks at this fork's
-    /// releases (see `tauri.conf.json`), never the original project's.
+    /// Always off in this build.
     pub check_updates: bool,
     /// With `check_updates`: once a day, while the user is away from the
     /// computer, new versions are downloaded and installed without asking.
-    /// Off by default in this fork.
+    /// Always off in this build.
     pub auto_update: bool,
     pub language: Language,
     /// The look of the dock, the menu bar and their menus and panels.
@@ -652,6 +658,11 @@ impl Config {
                     loc.latitude_e2 == city.latitude_e2 && loc.longitude_e2 == city.longitude_e2
                 })
         });
+        if WEATHER_ONLY_ONLINE {
+            self.check_updates = false;
+            self.auto_update = false;
+            self.ai_usage = false;
+        }
         self
     }
 
@@ -701,7 +712,7 @@ impl Default for Config {
             menu_bar: true,
             menu_bar_auto_hide: false,
             menu_bar_smart_hide: false,
-            ai_usage: true,
+            ai_usage: false,
             menu_bar_music: true,
             menu_bar_music_visualizer: false,
             menu_bar_island_style: IslandStyle::Notch,
@@ -1433,10 +1444,11 @@ mod tests {
         let config = load(&path).ok().flatten().unwrap_or_default();
         assert_eq!(config.icon_size, 56);
         assert!(config.show_indicators && config.show_recents && config.bounce_on_open);
-        // Like new installs, older files get no update checks in this fork.
+        // Like new installs, older files get no updates or AI usage here.
         assert!(!config.check_updates);
         assert!(!config.auto_update);
-        assert!(config.ai_usage);
+        assert!(!config.ai_usage);
+        assert!(config.weather);
         assert!(config.menu_bar_music);
         assert!(!config.accessory_battery);
         assert!(!config.show_minimized);
@@ -1472,12 +1484,21 @@ mod tests {
     }
 
     #[test]
-    fn load_should_read_turned_on_update_checks() {
-        let path = scratch("update-checks");
+    fn load_should_keep_everything_but_weather_offline() {
+        let path = scratch("weather-only-online");
         save(&path, &Config::default()).ok();
-        fs::write(&path, r#"{"checkUpdates":true,"autoUpdate":true}"#).ok();
+        fs::write(
+            &path,
+            r#"{"checkUpdates":true,"autoUpdate":true,"aiUsage":true,"weather":true}"#,
+        )
+        .ok();
         let config = load(&path).ok().flatten().unwrap_or_default();
-        assert!(config.check_updates && config.auto_update);
+        assert!(!config.check_updates && !config.auto_update && !config.ai_usage);
+        assert!(config.weather);
+        // Settings saves through `update_preferences`, which cannot turn them on.
+        let patch = serde_json::json!({"checkUpdates": true, "aiUsage": true});
+        let saved = update_preferences(&path, patch.as_object().cloned().unwrap_or_default());
+        assert!(saved.is_ok_and(|config| !config.check_updates && !config.ai_usage));
     }
 
     #[test]

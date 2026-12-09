@@ -277,6 +277,10 @@ pub(super) fn merge(previous: &mut ProviderUsage, fetched: ProviderUsage) {
 }
 
 pub(super) fn fetch_all() -> Snapshot {
+    // AI usage is off in this build.
+    if muelle_config::WEATHER_ONLY_ONLINE {
+        return unavailable_snapshot();
+    }
     let Ok(client) = Client::builder().timeout(Duration::from_secs(6)).build() else {
         return unavailable_snapshot();
     };
