@@ -204,9 +204,12 @@ pub struct Config {
     pub mascot_break_reminder: bool,
     /// Settings asks GitHub Releases for a newer version when it opens. The
     /// only network access in Muelle, so it can be turned off.
+    /// Off by default in this fork: it only ever looks at this fork's
+    /// releases (see `tauri.conf.json`), never the original project's.
     pub check_updates: bool,
     /// With `check_updates`: once a day, while the user is away from the
     /// computer, new versions are downloaded and installed without asking.
+    /// Off by default in this fork.
     pub auto_update: bool,
     pub language: Language,
     /// The look of the dock, the menu bar and their menus and panels.
@@ -730,8 +733,8 @@ impl Default for Config {
             mascot_character: MascotCharacter::Santa,
             mascot_always_visible: true,
             mascot_break_reminder: false,
-            check_updates: true,
-            auto_update: true,
+            check_updates: false,
+            auto_update: false,
             language: Language::Auto,
             appearance: Appearance::Auto,
             menu_bar_appearance: None,
@@ -1430,9 +1433,9 @@ mod tests {
         let config = load(&path).ok().flatten().unwrap_or_default();
         assert_eq!(config.icon_size, 56);
         assert!(config.show_indicators && config.show_recents && config.bounce_on_open);
-        assert!(config.check_updates);
-        // Files from before automatic updates get them, like new installs.
-        assert!(config.auto_update);
+        // Like new installs, older files get no update checks in this fork.
+        assert!(!config.check_updates);
+        assert!(!config.auto_update);
         assert!(config.ai_usage);
         assert!(config.menu_bar_music);
         assert!(!config.accessory_battery);
@@ -1469,12 +1472,12 @@ mod tests {
     }
 
     #[test]
-    fn load_should_read_turned_off_update_checks() {
-        let path = scratch("no-update-checks");
+    fn load_should_read_turned_on_update_checks() {
+        let path = scratch("update-checks");
         save(&path, &Config::default()).ok();
-        fs::write(&path, r#"{"checkUpdates":false}"#).ok();
+        fs::write(&path, r#"{"checkUpdates":true,"autoUpdate":true}"#).ok();
         let config = load(&path).ok().flatten().unwrap_or_default();
-        assert!(!config.check_updates);
+        assert!(config.check_updates && config.auto_update);
     }
 
     #[test]
