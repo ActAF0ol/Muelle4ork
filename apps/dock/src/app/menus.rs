@@ -64,8 +64,8 @@ pub(super) fn run_outside(outside: Outside) {
         Outside::ShowDesktop => launcher::show_desktop(),
         Outside::UnpinFromTaskbar(id) => submit(ShellAction::Unpin { id }),
         Outside::OpenJump { target, program } => submit(ShellAction::OpenJump { target, program }),
-        Outside::OpenSettings { weather, point } => submit(ShellAction::Settings {
-            weather,
+        Outside::OpenSettings { card, point } => submit(ShellAction::Settings {
+            card,
             point: (point.x, point.y),
         }),
         Outside::InputMenu { gfx, anchor, look } => {
@@ -534,6 +534,9 @@ impl App {
         if matches!(&target, MenuTarget::Clock) {
             return self.clock_command(command);
         }
+        if matches!(&target, MenuTarget::Camera) {
+            return self.camera_command(command, point);
+        }
         let MenuTarget::Entry {
             id,
             role,
@@ -550,7 +553,7 @@ impl App {
                 CMD_TASKBAR_SETTINGS => Ok(Some(Outside::Open("ms-settings:taskbar".into()))),
                 CMD_WINDOWS_SETTINGS => Ok(Some(Outside::Open("ms-settings:".into()))),
                 CMD_SETTINGS => Ok(Some(Outside::OpenSettings {
-                    weather: false,
+                    card: shell_work::SettingsCard::Any,
                     point,
                 })),
                 _ => Ok(None),
@@ -578,7 +581,7 @@ impl App {
                 None
             }
             CMD_SETTINGS => Some(Outside::OpenSettings {
-                weather: false,
+                card: shell_work::SettingsCard::Any,
                 point,
             }),
             CMD_HIDE_FIXED => {

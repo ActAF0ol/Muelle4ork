@@ -6,6 +6,40 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.41]
+
+### English
+
+- A camera tile for a UniFi Protect camera, at the end of the Dock. Add it in
+  Settings → Dock → Camera: the console's address, an API key, the camera and
+  how often a snapshot is taken (every 30 seconds by default). The key stays
+  in Windows Credential Manager, and the console's certificate is trusted
+  only as it was when you connected.
+- Hovering the tile slides out a larger preview; a click opens the camera in
+  its own window, which keeps 16:9 as you resize it, remembers where it was
+  and can stay on top.
+- An offline console keeps the last picture with its time and an "Offline"
+  badge, asked again quietly in the background. A refused key or a missing
+  camera says so, with a way to Settings. Nothing is fetched while the PC
+  sleeps or is locked, and a fresh picture comes right after.
+- Live video is not in this version yet.
+
+### Español
+
+- Un mosaico de cámara para una cámara UniFi Protect, al final del Dock.
+  Agrégalo en Ajustes → Dock → Cámara: la dirección de la consola, una clave
+  de API, la cámara y cada cuánto se toma una foto (cada 30 segundos por
+  defecto). La clave queda en el Administrador de credenciales de Windows, y
+  el certificado de la consola solo se acepta tal como era al conectar.
+- Al pasar el puntero sobre el mosaico se despliega una vista más grande; un
+  clic abre la cámara en su propia ventana, que mantiene 16:9 al cambiar su
+  tamaño, recuerda dónde estaba y puede quedarse encima.
+- Si la consola no responde, queda la última foto con su hora y una marca
+  "Sin conexión", y se vuelve a pedir en segundo plano. Una clave rechazada o
+  una cámara que ya no está lo dicen, con un acceso a Ajustes. No se pide nada
+  mientras el PC duerme o está bloqueado, y al volver llega una foto nueva.
+- El video en vivo todavía no está en esta versión.
+
 ## [0.1.40]
 
 ### English

@@ -305,6 +305,7 @@ pub fn run() -> Result<()> {
             companion: super::companion::State::default(),
             weather: super::weather::State::default(),
             clock: super::clock::State::default(),
+            camera: super::camera::State::default(),
             // Initial registration notifications establish the baseline after
             // the queue starts, without playing a startup charging/saver act.
             power_seen: None,

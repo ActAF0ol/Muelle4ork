@@ -17,6 +17,8 @@
 mod activation;
 mod assets;
 mod backdrops;
+mod camera;
+pub(crate) use camera::window_signal as camera_window_signal;
 mod clock;
 mod companion;
 pub(crate) use companion::companion_poke;
@@ -248,6 +250,11 @@ const COMPANION_TIMER: usize = 20;
 const WEATHER_TIMER: usize = 21;
 /// The Dock's clock, on the next minute.
 const CLOCK_TIMER: usize = 23;
+/// The camera's next snapshot, the pointer having left its tile and
+/// preview, and the preview having shrunk back (`app/camera.rs`).
+const CAMERA_TIMER: usize = 24;
+const CAMERA_HOVER_TIMER: usize = 25;
+const CAMERA_SHRINK_TIMER: usize = 26;
 const BACKDROP_STARTUP_TIMER: usize = 22;
 const EDGE_TIMER: usize = 15;
 /// The charger act at most this often, however many times it is plugged.
@@ -459,7 +466,7 @@ pub(crate) enum Outside {
     },
     QuitDock,
     OpenSettings {
-        weather: bool,
+        card: crate::shell_work::SettingsCard,
         point: POINT,
     },
     OpenAsAdmin(String),
@@ -518,6 +525,7 @@ impl PreviewOrder {
 enum MenuTarget {
     Weather,
     Clock,
+    Camera,
     Entry {
         id: String,
         role: Role,
@@ -629,6 +637,7 @@ struct Stage {
     layout: Layout,
     weather_place: Option<crate::weather::Placement>,
     clock_place: Option<crate::weather::Placement>,
+    camera_place: Option<crate::weather::Placement>,
     magnifier: Magnifier,
     icon: f32,
     gap: f32,
@@ -848,6 +857,7 @@ pub(crate) struct App {
     companion: companion::State,
     weather: weather::State,
     clock: clock::State,
+    camera: camera::State,
     /// Charging and energy saver at the last power change.
     power_seen: Option<(Option<bool>, bool)>,
     /// When the charger act last played.

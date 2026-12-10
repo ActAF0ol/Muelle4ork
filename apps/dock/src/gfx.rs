@@ -67,7 +67,8 @@ use windows::{
                 DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER,
                 DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
                 DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-                DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+                DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+                IDWriteTextLayout,
             },
             Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice},
         },
@@ -289,6 +290,31 @@ impl Gfx {
         self.draw(side, side, |dc| {
             let quality = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
             draw_image(dc, icon, side as f32, side as f32, quality)
+        })
+    }
+
+    /// `image` scaled smoothly to cover `width` by `height` pixels, centered
+    /// and cropped to keep its proportions: a photo on a tile.
+    pub fn photo_brush(
+        &self,
+        image: &IconImage,
+        width: u32,
+        height: u32,
+    ) -> Result<CompositionSurfaceBrush> {
+        let (width, height) = (width.max(1), height.max(1));
+        self.draw(width, height, |dc| {
+            let (w, h) = (width as f32, height as f32);
+            let scale = (w / image.width.max(1) as f32).max(h / image.height.max(1) as f32);
+            let (drawn_w, drawn_h) = (image.width as f32 * scale, image.height as f32 * scale);
+            let left = (w - drawn_w) / 2.0;
+            let top = (h - drawn_h) / 2.0;
+            let dest = D2D_RECT_F {
+                left,
+                top,
+                right: left + drawn_w,
+                bottom: top + drawn_h,
+            };
+            draw_image_in(dc, image, dest, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC)
         })
     }
 
@@ -780,12 +806,27 @@ impl Gfx {
         light: bool,
         max_width: f32,
     ) -> Result<LabelBrush> {
-        let (pad_x, pad_y) = (10.0 * scale, 4.0 * scale);
-        let (fill_color, ink_color) = if light {
-            (rgb(0.96, 0.96, 0.97, 0.92), rgb(0.0, 0.0, 0.0, 0.88))
+        let (fill, ink) = if light {
+            ([0.96, 0.96, 0.97, 0.92], [0.0, 0.0, 0.0, 0.88])
         } else {
-            (rgb(0.13, 0.13, 0.14, 0.86), rgb(1.0, 1.0, 1.0, 0.95))
+            ([0.13, 0.13, 0.14, 0.86], [1.0, 1.0, 1.0, 0.95])
         };
+        self.tinted_pill_brush(text, scale, fill, ink, max_width)
+    }
+
+    /// `pill_brush` in other colors, as `[red, green, blue, alpha]`: a
+    /// status badge, such as a camera's "Offline".
+    pub fn tinted_pill_brush(
+        &self,
+        text: &str,
+        scale: f32,
+        fill: [f32; 4],
+        ink: [f32; 4],
+        max_width: f32,
+    ) -> Result<LabelBrush> {
+        let (pad_x, pad_y) = (10.0 * scale, 4.0 * scale);
+        let fill_color = rgb(fill[0], fill[1], fill[2], fill[3]);
+        let ink_color = rgb(ink[0], ink[1], ink[2], ink[3]);
         let room = (max_width - 2.0 * pad_x).max(1.0);
         let utf16: Vec<u16> = text.encode_utf16().collect();
         // SAFETY: Strings and structures passed to each call remain alive for its duration.
@@ -1295,6 +1336,69 @@ impl Gfx {
                 let ink = dc.CreateSolidColorBrush(&ink.color(), None)?;
                 dc.DrawTextLayout(
                     Vector2 { X: 0.0, Y: 0.0 },
+                    &layout,
+                    &ink,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
+            Ok(())
+        })?;
+        Ok(LabelBrush {
+            brush,
+            width,
+            height,
+        })
+    }
+
+    /// A short paragraph wrapped to `max_width` physical pixels, its lines
+    /// centered: a message over a picture.
+    pub fn text_brush_wrapped(
+        &self,
+        text: &str,
+        scale: f32,
+        font_size: f32,
+        bold: bool,
+        ink: Ink,
+        max_width: f32,
+    ) -> Result<LabelBrush> {
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let max_width = max_width.floor().max(1.0);
+        let weight = if bold {
+            DWRITE_FONT_WEIGHT_SEMI_BOLD
+        } else {
+            DWRITE_FONT_WEIGHT_NORMAL
+        };
+        // SAFETY: Strings and structures passed to each call remain alive for its duration.
+        let (layout, metrics) = unsafe {
+            let format = self.dwrite.CreateTextFormat(
+                text_font(),
+                None,
+                weight,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                font_size * scale,
+                w!(""),
+            )?;
+            set_text_direction(&format, text)?;
+            format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let layout = self
+                .dwrite
+                .CreateTextLayout(&utf16, &format, max_width, 4096.0)?;
+            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut metrics)?;
+            (layout, metrics)
+        };
+        let width = metrics.width.ceil().clamp(1.0, max_width);
+        let height = metrics.height.ceil().clamp(1.0, 4096.0);
+        // Centered lines start `left` into the layout: drawn from there.
+        let left = metrics.left.max(0.0);
+        let brush = self.draw(width as u32, height as u32, |dc| {
+            // SAFETY: The brush and layout live for the drawing call.
+            unsafe {
+                let ink = dc.CreateSolidColorBrush(&ink.color(), None)?;
+                dc.DrawTextLayout(
+                    Vector2 { X: -left, Y: 0.0 },
                     &layout,
                     &ink,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,

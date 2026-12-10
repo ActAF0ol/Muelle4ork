@@ -318,7 +318,7 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
         WINDOWS_SETTINGS => return open("ms-settings:"),
         MUELLE_SETTINGS => {
             return Some(Outside::OpenSettings {
-                weather: false,
+                card: crate::shell_work::SettingsCard::Any,
                 point: anchor,
             });
         }

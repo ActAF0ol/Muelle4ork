@@ -279,7 +279,7 @@ export const logError = (context: string) => (error: unknown) => {
   void invoke<void>("log_frontend_error", { context, message: String(error) }).catch(() => { });
 };
 export const takeSettingsTarget = () =>
-  invoke<"weather" | null>("settings_target");
+  invoke<"weather" | "camera" | null>("settings_target");
 export const defaultConfig = () => invoke<Config>("default_config");
 export const saveConfig = (patch: Partial<Config>, previewMascot = false) =>
   invoke<Config>("set_config", { patch, previewMascot });

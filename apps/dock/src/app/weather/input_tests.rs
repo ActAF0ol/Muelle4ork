@@ -95,6 +95,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
         reorder: None,
         weather_place: Some(weather),
         clock_place: None,
+        camera_place: None,
         magnifier,
         icon: metrics.icon,
         gap: metrics.gap,
@@ -262,7 +263,10 @@ fn native_weather_without_location_routes_to_settings_without_opening_an_empty_f
             .hwnd();
         assert!(matches!(
             app.weather_event(card, 2)?,
-            Some(super::Outside::OpenSettings { weather: true, .. })
+            Some(super::Outside::OpenSettings {
+                card: crate::shell_work::SettingsCard::Weather,
+                ..
+            })
         ));
         assert!(app.weather.popup.is_none());
         assert!(app.weather.pending.is_none() && app.weather.network.is_none());
@@ -440,7 +444,10 @@ fn native_weather_queued_clicks_cannot_open_ui_while_alt_tab_owns_input() -> Res
     app.switching = false;
     assert!(matches!(
         app.weather_event(card, 2)?,
-        Some(super::Outside::OpenSettings { weather: true, .. })
+        Some(super::Outside::OpenSettings {
+            card: crate::shell_work::SettingsCard::Weather,
+            ..
+        })
     ));
     Ok(())
 }

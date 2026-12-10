@@ -461,6 +461,7 @@ impl App {
             slide_distance: dock.height + margin + room,
             weather_place: None,
             clock_place: None,
+            camera_place: None,
             layout: dock,
         };
         let mirror = &mut self.dock_mirrors[index];

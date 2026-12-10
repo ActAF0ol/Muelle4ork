@@ -103,7 +103,7 @@ impl App {
         let (along, across) = stage.to_dock(point);
         // The fixed cards occupy the same Dock input bounds, but must never
         // start icon magnification when Windows routes a move here.
-        let cards = [stage.weather_place, stage.clock_place];
+        let cards = [stage.weather_place, stage.clock_place, stage.camera_place];
         let over_weather = cards.into_iter().flatten().any(|p| {
             let start = stage
                 .to_dock(POINT {

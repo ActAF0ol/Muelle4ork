@@ -532,6 +532,7 @@ impl App {
             slide_distance: dock.height + margin + room,
             weather_place: None,
             clock_place: None,
+            camera_place: None,
             layout: dock,
         };
         self.stage = Some(stage);
@@ -681,7 +682,7 @@ impl App {
             && stage.reorder.is_none()
             && drag.is_none();
         let slide = self.slide.value * stage.slide_distance;
-        (stage.weather_place, stage.clock_place) =
+        [stage.weather_place, stage.clock_place, stage.camera_place] =
             super::clock::card_places(stage, self.clock.drag.as_ref(), state.right, slide);
         stage.scene.apply(&Frame {
             state: &state,

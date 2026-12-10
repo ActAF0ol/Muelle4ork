@@ -35,12 +35,33 @@ pub const FLAG: &str = "--shell-worker";
 const MAX_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// The card Settings opens at: none in particular, or one of the Dock's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsCard {
+    #[default]
+    Any,
+    Weather,
+    Camera,
+}
+
+impl SettingsCard {
+    /// The argument that asks Settings for the card.
+    fn arg(self) -> Option<&'static str> {
+        match self {
+            Self::Any => None,
+            Self::Weather => Some("--weather"),
+            Self::Camera => Some("--camera"),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     /// A fixed Settings destination; no frontend-supplied command or arguments.
     Settings {
-        weather: bool,
+        card: SettingsCard,
         point: (i32, i32),
     },
     Open {
@@ -100,12 +121,12 @@ impl Action {
         // the dock their owner would disable its input during long operations.
         let owner = HWND::default();
         match self {
-            Self::Settings { weather, point } => {
+            Self::Settings { card, point } => {
                 let settings = env::current_exe()?.with_file_name("muelle-settings.exe");
                 let mut command = Command::new(settings);
                 command.arg(format!("--display-point={},{}", point.0, point.1));
-                if weather {
-                    command.arg("--weather");
+                if let Some(arg) = card.arg() {
+                    command.arg(arg);
                 }
                 let child = command.spawn()?;
                 unsafe {
@@ -334,20 +355,27 @@ mod tests {
     use super::*;
     #[test]
     fn settings_origin_survives_the_worker_queue_and_keeps_weather_navigation() -> Result<()> {
-        let action = Action::Settings {
-            weather: true,
-            point: (-1050, -200),
-        };
-        let parsed = read_action(serde_json::to_vec(&action)?.as_slice())?;
-        assert!(matches!(
-            parsed,
-            Action::Settings {
-                weather: true,
-                point: (-1050, -200)
-            }
-        ));
-        assert_eq!(parsed.launch_timeout_ms(), Some(30_000));
-        assert!(!parsed.modifies_files());
+        for (card, arg) in [
+            (SettingsCard::Weather, Some("--weather")),
+            (SettingsCard::Camera, Some("--camera")),
+            (SettingsCard::Any, None),
+        ] {
+            let action = Action::Settings {
+                card,
+                point: (-1050, -200),
+            };
+            let parsed = read_action(serde_json::to_vec(&action)?.as_slice())?;
+            assert!(matches!(
+                parsed,
+                Action::Settings {
+                    card: parsed_card,
+                    point: (-1050, -200)
+                } if parsed_card == card
+            ));
+            assert_eq!(card.arg(), arg);
+            assert_eq!(parsed.launch_timeout_ms(), Some(30_000));
+            assert!(!parsed.modifies_files());
+        }
         Ok(())
     }
     use std::{

@@ -1207,6 +1207,17 @@ test("weather navigation reaches its controls in new and already open Settings w
   }
 });
 
+test("camera navigation from the Dock opens the Dock section at the camera card", async () => {
+  const view = fixture("appearance", { dockCamera: false }, undefined, { settingsTarget: "camera" });
+  const unmount = await view.mount();
+  try {
+    const html = renderToStaticMarkup(view.body());
+    assert.ok(html.includes('id="camera-settings"'));
+    assert.ok(html.includes(texts.en.dockCameraHint.replaceAll("’", "’")));
+    assert.deepEqual(view.calls, [], "opening the card changes nothing");
+  } finally { unmount(); }
+});
+
 test("weather temperature dropdown saves only the unit without location or network calls", async () => {
   for (const language of Object.keys(texts)) {
     const view = fixture("weather", { language, weather: true, weatherLocationMode: "city" });

@@ -142,6 +142,7 @@ impl Fixture {
             companion: super::super::companion::State::default(),
             weather: super::super::weather::State::default(),
             clock: super::super::clock::State::default(),
+            camera: super::super::camera::State::default(),
             // Initial registration notifications establish the baseline after
             // the queue starts, without playing a startup charging/saver act.
             power_seen: None,

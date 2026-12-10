@@ -42,18 +42,18 @@ pub(super) struct CardDrag {
     from: (f32, f32),
 }
 
-/// Where the weather and the clock sit this frame, `right` being the Dock's
-/// end as magnified and `slide` how far it has slid away.
+/// Where the weather, the clock and the camera sit this frame, `right`
+/// being the Dock's end as magnified and `slide` how far it has slid away.
 pub(super) fn card_places(
     stage: &Stage,
     drag: Option<&CardDrag>,
     right: f32,
     slide: f32,
-) -> (Option<Placement>, Option<Placement>) {
+) -> [Option<Placement>; 3] {
     let order = drag.map_or(&stage.key.widgets, |drag| &drag.order);
     let edge = stage.frame.edge;
     let run = cards_length(order, stage.icon, edge);
-    let (mut weather, mut clock) = (None, None);
+    let (mut weather, mut clock, mut camera) = (None, None, None);
     for (widget, start, length) in card_spans(order, stage.icon, edge) {
         let start = match drag {
             Some(drag) if drag.widget == widget => drag.at,
@@ -70,10 +70,11 @@ pub(super) fn card_places(
         match widget {
             DockWidget::Weather => weather = place,
             DockWidget::Clock => clock = place,
+            DockWidget::Camera => camera = place,
             DockWidget::Unknown => {}
         }
     }
-    (weather, clock)
+    [weather, clock, camera]
 }
 
 /// The order that puts `widget`, starting `at` along the run, nearest where
@@ -125,16 +126,27 @@ fn pointer() -> POINT {
 }
 
 /// Order in which retained Dock cards are raised above the Dock visual/input
-/// windows: always both cards, with an actively dragged card raised last so it
-/// stays on top of its sibling.
-fn card_raise_order(dragged: Option<DockWidget>) -> [DockWidget; 2] {
-    match dragged {
-        Some(DockWidget::Weather) => [DockWidget::Clock, DockWidget::Weather],
-        _ => [DockWidget::Weather, DockWidget::Clock],
+/// windows: always every card, with an actively dragged card raised last so
+/// it stays on top of its siblings.
+fn card_raise_order(dragged: Option<DockWidget>) -> [DockWidget; 3] {
+    let mut order = [DockWidget::Weather, DockWidget::Clock, DockWidget::Camera];
+    if let Some(at) = order.iter().position(|&w| Some(w) == dragged) {
+        order[at..].rotate_left(1);
     }
+    order
 }
 
 impl App {
+    /// The card window of `widget`, if it shows.
+    fn card_of(&self, widget: DockWidget) -> Option<&Card> {
+        match widget {
+            DockWidget::Weather => self.weather.card.as_ref(),
+            DockWidget::Clock => self.clock.card.as_ref(),
+            DockWidget::Camera => self.camera_card(),
+            DockWidget::Unknown => None,
+        }
+    }
+
     pub(super) fn clock_holds_open(&self) -> bool {
         self.clock.hovering || self.clock.drag.is_some()
     }
@@ -142,12 +154,7 @@ impl App {
     pub(super) fn raise_cards(&self) {
         let dragged = self.clock.drag.as_ref().map(|drag| drag.widget);
         for widget in card_raise_order(dragged) {
-            let card = match widget {
-                DockWidget::Weather => self.weather.card.as_ref(),
-                DockWidget::Clock => self.clock.card.as_ref(),
-                DockWidget::Unknown => None,
-            };
-            if let Some(card) = card {
+            if let Some(card) = self.card_of(widget) {
                 card.raise();
             }
         }
@@ -261,31 +268,31 @@ impl App {
             .is_some_and(|card| card.track_after_menu(pointer == card.hwnd()));
     }
 
-    /// A card's window told something: the clock's, or a drag of either.
+    /// A card's window told something: the clock's, the camera's or its
+    /// preview's, or a drag of any card.
     pub(super) fn card_event(&mut self, source: HWND, event: usize) -> Result<Option<Outside>> {
-        let widget = if self
-            .clock
-            .card
-            .as_ref()
-            .is_some_and(|card| card.hwnd() == source)
-        {
-            DockWidget::Clock
-        } else if self
-            .weather
-            .card
-            .as_ref()
-            .is_some_and(|card| card.hwnd() == source)
-        {
-            DockWidget::Weather
-        } else {
+        if self.is_camera_preview(source) {
+            return self.camera_preview_event(event);
+        }
+        let Some(widget) = [DockWidget::Clock, DockWidget::Weather, DockWidget::Camera]
+            .into_iter()
+            .find(|&w| self.card_of(w).is_some_and(|card| card.hwnd() == source))
+        else {
             return Ok(None);
         };
         if event >= event::DRAG_START {
+            if event == event::DRAG_START {
+                // A preview left where the tile was would float alone.
+                self.drop_camera_preview();
+            }
             self.drag_card(widget, event)?;
             return Ok(None);
         }
         if widget == DockWidget::Weather {
             return self.weather_event(source, event);
+        }
+        if widget == DockWidget::Camera {
+            return self.camera_event(event);
         }
         if event <= event::ENTER {
             self.clock.hovering = event == event::ENTER;
@@ -379,11 +386,7 @@ impl App {
                     at: start,
                     from: (start, along),
                 });
-                let card = match widget {
-                    DockWidget::Clock => self.clock.card.as_ref(),
-                    _ => self.weather.card.as_ref(),
-                };
-                if let Some(card) = card {
+                if let Some(card) = self.card_of(widget) {
                     card.raise();
                 }
             }
@@ -439,14 +442,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{card_raise_order, order_for};
-    use muelle_config::DockWidget::{Clock, Weather};
+    use muelle_config::DockWidget::{Camera, Clock, Weather};
     use muelle_core::frame::DockEdge;
 
     #[test]
-    fn card_raise_order_always_raises_both_and_keeps_dragged_card_on_top() {
-        assert_eq!(card_raise_order(None), [Weather, Clock]);
-        assert_eq!(card_raise_order(Some(Clock)), [Weather, Clock]);
-        assert_eq!(card_raise_order(Some(Weather)), [Clock, Weather]);
+    fn card_raise_order_always_raises_every_card_and_keeps_dragged_card_on_top() {
+        assert_eq!(card_raise_order(None), [Weather, Clock, Camera]);
+        assert_eq!(card_raise_order(Some(Camera)), [Weather, Clock, Camera]);
+        assert_eq!(card_raise_order(Some(Clock)), [Weather, Camera, Clock]);
+        assert_eq!(card_raise_order(Some(Weather)), [Clock, Camera, Weather]);
     }
 
     #[test]

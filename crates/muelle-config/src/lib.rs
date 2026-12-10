@@ -25,7 +25,8 @@ pub use search::*;
 
 pub const CURRENT_VERSION: u32 = 1;
 
-/// In this build weather is the only feature that goes online. Updates, AI
+/// In this build only weather goes online, besides the user's own UniFi
+/// Protect console once they add one. Updates, AI
 /// provider usage and wallpaper downloads stay off: every configuration read
 /// or saved turns them off, and each of their network requests refuses to
 /// start.

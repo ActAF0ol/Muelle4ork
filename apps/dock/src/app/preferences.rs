@@ -159,6 +159,8 @@ impl App {
         let Ok(Some(saved)) = muelle_config::load(&muelle_config::default_path()) else {
             return Ok(());
         };
+        // Connecting again with a new key changes no setting at all.
+        self.camera_settings_saved();
         self.apply_saved_config(saved)
     }
 

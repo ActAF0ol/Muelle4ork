@@ -24,6 +24,9 @@ pub fn card_length(widget: DockWidget, icon: f32, edge: DockEdge) -> f32 {
         (DockWidget::Weather, false) => 4.6,
         (DockWidget::Clock, true) => 1.5,
         (DockWidget::Clock, false) => 2.2,
+        // A 16:9 picture along a bottom or top Dock; square at the side.
+        (DockWidget::Camera, true) => 1.0,
+        (DockWidget::Camera, false) => 16.0 / 9.0,
         (DockWidget::Unknown, _) => 0.0,
     }
 }

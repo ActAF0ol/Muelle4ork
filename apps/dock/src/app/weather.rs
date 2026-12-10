@@ -121,6 +121,10 @@ impl App {
     pub(super) fn weather_holds_open(&self) -> bool {
         self.weather.hovering || self.weather.popup.is_some()
     }
+    /// Asleep or locked: nobody is looking, so nothing is fetched.
+    pub(super) fn weather_paused(&self) -> bool {
+        self.weather.locked || self.weather.sleeping
+    }
     pub(super) fn weather_locked(&mut self, locked: bool) {
         self.weather.locked = locked;
         self.sync_weather();
@@ -170,8 +174,9 @@ impl App {
     }
 
     pub(super) fn sync_weather(&mut self) {
-        // The clock card shows and hides at the same moments.
+        // The clock and camera cards show and hide at the same moments.
         self.sync_clock();
+        self.sync_camera();
         // Compare borrowed labels on the render path; clone only on a setting change.
         let changed = self
             .weather
@@ -615,7 +620,7 @@ impl App {
         if event == 2 && self.config.weather_coordinates().is_none() {
             let rect = key.placement.bounds;
             return Ok(Some(Outside::OpenSettings {
-                weather: true,
+                card: crate::shell_work::SettingsCard::Weather,
                 point: POINT {
                     x: rect.left + (rect.right - rect.left) / 2,
                     y: rect.top,
@@ -671,7 +676,7 @@ impl App {
             SOURCE => Some(Outside::Open(muelle_weather::ATTRIBUTION_URL.into())),
             MET_SOURCE => Some(Outside::Open(muelle_weather::MET_ATTRIBUTION_URL.into())),
             SETTINGS => Some(Outside::OpenSettings {
-                weather: true,
+                card: crate::shell_work::SettingsCard::Weather,
                 point,
             }),
             DISABLE => {
@@ -687,6 +692,7 @@ impl App {
     }
     pub(super) fn weather_after_menu(&mut self, pointer: HWND) {
         self.clock_after_menu(pointer);
+        self.camera_after_menu(pointer);
         self.weather.hovering = self
             .weather
             .card

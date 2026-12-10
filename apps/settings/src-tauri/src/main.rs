@@ -464,25 +464,23 @@ fn main() {
             // The open window checks for updates itself; a background update
             // started meanwhile has nothing to do.
             if !args.iter().any(|arg| arg == UPDATE_ARG) {
-                let weather = args.iter().any(|arg| arg == navigation::WEATHER_ARG);
-                if weather {
-                    app.state::<navigation::Navigation>().request_weather();
-                }
+                let target = navigation::target(&args);
+                app.state::<navigation::Navigation>().request(target);
                 show_window(app, navigation::display_point(&args));
                 // A window just opened reads the section for itself.
                 if let Some(section) = section {
                     let _ = app.emit("show-section", section);
                 }
-                if weather {
+                if target != navigation::NOWHERE {
                     let _ = app.emit(navigation::EVENT, ());
                 }
             }
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(PendingUpdate::default())
-        .manage(navigation::Navigation::new(
-            env::args().any(|arg| arg == navigation::WEATHER_ARG),
-        ))
+        .manage(navigation::Navigation::new(navigation::target(
+            &env::args().collect::<Vec<_>>(),
+        )))
         .manage(weather::LocationRequest::default())
         .manage(weather_cities::CitySearch::default())
         .setup(move |app| {

@@ -60,8 +60,9 @@ import { WallpaperGallery } from "./WallpaperGallery";
 import { CameraSettings } from "./CameraSettings";
 import { WeatherSettings } from "./WeatherSettings";
 
-/** Weather is this build's only online feature: no updates, AI usage,
- * wallpaper picker or GitHub link (muelle_config::WEATHER_ONLY_ONLINE). */
+/** Only weather goes online in this build, besides the user's own UniFi
+ * console: no updates, AI usage, wallpaper picker or GitHub link
+ * (muelle_config::WEATHER_ONLY_ONLINE). */
 const WEATHER_ONLY_ONLINE = true;
 import { type Texts, LANGUAGE_OPTIONS, resolveLanguage, textsFor } from "./i18n";
 
@@ -101,6 +102,7 @@ export function App() {
   const animations = windowsPreferences?.animations ?? true;
   const [section, setSection] = useState<SectionId>("dock");
   const [weatherTarget, setWeatherTarget] = useState(0);
+  const [cameraTarget, setCameraTarget] = useState(0);
   const [failed, setFailed] = useState<string | null>(null);
   const [version, setVersion] = useState("");
   const [updateState, setUpdateState] = useState<UpdateState>({ kind: "checking" });
@@ -208,6 +210,9 @@ export function App() {
         if (alive && target === "weather") {
           setSection("dock");
           setWeatherTarget((current) => current + 1);
+        } else if (alive && target === "camera") {
+          setSection("dock");
+          setCameraTarget((current) => current + 1);
         }
       }).catch(logError("settings target"));
     };
@@ -259,6 +264,16 @@ export function App() {
       }
     }
   }, [!!config, section, weatherTarget]);
+
+  useEffect(() => {
+    if (config && section === "dock" && cameraTarget) {
+      const target = document.getElementById("camera-settings");
+      if (target) {
+        target.scrollIntoView({ block: "start" });
+        setCameraTarget(0);
+      }
+    }
+  }, [!!config, section, cameraTarget]);
 
   // Shows the change at once and saves the latest value shortly after, so a
   // slider drag does not write the file on every pixel.
@@ -731,12 +746,14 @@ export function App() {
                   />
                 </Row>
               </Card>
-              <CameraSettings
-                config={config}
-                texts={t}
-                locale={config.language === "auto" ? navigator.language : config.language}
-                onChange={update}
-              />
+              <div id="camera-settings">
+                <CameraSettings
+                  config={config}
+                  texts={t}
+                  locale={config.language === "auto" ? navigator.language : config.language}
+                  onChange={update}
+                />
+              </div>
               <Card>
                 <FeatureTiles
                   label={t.dockItems}

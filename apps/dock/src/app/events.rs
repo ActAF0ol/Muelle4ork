@@ -831,6 +831,17 @@ pub(super) unsafe extern "system" fn wndproc(
         super::weather::EVENT => with_app_then("tarjeta del Dock", |app| {
             app.card_event(HWND(l.0 as *mut _), w.0)
         }),
+        super::camera::READY => with_app("imagen de la cámara", App::camera_arrived),
+        super::camera::WINDOW_EVENT => with_app_then("ventana de la cámara", |app| {
+            app.camera_window_event(HWND(l.0 as *mut _), w.0)
+        }),
+        WM_TIMER if w.0 == super::camera::TIMER => with_app("cámara", App::camera_tick),
+        WM_TIMER if w.0 == super::camera::HOVER_TIMER => {
+            with_app("vista previa de la cámara", App::camera_hover_tick)
+        }
+        WM_TIMER if w.0 == super::camera::SHRINK_TIMER => {
+            with_app("vista previa de la cámara", App::camera_shrink_tick)
+        }
         WM_TIMER if w.0 == super::CLOCK_TIMER => with_app("reloj del Dock", App::clock_tick),
         WM_TIMER if w.0 == super::weather::TIMER => {
             with_app("actualización del clima", App::weather_tick)
@@ -853,6 +864,7 @@ pub(super) unsafe extern "system" fn wndproc(
                 app.companion_locked(false);
                 app.weather_locked(false);
                 app.weather_resumed()?;
+                app.camera_resumed();
                 app.arm_welcome();
                 Ok(())
             });
@@ -920,6 +932,7 @@ pub(super) unsafe extern "system" fn wndproc(
             // PBT_APMSUSPEND
             with_app("suspender clima", |app| {
                 app.weather_suspended(true);
+                app.camera_suspended();
                 Ok(())
             });
         }
@@ -928,6 +941,7 @@ pub(super) unsafe extern "system" fn wndproc(
                 app.taskbar_attempts = 0;
                 app.weather_suspended(false);
                 app.weather_resumed()?;
+                app.camera_resumed();
                 // Asleep was a pause; awake may be the first time today.
                 app.suspend_companion();
                 app.sync_companion();

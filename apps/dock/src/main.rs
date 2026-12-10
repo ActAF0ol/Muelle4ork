@@ -17,6 +17,7 @@ mod app;
 mod appearance;
 mod assets;
 mod bluetooth;
+mod camera;
 mod clock;
 mod drop;
 mod edge_watch;
