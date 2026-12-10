@@ -485,6 +485,19 @@ fn main() {
         .manage(weather::LocationRequest::default())
         .manage(weather_cities::CitySearch::default())
         .setup(move |app| {
+            // Quitting Muelle from its menus closes this window too. The
+            // thread sleeps until then.
+            let handle = app.handle().clone();
+            if let Err(error) = std::thread::Builder::new()
+                .name("muelle-quit".into())
+                .spawn(move || {
+                    if dock_link::wait_for_quit() {
+                        handle.exit(0);
+                    }
+                })
+            {
+                muelle_shell::log::line(&format!("settings: esperar al cierre de Muelle: {error}"));
+            }
             if background {
                 tauri::async_runtime::spawn(update_in_background(app.handle().clone()));
             } else {

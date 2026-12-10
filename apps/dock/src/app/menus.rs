@@ -4,7 +4,7 @@ use std::{sync::atomic::Ordering, thread};
 
 use anyhow::Result;
 use muelle_core::{layout::Rect, magnify::magnify};
-use muelle_shell::{end_task::PreparedEndTask, jumplist, launcher, pins, tracker};
+use muelle_shell::{dock_link, end_task::PreparedEndTask, jumplist, launcher, pins, tracker};
 use windows::Win32::Foundation::{HWND, POINT};
 
 use crate::{
@@ -55,7 +55,11 @@ pub(super) fn run_outside(outside: Outside) {
             copy,
         }),
         Outside::EmptyBin => submit(ShellAction::EmptyBin),
-        Outside::QuitDock => request_quit(),
+        // The user's own Quit: an open Settings window closes too.
+        Outside::QuitDock => {
+            dock_link::notify_quit();
+            request_quit();
+        }
         Outside::OpenAsAdmin(id) => submit(ShellAction::OpenAsAdmin { id }),
         Outside::ShowDesktop => launcher::show_desktop(),
         Outside::UnpinFromTaskbar(id) => submit(ShellAction::Unpin { id }),

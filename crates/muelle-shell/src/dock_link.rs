@@ -2,13 +2,16 @@
 
 use windows::{
     Win32::{
-        Foundation::{LPARAM, WPARAM},
+        Foundation::{LPARAM, WAIT_OBJECT_0, WPARAM},
+        System::Threading::{
+            CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
+        },
         UI::WindowsAndMessaging::{
             FindWindowW, PostMessageW, RegisterWindowMessageW, SPI_SETDESKWALLPAPER,
             WM_SETTINGCHANGE,
         },
     },
-    core::{PCWSTR, w},
+    core::{Owned, PCWSTR, w},
 };
 
 pub const DOCK_WINDOW_CLASS: PCWSTR = w!("MuelleWindow");
@@ -16,6 +19,10 @@ pub const DOCK_WINDOW_CLASS: PCWSTR = w!("MuelleWindow");
 pub const CONFIG_CHANGED: PCWSTR = w!("Muelle.ConfigChanged");
 /// A direct selection in Settings requests a finite preview after reloading.
 pub const PREVIEW_MASCOT: usize = 1;
+/// Event the dock sets when the user quits Muelle, so an open Settings window
+/// closes with it. The `Local\` prefix keeps it to this Windows session.
+const QUIT_EVENT: PCWSTR = w!("Local\\Muelle.Quit");
+
 /// `true` if a dock is running in this session.
 #[must_use]
 pub fn is_running() -> bool {
@@ -59,5 +66,33 @@ pub fn notify_wallpaper_changed() {
                 LPARAM(0),
             );
         }
+    }
+}
+
+/// Tells Settings, if it is open, that the user quit Muelle. Only the user's
+/// own Quit sends it: an installer stopping the dock leaves Settings alone.
+pub fn notify_quit() {
+    // SAFETY: Opens a named event only to set it; `Owned` closes the handle.
+    unsafe {
+        if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, QUIT_EVENT) {
+            let event = Owned::new(event);
+            let _ = SetEvent(*event);
+        }
+    }
+}
+
+/// Blocks until the user quits Muelle (`notify_quit`), without using the CPU
+/// meanwhile. `false` if the wait could not be set up: the caller is then
+/// simply never told. Auto-reset, so the one waiter takes the signal and a
+/// Settings opened later does not see an old one.
+#[must_use]
+pub fn wait_for_quit() -> bool {
+    // SAFETY: Waits on an event this process holds; `Owned` closes the handle.
+    unsafe {
+        let Ok(event) = CreateEventW(None, false, false, QUIT_EVENT) else {
+            return false;
+        };
+        let event = Owned::new(event);
+        WaitForSingleObject(*event, INFINITE) == WAIT_OBJECT_0
     }
 }
