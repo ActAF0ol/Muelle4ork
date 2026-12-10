@@ -1,6 +1,6 @@
 //! The menu under the menu bar's circle, as macOS's Apple menu: this PC and
-//! its settings, recent apps, Force Quit, and sleeping, restarting, shutting
-//! down, locking and signing out.
+//! its settings, quitting Muelle, recent apps, Force Quit, and sleeping,
+//! restarting, shutting down, locking and signing out.
 //!
 //! Whatever can lose unsaved work asks first, with "No" selected.
 
@@ -55,6 +55,8 @@ const RESTART: u32 = 10;
 const SHUT_DOWN: u32 = 11;
 const LOCK: u32 = 12;
 const SIGN_OUT: u32 = 13;
+/// Quits Muelle as the Dock's own menu does: the Windows taskbar comes back.
+const QUIT_MUELLE: u32 = 14;
 /// In the second menu: the folder of recent files, then one row per app.
 const RECENT_FILES: u32 = 99;
 const FIRST_APP: u32 = 100;
@@ -234,6 +236,7 @@ fn main_items(front: Option<&str>, user: &str) -> Vec<MenuItem> {
         MenuItem::Separator,
         MenuItem::action(WINDOWS_SETTINGS, text.system_windows_settings),
         MenuItem::action(MUELLE_SETTINGS, text.system_muelle_settings),
+        MenuItem::action(QUIT_MUELLE, text.system_quit_muelle),
         MenuItem::action(STORE, text.system_store),
         MenuItem::Separator,
         MenuItem::action(RECENT, text.system_recent),
@@ -319,6 +322,8 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
                 point: anchor,
             });
         }
+        // Nothing to lose, so it does not ask, as in the Dock's menu.
+        QUIT_MUELLE => return Some(Outside::QuitDock),
         STORE => return open("ms-windows-store:"),
         TASK_MANAGER => return open("taskmgr.exe"),
         RECENT => {
@@ -507,5 +512,37 @@ mod tests {
             assert!(without.contains(&wanted));
         }
         assert_eq!(label("A & B"), "A && B");
+    }
+
+    #[test]
+    fn quitting_muelle_comes_right_after_its_settings() {
+        let commands: Vec<u32> = main_items(None, "Ana")
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { command, .. } => Some(*command),
+                _ => None,
+            })
+            .collect();
+        let settings = commands
+            .iter()
+            .position(|&command| command == MUELLE_SETTINGS);
+        let quit = commands.iter().position(|&command| command == QUIT_MUELLE);
+        assert!(
+            settings.is_some_and(|settings| quit == Some(settings + 1)),
+            "{commands:?}"
+        );
+        // No letter picks it by accident.
+        let quit_label = main_items(None, "Ana")
+            .into_iter()
+            .find_map(|item| match item {
+                MenuItem::Action { command, label, .. } if command == QUIT_MUELLE => Some(label),
+                _ => None,
+            });
+        assert!(quit_label.is_some_and(|label| !label.is_empty() && !label.contains('&')));
+        // Every command is its own.
+        let mut unique = commands.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), commands.len());
     }
 }

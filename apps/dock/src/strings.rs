@@ -71,6 +71,9 @@ pub struct Strings {
     pub system_about: &'static str,
     pub system_windows_settings: &'static str,
     pub system_muelle_settings: &'static str,
+    /// Without a shortcut letter: a stray key in the circle's menu must not
+    /// quit Muelle.
+    pub system_quit_muelle: &'static str,
     pub system_store: &'static str,
     pub system_recent: &'static str,
     pub system_no_recent: &'static str,

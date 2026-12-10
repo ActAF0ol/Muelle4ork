@@ -52,6 +52,7 @@ pub(super) const TEXT: Strings = Strings {
     system_about: "حول هذا الكمبيوتر",
     system_windows_settings: "إعدادات Windows…",
     system_muelle_settings: "إعدادات Muelle…",
+    system_quit_muelle: "إنهاء Muelle",
     system_store: "Microsoft Store…",
     system_recent: "العناصر الأخيرة…",
     system_no_recent: "لا توجد تطبيقات حديثة",
