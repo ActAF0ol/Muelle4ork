@@ -466,7 +466,7 @@ test("retired Windows status-item overrides expose no controls and create no sav
         texts[language].menuBarNotifications, texts[language].menuBarAllDisplays,
         texts[language].menuBarDimInactive, texts[language].islandHoverExpand, texts[language].musicVisualizer,
         texts[language].menuBarCircle, texts[language].menuBarIconAnimation,
-        texts[language].menuBarCircleMenu]);
+        texts[language].menuBarCircleMenu, texts[language].menuBarAccent]);
       view.fire(32);
       await settle();
       assert.deepEqual(view.calls, []);
@@ -489,6 +489,66 @@ test("menu bar extras start on and each saves only its own choice", async () => 
       await settle();
       assert.deepEqual(view.calls.at(-1), { [key]: false });
     }
+  } finally { unmount(); }
+});
+
+test("the color glow starts off as a soft rainbow sweep and each choice saves only itself", async () => {
+  const view = fixture("menubar");
+  const unmount = await view.mount();
+  try {
+    const control = (label, prop) => [...elements(view.body())].find((node) =>
+      node.props.label === label && prop in node.props);
+    const choose = async (label, value, saved) => {
+      view.change(label, value);
+      view.fire(32);
+      await settle();
+      assert.deepEqual(view.calls.at(-1), saved);
+    };
+    assert.equal(control(texts.en.menuBarAccent, "checked").props.checked, false);
+    // Folded while off: no preview moves.
+    assert.ok(!renderToStaticMarkup(view.body()).includes("accent-glow"));
+    await choose(texts.en.menuBarAccent, true, { menuBarAccent: true });
+    const color = control(texts.en.menuBarAccentColor, "options");
+    assert.equal(color.props.value, "rainbow");
+    assert.deepEqual(color.props.options.map((option) => option.value),
+      ["rainbow", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"]);
+    const animation = control(texts.en.menuBarAccentAnimation, "options");
+    assert.equal(animation.props.value, "sweep");
+    assert.deepEqual(animation.props.options.map((option) => option.value), ["sweep", "aura", "still"]);
+    assert.ok(renderToStaticMarkup(view.body()).includes("accent-glow"));
+    assert.equal(control(texts.en.menuBarAccentSpeed, "options").props.value, "normal");
+    const brightness = control(texts.en.menuBarAccentBrightness, "min");
+    assert.deepEqual([brightness.props.value, brightness.props.min, brightness.props.max], [40, 10, 100]);
+    await choose(texts.en.menuBarAccentColor, "blue", { menuBarAccentColor: "blue" });
+    await choose(texts.en.menuBarAccentAnimation, "aura", { menuBarAccentAnimation: "aura" });
+    await choose(texts.en.menuBarAccentSpeed, "fast", { menuBarAccentSpeed: "fast" });
+    await choose(texts.en.menuBarAccentBrightness, 75, { menuBarAccentBrightness: 75 });
+  } finally { unmount(); }
+});
+
+test("the speed folds away while the glow holds still", async () => {
+  for (const [animation, open] of [["sweep", true], ["aura", true], ["still", false]]) {
+    const view = fixture("menubar", { menuBarAccent: true, menuBarAccentAnimation: animation });
+    const unmount = await view.mount();
+    try {
+      const row = [...elements(view.body())].find((node) =>
+        node.props.label === texts.en.menuBarAccentSpeed && "open" in node.props);
+      assert.equal(row.props.open, open, animation);
+    } finally { unmount(); }
+  }
+});
+
+test("the glow previews draw each color the bar draws", async () => {
+  const view = fixture("menubar", { menuBarAccent: true, menuBarAccentColor: "teal", menuBarAccentBrightness: 100 });
+  const unmount = await view.mount();
+  try {
+    const html = renderToStaticMarkup(view.body());
+    // Teal's band in the sweep, its color in the aura and the still glow.
+    assert.ok(html.includes("rgb(64 200 224 / 1.000)"), "sweep band");
+    assert.ok(html.includes("background-color:rgb(64 200 224)"), "aura and still");
+    // At full brightness one color shows at most at 60%.
+    assert.ok(html.includes("opacity:0.6"));
+    assert.ok(!/opacity:(0\.[7-9]|1)\b/.test(html.replaceAll("opacity:0.8", "")));
   } finally { unmount(); }
 });
 

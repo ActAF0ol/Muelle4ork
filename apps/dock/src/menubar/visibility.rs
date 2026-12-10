@@ -553,6 +553,7 @@ impl MenuBar {
         if let Some(monitor) = &self.accessories {
             monitor.set_visible(on_screen && !hidden);
         }
+        self.run_accent(on_screen);
         self.sync_monitor(self.visible && !hidden);
         if !on_screen {
             // Keep the hidden tree transparent. Restoring opacity here races

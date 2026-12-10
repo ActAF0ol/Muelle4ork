@@ -991,6 +991,59 @@ input:focus-visible {
 /* AI usage logos in the bar tile. */
 .bar-logo { width: 14px; height: 14px; }
 
+/* The color glow over a slice of the bar (`muelle_core::accent`). Only
+ * transform and opacity move, so the previews cost the window little. */
+.accent-preview { position: relative; justify-content: space-between; gap: 6px; padding: 0 8px; isolation: isolate; direction: ltr; }
+.accent-preview > .bar-item { position: relative; }
+.accent-preview-app { min-width: 0; }
+.accent-preview-app i { width: 34px; min-width: 6px; flex-shrink: 1; height: 4px; border-radius: 2px; background: #fff; opacity: .8; }
+.accent-glow { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
+.accent-glow-fill { position: absolute; inset: 0; }
+.accent-glow-fill[data-animation="sweep"] { right: auto; left: -100%; width: 200%; animation: accent-sweep linear infinite; will-change: transform; }
+/* Brighter toward the bottom edge, as if the bar lit what is under it. */
+.accent-glow-fill[data-animation="aura"],
+.accent-glow-fill[data-animation="still"]:not([data-rainbow]) {
+  -webkit-mask-image: linear-gradient(to bottom, rgb(0 0 0 / .4), #000);
+  mask-image: linear-gradient(to bottom, rgb(0 0 0 / .4), #000);
+}
+.accent-glow-fill[data-animation="aura"] { animation: accent-breathe infinite cubic-bezier(.37, 0, .63, 1); }
+.accent-glow-fill[data-animation="aura"][data-rainbow] { animation-name: accent-breathe-rainbow; }
+@keyframes accent-sweep { from { transform: translateX(0); } to { transform: translateX(50%); } }
+@keyframes accent-breathe { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+/* One breath per color of `MENU_BAR_ACCENT_RGB`, in order. */
+@keyframes accent-breathe-rainbow {
+  0%, 100% { background-color: rgb(255 59 48); opacity: .25; }
+  6.25% { background-color: rgb(255 59 48); opacity: 1; }
+  12.5% { background-color: rgb(255 149 0); opacity: .25; }
+  18.75% { background-color: rgb(255 149 0); opacity: 1; }
+  25% { background-color: rgb(255 214 10); opacity: .25; }
+  31.25% { background-color: rgb(255 214 10); opacity: 1; }
+  37.5% { background-color: rgb(48 209 88); opacity: .25; }
+  43.75% { background-color: rgb(48 209 88); opacity: 1; }
+  50% { background-color: rgb(64 200 224); opacity: .25; }
+  56.25% { background-color: rgb(64 200 224); opacity: 1; }
+  62.5% { background-color: rgb(10 132 255); opacity: .25; }
+  68.75% { background-color: rgb(10 132 255); opacity: 1; }
+  75% { background-color: rgb(191 90 242); opacity: .25; }
+  81.25% { background-color: rgb(191 90 242); opacity: 1; }
+  87.5% { background-color: rgb(255 55 95); opacity: .25; }
+  93.75% { background-color: rgb(255 55 95); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .accent-glow-fill { animation: none !important; }
+}
+
+/* A row of color dots, as macOS picks its accent color. */
+.swatches { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: 100%; }
+.swatch { display: grid; cursor: default; }
+.swatch-dot { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1px #00000026, 0 1px 2px #0000001f; transition: transform .12s ease; }
+.swatch:hover .swatch-dot { transform: scale(1.1); }
+.swatch input:checked + .swatch-dot::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #fff; box-shadow: 0 0 2px #0000008c; }
+.swatch input:focus-visible + .swatch-dot { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .swatch-dot { transition: none; }
+}
+
 .traffic, .toggle, .slider, .preview-screen, .preview-density { direction: ltr; }
 .window[dir="rtl"] .visual-legend { float: right; }
  .window[dir="rtl"] .row-hint { line-height: 1.6; }

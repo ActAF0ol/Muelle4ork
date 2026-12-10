@@ -98,7 +98,7 @@ const SLIDER_TICKS = Array.from({ length: 11 }, (_, index) => index);
 export function Slider({ value, min, max, label, unit = "px", disabled, onChange }: SliderProps) {
   const span = max - min;
   const ratio = span > 0 ? Math.min(1, Math.max(0, (value - min) / span)) : 0;
-  const formatted = unit ? `${value} ${unit}` : String(value);
+  const formatted = unit === "%" ? `${value}%` : unit ? `${value} ${unit}` : String(value);
   const edge = ratio <= 0 ? "min" : ratio >= 1 ? "max" : undefined;
   return (
     <div className="slider">
@@ -208,6 +208,32 @@ export function Segmented<T extends string>({ value, label, options, onChange }:
           <input type="radio" className="sr-only" name={name} value={option.value}
             checked={option.value === value} onChange={() => onChange(option.value)} />
           <span>{option.label}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+interface SwatchesProps<T extends string> {
+  value: T;
+  label: string;
+  /** `color` is a CSS background: a color or a gradient. */
+  options: readonly { value: T; label: string; color: string }[];
+  onChange: (value: T) => void;
+}
+
+/** A row of color dots, as macOS picks its accent color: the chosen one
+ * holds a white dot. Native radios give arrow-key navigation; each dot is
+ * named for screen readers and in a tooltip. */
+export function Swatches<T extends string>({ value, label, options, onChange }: SwatchesProps<T>) {
+  const name = useId();
+  return (
+    <div className="swatches" role="radiogroup" aria-label={label}>
+      {options.map((option) => (
+        <label key={option.value} className="swatch" title={option.label}>
+          <input type="radio" className="sr-only" name={name} value={option.value} aria-label={option.label}
+            checked={option.value === value} onChange={() => onChange(option.value)} />
+          <span className="swatch-dot" aria-hidden="true" style={{ background: option.color }} />
         </label>
       ))}
     </div>

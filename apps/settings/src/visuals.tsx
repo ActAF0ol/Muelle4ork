@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
-import type { Appearance, DockDensity, DockPosition, DockWidget, GenieSpeed, IslandStyle, WindowPreviews } from "./config";
+import type { Appearance, DockDensity, DockPosition, DockWidget, GenieSpeed, IslandStyle, MenuBarAccentAnimation, MenuBarAccentColor, MenuBarAccentSpeed, WindowPreviews } from "./config";
+import { MENU_BAR_ACCENT_RGB, MENU_BAR_ACCENT_SECONDS } from "./config";
 export { MascotPreview } from "./MascotPreview";
 import claudeLogo from "./assets/usage/claude.svg";
 import codexLogo from "./assets/usage/codex.svg";
@@ -214,6 +215,80 @@ export function NotificationsTilePreview() {
     <span className="bar-item bar-clock"><b>10:56</b></span>
     <span className="bar-item bar-bell"><BarIcon name="bell" /><i /></span>
   </BarStrip>;
+}
+
+type Rgb = readonly [number, number, number];
+const cssColor = ([r, g, b]: Rgb) => `rgb(${r} ${g} ${b})`;
+const percent = (at: number) => `${(at * 100).toFixed(2)}%`;
+
+/** The glow's colors: one, or the rainbow in order (`MenuBarAccent::glow`). */
+function accentColors(color: MenuBarAccentColor): Rgb[] {
+  return color === "rainbow" ? Object.values(MENU_BAR_ACCENT_RGB) : [MENU_BAR_ACCENT_RGB[color]];
+}
+
+/** The gradient of a sweep, two bar widths long, as `muelle_core::accent`
+ * draws it: one soft band of a color over a faint tint in each width, or
+ * the rainbow twice. Alphas are fractions of the glow's own opacity. */
+function sweepStops(colors: Rgb[]): string {
+  const [first] = colors;
+  if (colors.length > 1) {
+    const steps = colors.length * 2;
+    return Array.from({ length: steps + 1 }, (_, index) => `${cssColor(colors[index % colors.length])} ${percent(index / steps)}`).join(", ");
+  }
+  const [r, g, b] = first;
+  const base = 0.18;
+  const stop = (alpha: number, at: number) => `rgb(${r} ${g} ${b} / ${alpha.toFixed(3)}) ${percent(at)}`;
+  const stops = [stop(base, 0)];
+  for (const center of [0.25, 0.75]) {
+    for (let step = -4; step <= 4; step++) {
+      const rise = 0.5 + 0.5 * Math.cos((Math.PI * step) / 4);
+      stops.push(stop(base + (1 - base) * rise, center + (step / 4) * 0.09));
+    }
+    stops.push(stop(base, center + 0.25));
+  }
+  return stops.join(", ");
+}
+
+/** One color of the glow as a CSS background, or all of them around a
+ * circle for the rainbow. */
+export function accentSwatch(color: MenuBarAccentColor): string {
+  const colors = accentColors(color);
+  return colors.length > 1
+    ? `conic-gradient(from 90deg, ${[...colors, colors[0]].map(cssColor).join(", ")})`
+    : cssColor(colors[0]);
+}
+
+/** A slice of the bar with the glow over its glass, moving as the bar's will:
+ * the same colors, strength and timing as `muelle_core::accent`, drawn by
+ * CSS. It holds still while the system asks for less motion. */
+export function AccentPreview({ color, animation, speed, brightness }: {
+  color: MenuBarAccentColor; animation: MenuBarAccentAnimation; speed: MenuBarAccentSpeed; brightness: number;
+}) {
+  const colors = accentColors(color);
+  const rainbow = colors.length > 1;
+  const level = Math.min(1, Math.max(0, brightness / 100));
+  // `SOLID_PEAK` and `RAINBOW_PEAK`: all of the rainbow at once shows less.
+  const opacity = (rainbow && animation !== "aura" ? 0.45 : 0.6) * level;
+  const seconds = MENU_BAR_ACCENT_SECONDS[speed];
+  let fill: CSSProperties;
+  if (animation === "sweep") {
+    fill = { backgroundImage: `linear-gradient(90deg, ${sweepStops(colors)})`, animationDuration: `${seconds.sweep}s` };
+  } else if (animation === "aura") {
+    fill = rainbow
+      ? { animationDuration: `${seconds.breath * colors.length}s` }
+      : { backgroundColor: cssColor(colors[0]), animationDuration: `${seconds.breath}s` };
+  } else {
+    fill = rainbow
+      ? { backgroundImage: `linear-gradient(90deg, ${colors.map((rgb, index) => `${cssColor(rgb)} ${percent(index / (colors.length - 1))}`).join(", ")})` }
+      : { backgroundColor: cssColor(colors[0]), opacity: 0.8 };
+  }
+  return <span className="bar-strip accent-preview">
+    <span className="accent-glow" style={{ opacity }}>
+      <span className="accent-glow-fill" data-animation={animation} data-rainbow={rainbow ? "" : undefined} style={fill} />
+    </span>
+    <span className="bar-item accent-preview-app"><BarIcon name="start" /><i /></span>
+    <span className="bar-item bar-clock"><b>10:56</b></span>
+  </span>;
 }
 
 /** Two displays, each with its bar. */

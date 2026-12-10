@@ -13,9 +13,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 mod look;
+mod menu_accent;
 mod menu_icon;
 mod search;
 pub use look::*;
+pub use menu_accent::*;
 pub use menu_icon::*;
 pub use search::*;
 
@@ -168,6 +170,21 @@ pub struct Config {
     /// With the bar on every display, the bars of the displays other than
     /// the one of the focused window dim, as on macOS. Off by default.
     pub menu_bar_dim_inactive: bool,
+    /// A soft glow of color across the menu bar, over its glass ("RGB"
+    /// lighting). Off by default. The compositor moves it, so the dock does
+    /// no work for it frame by frame; it holds still while Windows'
+    /// animations are off or energy saver is on, and stops while the bar is
+    /// hidden.
+    pub menu_bar_accent: bool,
+    /// The glow's color, or the rainbow.
+    pub menu_bar_accent_color: MenuBarAccentColor,
+    /// How the glow moves.
+    pub menu_bar_accent_animation: MenuBarAccentAnimation,
+    /// How fast the glow moves.
+    pub menu_bar_accent_speed: MenuBarAccentSpeed,
+    /// How much of the glow shows, in percent
+    /// (`MENU_BAR_ACCENT_BRIGHTNESS_RANGE`).
+    pub menu_bar_accent_brightness: u8,
     /// Opt-in peripheral monitoring. Off means no accessory reader or queries.
     pub accessory_battery: bool,
     /// Weather card; enabled by default.
@@ -649,6 +666,10 @@ impl Config {
             .menu_bar_icon_file
             .map(|file| file.trim().to_owned())
             .filter(|file| !file.is_empty());
+        self.menu_bar_accent_brightness = self.menu_bar_accent_brightness.clamp(
+            MENU_BAR_ACCENT_BRIGHTNESS_RANGE.0,
+            MENU_BAR_ACCENT_BRIGHTNESS_RANGE.1,
+        );
         self.search = self.search.sanitized();
         self.weather_location = self.weather_location.filter(|location| location.valid());
         self.weather_city = self.weather_city.filter(WeatherCity::valid);
@@ -721,6 +742,11 @@ impl Default for Config {
             menu_bar_system_monitor: false,
             menu_bar_all_displays: true,
             menu_bar_dim_inactive: false,
+            menu_bar_accent: false,
+            menu_bar_accent_color: MenuBarAccentColor::Rainbow,
+            menu_bar_accent_animation: MenuBarAccentAnimation::Sweep,
+            menu_bar_accent_speed: MenuBarAccentSpeed::Normal,
+            menu_bar_accent_brightness: 40,
             menu_bar_clock_target: None,
             menu_bar_circle: true,
             menu_bar_circle_menu: true,
@@ -1576,6 +1602,81 @@ mod tests {
             ..Config::default()
         };
         assert_eq!(config.sanitized().shortcuts_folder, None);
+    }
+
+    #[test]
+    fn the_menu_bar_accent_starts_off_as_a_soft_rainbow_sweep() -> Result<(), serde_json::Error> {
+        let fresh = Config::default();
+        assert!(!fresh.menu_bar_accent);
+        assert_eq!(fresh.menu_bar_accent_color, MenuBarAccentColor::Rainbow);
+        assert_eq!(
+            fresh.menu_bar_accent_animation,
+            MenuBarAccentAnimation::Sweep
+        );
+        assert_eq!(fresh.menu_bar_accent_speed, MenuBarAccentSpeed::Normal);
+        assert_eq!(fresh.menu_bar_accent_brightness, 40);
+        // Files from before the accent read as the same.
+        let older: Config = serde_json::from_str(r#"{"menuBar":true}"#)?;
+        assert!(!older.menu_bar_accent);
+        assert_eq!(
+            older.menu_bar_accent_animation,
+            MenuBarAccentAnimation::Sweep
+        );
+        assert_eq!(older.menu_bar_accent_brightness, 40);
+        let chosen: Config = serde_json::from_str(
+            r#"{"menuBarAccent":true,"menuBarAccentColor":"blue","menuBarAccentAnimation":"aura","menuBarAccentSpeed":"slow","menuBarAccentBrightness":75}"#,
+        )?;
+        assert!(chosen.menu_bar_accent);
+        assert_eq!(chosen.menu_bar_accent_color, MenuBarAccentColor::Blue);
+        assert_eq!(
+            chosen.menu_bar_accent_animation,
+            MenuBarAccentAnimation::Aura
+        );
+        assert_eq!(chosen.menu_bar_accent_speed, MenuBarAccentSpeed::Slow);
+        assert_eq!(chosen.menu_bar_accent_brightness, 75);
+        Ok(())
+    }
+
+    #[test]
+    fn the_menu_bar_accent_brightness_stays_in_its_range() {
+        for (saved, kept) in [
+            (0, MENU_BAR_ACCENT_BRIGHTNESS_RANGE.0),
+            (9, MENU_BAR_ACCENT_BRIGHTNESS_RANGE.0),
+            (55, 55),
+            (101, MENU_BAR_ACCENT_BRIGHTNESS_RANGE.1),
+            (255, MENU_BAR_ACCENT_BRIGHTNESS_RANGE.1),
+        ] {
+            let config = Config {
+                menu_bar_accent_brightness: saved,
+                ..Config::default()
+            };
+            assert_eq!(
+                config.sanitized().menu_bar_accent_brightness,
+                kept,
+                "{saved}"
+            );
+        }
+    }
+
+    #[test]
+    fn saving_the_menu_bar_accent_keeps_its_choices() -> Result<(), ConfigError> {
+        let path = scratch("menu-bar-accent");
+        let mut patch = serde_json::Map::new();
+        patch.insert("menuBarAccent".into(), true.into());
+        patch.insert("menuBarAccentColor".into(), "pink".into());
+        patch.insert("menuBarAccentBrightness".into(), 250.into());
+        let saved = update_preferences(&path, patch)?;
+        assert!(saved.menu_bar_accent);
+        assert_eq!(saved.menu_bar_accent_color, MenuBarAccentColor::Pink);
+        assert_eq!(
+            saved.menu_bar_accent_brightness,
+            MENU_BAR_ACCENT_BRIGHTNESS_RANGE.1
+        );
+        assert_eq!(load(&path)?, Some(saved));
+        if let Some(folder) = path.parent() {
+            let _ = fs::remove_dir_all(folder);
+        }
+        Ok(())
     }
 
     #[test]

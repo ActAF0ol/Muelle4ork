@@ -13,7 +13,7 @@ use muelle_shell::{
 
 use crate::{
     assets::fallback_name,
-    menubar::{MenuBar, MenuBarWidgets},
+    menubar::{MenuBar, MenuBarAccent, MenuBarWidgets},
     strings,
 };
 
@@ -377,6 +377,12 @@ impl App {
             circle_menu: self.config.menu_bar_circle_menu,
             icon: self.config.menu_bar_icon,
             icon_animation: self.config.menu_bar_icon_animation,
+            accent: self.config.menu_bar_accent.then_some(MenuBarAccent {
+                color: self.config.menu_bar_accent_color,
+                animation: self.config.menu_bar_accent_animation,
+                speed: self.config.menu_bar_accent_speed,
+                brightness: self.config.menu_bar_accent_brightness,
+            }),
         };
         if !self.config.menu_bar {
             self.menubar = None;

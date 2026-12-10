@@ -22,7 +22,11 @@ import {
   DOCK_WINDOW_GAP,
   MAX_MAGNIFIED_SIZE,
   type IconProblem,
+  type MenuBarAccentAnimation,
+  type MenuBarAccentColor,
+  type MenuBarAccentSpeed,
   type MenuBarIcon,
+  MENU_BAR_ACCENT_BRIGHTNESS,
   menuIconPreview,
   pickMenuIcon,
   checkUpdate,
@@ -43,9 +47,9 @@ import {
   saveConfig,
   setAutostart,
 } from "./config";
-import { Card, FeatureTile, FeatureTiles, Row, Segmented, Select, Slider, SubRow, Toggle, VisualChoices } from "./controls";
+import { Card, FeatureTile, FeatureTiles, Row, Segmented, Select, Slider, SubRow, Swatches, Toggle, VisualChoices } from "./controls";
 import {
-  AccessoriesTilePreview, DisplaysTilePreview, DockClockPreview, DockDensityPreview, DockItemPreview, DockPreview, dockWidgets, HidingPreview, HoverPreview,
+  AccentPreview, accentSwatch, AccessoriesTilePreview, DisplaysTilePreview, DockClockPreview, DockDensityPreview, DockItemPreview, DockPreview, dockWidgets, HidingPreview, HoverPreview,
   IslandPreview, MascotPreview, MenuIconPreview, MonitorTilePreview, MusicTilePreview, NotificationsTilePreview, SettingIcon,
   SpeedPreview, ThemePreview, UsageTilePreview,
 } from "./visuals";
@@ -369,6 +373,12 @@ export function App() {
   };
   const menuIcon = config.menuBarIcon ?? "windows";
   const iconShown = config.menuBarCircle ?? true;
+  // The color glow and its choices, as `muelle_config::Config::default` has them.
+  const accentOn = config.menuBarAccent ?? false;
+  const accentColor = config.menuBarAccentColor ?? "rainbow";
+  const accentAnimation = config.menuBarAccentAnimation ?? "sweep";
+  const accentSpeed = config.menuBarAccentSpeed ?? "normal";
+  const accentBrightness = config.menuBarAccentBrightness ?? 40;
   const ownMenuBarTheme = config.menuBarAppearance != null;
   const displays = windowsPreferences?.displays ?? [];
   const selectedDisplay = displays.find((display) => display.id.toLowerCase() === config.dockMonitor?.toLowerCase());
@@ -957,6 +967,71 @@ export function App() {
                       />
                     </SubRow>
                   </Card>
+                  <Card title={t.menuBarLighting}>
+                    <Row label={t.menuBarAccent} hint={t.menuBarAccentHint}>
+                      <Toggle
+                        label={t.menuBarAccent}
+                        checked={accentOn}
+                        onChange={(menuBarAccent) => update({ menuBarAccent })}
+                      />
+                    </Row>
+                    <SubRow label={t.menuBarAccentColor} hint={t[ACCENT_COLOR_TEXTS[accentColor]]} open={accentOn}>
+                      <Swatches<MenuBarAccentColor>
+                        label={t.menuBarAccentColor}
+                        value={accentColor}
+                        options={ACCENT_COLORS.map((color) => ({
+                          value: color,
+                          label: t[ACCENT_COLOR_TEXTS[color]],
+                          color: accentSwatch(color),
+                        }))}
+                        onChange={(menuBarAccentColor) => update({ menuBarAccentColor })}
+                      />
+                    </SubRow>
+                    <SubRow label={t.menuBarAccentAnimation} stacked open={accentOn}>
+                      <VisualChoices<MenuBarAccentAnimation>
+                        label={t.menuBarAccentAnimation}
+                        hideLabel
+                        value={accentAnimation}
+                        options={ACCENT_ANIMATIONS.map((animation) => ({
+                          value: animation,
+                          label: t[ACCENT_ANIMATION_TEXTS[animation].label],
+                          hint: t[ACCENT_ANIMATION_TEXTS[animation].hint],
+                          // Only shown while open: folded, nothing moves.
+                          preview: accentOn ? (
+                            <AccentPreview
+                              color={accentColor}
+                              animation={animation}
+                              speed={accentSpeed}
+                              brightness={accentBrightness}
+                            />
+                          ) : null,
+                        }))}
+                        onChange={(menuBarAccentAnimation) => update({ menuBarAccentAnimation })}
+                      />
+                    </SubRow>
+                    <SubRow label={t.menuBarAccentSpeed} open={accentOn && accentAnimation !== "still"}>
+                      <Segmented<MenuBarAccentSpeed>
+                        label={t.menuBarAccentSpeed}
+                        value={accentSpeed}
+                        options={[
+                          { value: "slow", label: t.accentSlow },
+                          { value: "normal", label: t.accentNormal },
+                          { value: "fast", label: t.accentFast },
+                        ]}
+                        onChange={(menuBarAccentSpeed) => update({ menuBarAccentSpeed })}
+                      />
+                    </SubRow>
+                    <SubRow label={t.menuBarAccentBrightness} open={accentOn}>
+                      <Slider
+                        label={t.menuBarAccentBrightness}
+                        value={accentBrightness}
+                        min={MENU_BAR_ACCENT_BRIGHTNESS.min}
+                        max={MENU_BAR_ACCENT_BRIGHTNESS.max}
+                        unit="%"
+                        onChange={(menuBarAccentBrightness) => update({ menuBarAccentBrightness })}
+                      />
+                    </SubRow>
+                  </Card>
                 </>
               ) : null}
             </>
@@ -1071,6 +1146,27 @@ const SECTIONS: readonly SectionId[] = ["appearance", "dock", "windows", "menuba
 
 const ICON_PROBLEMS: readonly IconProblem[] = ["format", "size", "square", "dimensions", "save"];
 /** What each refusal says. */
+/** The glow's colors in Settings' order: the rainbow, then rainbow order. */
+const ACCENT_COLOR_TEXTS = {
+  rainbow: "accentRainbow",
+  red: "accentRed",
+  orange: "accentOrange",
+  yellow: "accentYellow",
+  green: "accentGreen",
+  teal: "accentTeal",
+  blue: "accentBlue",
+  purple: "accentPurple",
+  pink: "accentPink",
+} as const satisfies Record<MenuBarAccentColor, keyof Texts>;
+const ACCENT_COLORS = Object.keys(ACCENT_COLOR_TEXTS) as MenuBarAccentColor[];
+
+const ACCENT_ANIMATION_TEXTS = {
+  sweep: { label: "accentSweep", hint: "accentSweepHint" },
+  aura: { label: "accentAura", hint: "accentAuraHint" },
+  still: { label: "accentStill", hint: "accentStillHint" },
+} as const satisfies Record<MenuBarAccentAnimation, { label: keyof Texts; hint: keyof Texts }>;
+const ACCENT_ANIMATIONS = Object.keys(ACCENT_ANIMATION_TEXTS) as MenuBarAccentAnimation[];
+
 const ICON_PROBLEM_TEXTS = {
   format: "menuBarIconBadFormat",
   size: "menuBarIconTooBig",

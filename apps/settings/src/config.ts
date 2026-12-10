@@ -110,6 +110,31 @@ export const SEARCH_LIMITS = {
 
 /** Mirrors `muelle_config::MenuBarIcon`. */
 export type MenuBarIcon = "ring" | "windows" | "custom";
+/** Mirrors `muelle_config::MenuBarAccentColor`. */
+export type MenuBarAccentColor = "rainbow" | "red" | "orange" | "yellow" | "green" | "teal" | "blue" | "purple" | "pink";
+/** Mirrors `muelle_config::MenuBarAccentAnimation`. */
+export type MenuBarAccentAnimation = "sweep" | "aura" | "still";
+/** Mirrors `muelle_config::MenuBarAccentSpeed`. */
+export type MenuBarAccentSpeed = "slow" | "normal" | "fast";
+/** `muelle_config::MENU_BAR_ACCENT_BRIGHTNESS_RANGE`, in percent. */
+export const MENU_BAR_ACCENT_BRIGHTNESS = { min: 10, max: 100 } as const;
+/** `muelle_config::MenuBarAccentColor::rgb`, in rainbow order. */
+export const MENU_BAR_ACCENT_RGB: Readonly<Record<Exclude<MenuBarAccentColor, "rainbow">, readonly [number, number, number]>> = {
+  red: [255, 59, 48],
+  orange: [255, 149, 0],
+  yellow: [255, 214, 10],
+  green: [48, 209, 88],
+  teal: [64, 200, 224],
+  blue: [10, 132, 255],
+  purple: [191, 90, 242],
+  pink: [255, 55, 95],
+};
+/** `muelle_config::MenuBarAccentSpeed::sweep_seconds` and `breath_seconds`. */
+export const MENU_BAR_ACCENT_SECONDS: Readonly<Record<MenuBarAccentSpeed, { sweep: number; breath: number }>> = {
+  slow: { sweep: 18, breath: 8 },
+  normal: { sweep: 10, breath: 5 },
+  fast: { sweep: 5, breath: 3 },
+};
 /** Why a picture was refused: `muelle_shell::menu_icon::Problem` codes. */
 export type IconProblem = "format" | "size" | "square" | "dimensions" | "save";
 
@@ -197,6 +222,13 @@ export interface Config {
   menuBarIcon?: MenuBarIcon;
   menuBarIconFile?: string | null;
   menuBarIconAnimation?: boolean;
+  /** A soft glow of color across the menu bar, over its glass. */
+  menuBarAccent?: boolean;
+  menuBarAccentColor?: MenuBarAccentColor;
+  menuBarAccentAnimation?: MenuBarAccentAnimation;
+  menuBarAccentSpeed?: MenuBarAccentSpeed;
+  /** In percent, within `MENU_BAR_ACCENT_BRIGHTNESS`. */
+  menuBarAccentBrightness?: number;
 }
 
 export const ICON_SIZE = { min: 24, max: 96 } as const;

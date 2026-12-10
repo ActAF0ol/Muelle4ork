@@ -176,6 +176,16 @@ impl MenuBar {
             fill.SetBrush(brush)?;
             layers.InsertAtTop(&fill)?;
         }
+        // The glow tints the glass, under everything drawn on the bar.
+        if let Some(brush) = self.accent_brush(c, look) {
+            let glow = c.CreateSpriteVisual()?;
+            glow.SetSize(Vector2 {
+                X: width,
+                Y: height,
+            })?;
+            glow.SetBrush(&brush)?;
+            layers.InsertAtTop(&glow)?;
+        }
 
         // `lift` raises an item above the middle of the bar.
         let place = |layers: &windows::UI::Composition::VisualCollection,

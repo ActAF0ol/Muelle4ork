@@ -16,6 +16,7 @@
 //! Widgets appear only if the user has them on the Windows taskbar. Network
 //! and volume changes arrive through separate notifications; nothing polls.
 
+mod accent;
 mod clock;
 mod controls;
 mod events;
@@ -35,7 +36,10 @@ mod island_tests;
 mod mascot_tests;
 
 use anyhow::Result;
-use muelle_config::{IslandStyle, Language, MenuBarIcon};
+use muelle_config::{
+    IslandStyle, Language, MenuBarAccentAnimation, MenuBarAccentColor, MenuBarAccentSpeed,
+    MenuBarIcon,
+};
 use muelle_shell::{
     accessories::{Kind as AccessoryKind, Snapshot as AccessorySnapshot},
     appbar::AppBar,
@@ -252,6 +256,18 @@ pub struct MenuBarWidgets {
     /// It moves as its menu opens and closes
     /// (`Config::menu_bar_icon_animation`).
     pub icon_animation: bool,
+    /// The glow of color across the bar, while on (`Config::menu_bar_accent`).
+    pub accent: Option<MenuBarAccent>,
+}
+
+/// The glow of color across the bar, as chosen in Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuBarAccent {
+    pub color: MenuBarAccentColor,
+    pub animation: MenuBarAccentAnimation,
+    pub speed: MenuBarAccentSpeed,
+    /// How much of it shows, in percent.
+    pub brightness: u8,
 }
 
 impl Default for MenuBarWidgets {
@@ -266,6 +282,7 @@ impl Default for MenuBarWidgets {
             circle_menu: true,
             icon: MenuBarIcon::Ring,
             icon_animation: true,
+            accent: None,
         }
     }
 }
@@ -317,6 +334,9 @@ struct Look {
     held: Option<Action>,
     /// The file of the user's picture, while one is loaded.
     picture: Option<String>,
+    /// The glow may move: it is on, Windows' animations are on and energy
+    /// saver is off. Otherwise it holds still.
+    motion: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -755,6 +775,11 @@ pub struct MenuBar {
     /// The display of the window in front, when known: the app name is
     /// dimmed on the bars of the other displays.
     active_display: Option<RECT>,
+    /// The glow of color across the bar, kept from one redraw to the next
+    /// so that it moves on undisturbed (see `accent_brush`).
+    accent: Option<accent::Accent>,
+    /// A glow that could not be made, so it is not tried at every redraw.
+    accent_failed: Option<MenuBarAccent>,
 }
 
 /// What a copy of the bar on another display needs of its own.

@@ -533,6 +533,9 @@ impl MenuBar {
             track,
             held: self.held,
             picture: self.picture.as_ref().map(|(file, _)| file.clone()),
+            motion: self.widgets.accent.is_some()
+                && system::animations_enabled()
+                && !system::energy_saver_on(),
         };
         self.apply_look(gfx, look)
     }
