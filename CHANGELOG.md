@@ -6,6 +6,36 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.42]
+
+### English
+
+- The camera can be reached away from home, through ui.com. In Settings →
+  Dock → Camera, choose "Through ui.com", paste an API key made at
+  unifi.ui.com (Settings → API Keys) and pick your console and camera.
+  Snapshots then pass through Ubiquiti's cloud. That key stays in Windows
+  Credential Manager, apart from the console's own key.
+- A refresh button in the hover preview's top right corner, and beside the
+  camera window's pin, takes a new snapshot right away. Its symbol turns
+  while the snapshot is on its way.
+- The hover preview has a glass border, and the camera window a light
+  border on Windows 11.
+- Live video is not in this version yet.
+
+### Español
+
+- La cámara se puede ver lejos de casa, a través de ui.com. En Ajustes →
+  Dock → Cámara, elige "Mediante ui.com", pega una clave de API creada en
+  unifi.ui.com (Settings → API Keys) y elige tu consola y tu cámara. Las
+  fotos pasan entonces por la nube de Ubiquiti. Esa clave queda en el
+  Administrador de credenciales de Windows, aparte de la clave de la consola.
+- Un botón de actualizar en la esquina superior derecha de la vista previa,
+  y junto al alfiler de la ventana de la cámara, toma una foto nueva al
+  momento. Su símbolo gira mientras la foto viene en camino.
+- La vista previa tiene un borde de vidrio, y la ventana de la cámara un
+  borde claro en Windows 11.
+- El video en vivo todavía no está en esta versión.
+
 ## [0.1.41]
 
 ### English

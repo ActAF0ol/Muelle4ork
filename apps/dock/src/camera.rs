@@ -23,22 +23,31 @@ use std::{
 };
 use text::Text;
 use windows::{
+    Foundation::TimeSpan,
     UI::{
         Color,
-        Composition::{CompositionBrush, ContainerVisual, SpriteVisual},
+        Composition::{
+            AnimationIterationBehavior, CompositionBrush, CompositionEasingFunction,
+            ContainerVisual, ShapeVisual, SpriteVisual,
+        },
     },
     Win32::{
         Foundation::SYSTEMTIME,
         Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS},
         System::SystemInformation::GetLocalTime,
     },
-    core::Interface,
+    core::{Interface, h},
 };
 use windows_numerics::{Vector2, Vector3};
 
-/// The icon font's camera and warning symbols.
+/// The icon font's camera, warning and refresh symbols.
 const CAMERA_GLYPH: char = '\u{E722}';
 const WARNING_GLYPH: char = '\u{E7BA}';
+pub const REFRESH_GLYPH: char = '\u{E72C}';
+/// One turn of the refresh symbol while a snapshot is on its way, and
+/// how long it takes to settle once it is in.
+const TURN_MS: i64 = 900;
+const SETTLE_MS: i64 = 350;
 
 /// A snapshot as decoded. Each view draws its own copy at its own size, so
 /// closing one view's drawing never takes the picture from another.
@@ -121,6 +130,8 @@ pub struct View {
     /// The camera's name on the console; empty before it is known.
     pub name: String,
     pub language: Language,
+    /// Reached through ui.com rather than on this network.
+    pub cloud: bool,
 }
 
 impl View {
@@ -131,7 +142,18 @@ impl View {
         self.status.code().hash(&mut hasher);
         self.name.hash(&mut hasher);
         std::mem::discriminant(&self.language).hash(&mut hasher);
+        self.cloud.hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// What the view says instead of, or over, the picture: the status's
+    /// message, naming ui.com when it is ui.com that refused the key.
+    pub fn message(&self, pictured: bool) -> Option<&'static str> {
+        let t = self.text();
+        if self.cloud && self.status == Status::Unauthorized {
+            return Some(t.unauthorized_cloud);
+        }
+        self.status.message(t, pictured)
     }
 
     pub fn text(&self) -> &'static Text {
@@ -197,7 +219,7 @@ impl weather::Face for Tile<'_> {
         // Sized by the shorter side, as the weather and clock tiles are.
         let u = width.min(height) / 48.0;
         backdrop(gfx, root)?;
-        let message = view.status.message(view.text(), view.shot.is_some());
+        let message = view.message(view.shot.is_some());
         if let Some(shot) = &view.shot {
             let photo =
                 gfx.photo_brush(&shot.image, width.round() as u32, height.round() as u32)?;
@@ -243,7 +265,7 @@ impl weather::Face for Tile<'_> {
         let status = match view.status {
             Status::Fresh => view.badge().map(|(time, _)| time),
             Status::Offline => Some(t.offline.to_owned()),
-            status => status.message(t, false).map(str::to_owned),
+            _ => view.message(false).map(str::to_owned),
         };
         match status {
             Some(status) => format!("{} · {} · {status}", t.title, view.title()),
@@ -354,7 +376,7 @@ pub fn paint_scene(
     if let Some(photo) = photo.filter(|_| view.shot.is_some()) {
         fill(gfx, root, photo, 1.0)?;
     }
-    let message = view.status.message(t, pictured);
+    let message = view.message(pictured);
     let margin = 10.0 * scale;
     if named {
         let name = gfx.pill_brush(view.title(), 0.92 * scale, false, 220.0 * scale)?;
@@ -428,6 +450,139 @@ pub fn paint_scene(
     })
 }
 
+/// A round button `side` across: a dark disc with `glyph`, drawn at
+/// `glyph_scale`, in its middle. And the glyph's sprite, which `spin`
+/// turns about its middle.
+pub fn round_button(
+    gfx: &Gfx,
+    side: f32,
+    glyph: char,
+    glyph_scale: f32,
+) -> Result<(ContainerVisual, SpriteVisual)> {
+    let c = &gfx.compositor;
+    let button = c.CreateContainerVisual()?;
+    button.SetSize(Vector2::new(side, side))?;
+    let disc = c.CreateSpriteVisual()?;
+    disc.SetSize(Vector2::new(side, side))?;
+    disc.SetBrush(&c.CreateColorBrushWithColor(Color {
+        A: 200,
+        R: 32,
+        G: 33,
+        B: 36,
+    })?)?;
+    let round = c.CreateEllipseGeometry()?;
+    round.SetCenter(Vector2::new(side / 2.0, side / 2.0))?;
+    round.SetRadius(Vector2::new(side / 2.0, side / 2.0))?;
+    disc.SetClip(&c.CreateGeometricClipWithGeometry(&round)?)?;
+    button.Children()?.InsertAtTop(&disc)?;
+    let symbol = gfx.glyph_brush(&[(glyph, 1.0)], glyph_scale, Ink::Light)?;
+    let sprite = label(
+        gfx,
+        &button,
+        &symbol,
+        (side - symbol.width) / 2.0,
+        (side - symbol.height) / 2.0,
+        1.0,
+    )?;
+    sprite.SetCenterPoint(Vector3::new(symbol.width / 2.0, symbol.height / 2.0, 0.0))?;
+    Ok((button, sprite))
+}
+
+/// Shows on the refresh symbol `glyph` that a snapshot is on its way: it
+/// turns until the snapshot is in, then settles on its next whole turn.
+/// Each turn starts from wherever the symbol is, so nothing jumps. With
+/// Windows' animations off it dims instead.
+pub fn spin(glyph: &SpriteVisual, busy: bool) -> Result<()> {
+    if !muelle_shell::system::animations_enabled() {
+        glyph.StopAnimation(h!("RotationAngleInDegrees"))?;
+        glyph.SetRotationAngleInDegrees(0.0)?;
+        glyph.SetOpacity(if busy { 0.45 } else { 1.0 })?;
+        return Ok(());
+    }
+    glyph.SetOpacity(1.0)?;
+    let c = glyph.Compositor()?;
+    let turn = c.CreateScalarKeyFrameAnimation()?;
+    if busy {
+        let linear: CompositionEasingFunction = c.CreateLinearEasingFunction()?.cast()?;
+        turn.InsertExpressionKeyFrameWithEasingFunction(
+            1.0,
+            h!("this.StartingValue + 360"),
+            &linear,
+        )?;
+        turn.SetDuration(TimeSpan {
+            Duration: TURN_MS * 10_000,
+        })?;
+        turn.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+    } else {
+        let settle: CompositionEasingFunction = c
+            .CreateCubicBezierEasingFunction(Vector2::new(0.16, 1.0), Vector2::new(0.3, 1.0))?
+            .cast()?;
+        turn.InsertExpressionKeyFrameWithEasingFunction(
+            1.0,
+            h!("Ceil(this.StartingValue / 360) * 360"),
+            &settle,
+        )?;
+        turn.SetDuration(TimeSpan {
+            Duration: SETTLE_MS * 10_000,
+        })?;
+    }
+    if let Err(error) = glyph.StartAnimation(h!("RotationAngleInDegrees"), &turn) {
+        // Still, rather than stuck partway round.
+        let _ = glyph.StopAnimation(h!("RotationAngleInDegrees"));
+        let _ = glyph.SetRotationAngleInDegrees(0.0);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// A glass rim just inside a rounded area `width` by `height` with corners
+/// of `radius`: a dark line at the very edge, which shows against a bright
+/// picture or desktop, and a light one inside it, which shows against a
+/// dark one.
+pub fn rim(gfx: &Gfx, width: f32, height: f32, radius: f32, scale: f32) -> Result<ShapeVisual> {
+    let c = &gfx.compositor;
+    let line = scale.round().max(1.0);
+    let visual = c.CreateShapeVisual()?;
+    visual.SetSize(Vector2::new(width, height))?;
+    let lines = [
+        (
+            0.0,
+            Color {
+                A: 92,
+                R: 0,
+                G: 0,
+                B: 0,
+            },
+        ),
+        (
+            line,
+            Color {
+                A: 82,
+                R: 255,
+                G: 255,
+                B: 255,
+            },
+        ),
+    ];
+    for (inset, color) in lines {
+        // A stroke straddles its outline: half a line in keeps it whole.
+        let edge = inset + line / 2.0;
+        let outline = c.CreateRoundedRectangleGeometry()?;
+        outline.SetOffset(Vector2::new(edge, edge))?;
+        outline.SetSize(Vector2::new(
+            (width - 2.0 * edge).max(0.0),
+            (height - 2.0 * edge).max(0.0),
+        ))?;
+        let corner = (radius - edge).max(0.0);
+        outline.SetCornerRadius(Vector2::new(corner, corner))?;
+        let shape = c.CreateSpriteShapeWithGeometry(&outline)?;
+        shape.SetStrokeBrush(&c.CreateColorBrushWithColor(color)?)?;
+        shape.SetStrokeThickness(line)?;
+        visual.Shapes()?.Append(&shape)?;
+    }
+    Ok(visual)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,6 +623,7 @@ mod tests {
             status: Status::Connecting,
             name: "Door".into(),
             language: Language::En,
+            cloud: false,
         };
         let same = view.clone();
         assert_eq!(view.revision(), same.revision());
@@ -497,8 +653,42 @@ mod tests {
                 language: Language::Es,
                 ..view.clone()
             },
+            View {
+                cloud: true,
+                ..view.clone()
+            },
         ] {
             assert_ne!(changed.revision(), view.revision());
+        }
+    }
+
+    #[test]
+    fn a_refused_key_names_who_refused_it() {
+        let view = View {
+            shot: None,
+            status: Status::Unauthorized,
+            name: String::new(),
+            language: Language::En,
+            cloud: false,
+        };
+        let t = view.text();
+        assert_eq!(view.message(false), Some(t.unauthorized));
+        let cloud = View {
+            cloud: true,
+            ..view.clone()
+        };
+        assert_eq!(cloud.message(false), Some(t.unauthorized_cloud));
+        assert_eq!(cloud.message(true), Some(t.unauthorized_cloud));
+        // Everything else says the same whichever way the console is reached.
+        for status in [Status::Offline, Status::Missing, Status::Setup] {
+            assert_eq!(
+                View {
+                    status,
+                    ..cloud.clone()
+                }
+                .message(false),
+                status.message(t, false)
+            );
         }
     }
 }

@@ -1,16 +1,19 @@
 //! The larger picture a hover on the camera's tile slides out, 320 by 180,
-//! growing out of the tile and shrinking back into it. Like the tile, its
-//! window never takes focus; what happens to it is decided in `app/camera`.
-use super::View;
+//! growing out of the tile and shrinking back into it, in a glass rim, with
+//! a refresh button in its top right corner. Like the tile, its window
+//! never takes focus; what happens to it is decided in `app/camera`.
+use super::{Status, View};
 use crate::{gfx::Gfx, weather};
 use anyhow::Result;
 use muelle_core::frame::DockEdge;
 use std::sync::OnceLock;
 use windows::{
     Foundation::TimeSpan,
-    UI::Composition::{CompositionEasingFunction, ContainerVisual, Desktop::DesktopWindowTarget},
+    UI::Composition::{
+        CompositionEasingFunction, ContainerVisual, Desktop::DesktopWindowTarget, SpriteVisual,
+    },
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Dwm::{
             DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
             DWMWCP_DONOTROUND, DwmSetWindowAttribute,
@@ -19,13 +22,13 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
-                HWND_TOPMOST, IDC_HAND, LoadCursorW, MA_NOACTIVATE, RegisterClassW,
-                SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetCursor, SetWindowLongPtrW, SetWindowPos,
-                SetWindowTextW, ShowWindow, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-                WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW,
-                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect,
+                GetWindowLongPtrW, HWND_TOPMOST, IDC_HAND, LoadCursorW, MA_NOACTIVATE,
+                RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetCursor, SetWindowLongPtrW,
+                SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_LONG_PTR_INDEX, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
+                WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -42,6 +45,24 @@ const GAP: f32 = 8.0;
 /// Growing out, an ease-out of a quarter second; shrinking back, quicker.
 pub const GROW_MS: u32 = 250;
 pub const SHRINK_MS: u32 = 180;
+/// The refresh button in the top right corner: its side and its margin.
+const BUTTON_SIDE: f32 = 28.0;
+const BUTTON_MARGIN: f32 = 10.0;
+/// The corners' radius.
+const RADIUS: f32 = 12.0;
+
+/// What the preview tells the app besides what the tile does
+/// (`weather::event`): its refresh button was clicked.
+pub const REFRESH: usize = 16;
+
+/// Where the refresh button of a preview `width` across at `scale` is, as
+/// its left, top, right and bottom edges: drawn and clicked alike.
+pub fn button_at(width: f32, scale: f32) -> (f32, f32, f32, f32) {
+    let side = (BUTTON_SIDE * scale).round();
+    let margin = (BUTTON_MARGIN * scale).round();
+    let right = width - margin;
+    (right - side, margin, right, margin + side)
+}
 
 pub struct Preview {
     hwnd: HWND,
@@ -49,6 +70,11 @@ pub struct Preview {
     root: ContainerVisual,
     /// The picture and its labels, replaced when the view changes.
     scene: ContainerVisual,
+    /// The refresh button, hidden while nothing is set up, and its symbol.
+    button: ContainerVisual,
+    glyph: SpriteVisual,
+    /// A snapshot is on its way: the symbol turns.
+    busy: bool,
     drawn: u64,
     scale: f32,
     /// What the preview grows from and shrinks to: about the tile's size.
@@ -93,7 +119,12 @@ pub fn place(tile: RECT, edge: DockEdge, screen: RECT, scale: f32) -> (RECT, Vec
 
 impl Preview {
     /// Shows `view` beside the tile at `tile`, growing out of it when
-    /// `animate` (Windows' own animation setting).
+    /// `animate` (Windows' own animation setting); `busy` while a snapshot
+    /// is on its way.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Where the tile is and how the preview shows are decided together"
+    )]
     pub fn new(
         gfx: &Gfx,
         view: &View,
@@ -102,6 +133,7 @@ impl Preview {
         screen: RECT,
         scale: f32,
         animate: bool,
+        busy: bool,
     ) -> Result<Self> {
         let (bounds, origin) = place(tile, edge, screen, scale);
         let (width, height) = (
@@ -110,7 +142,7 @@ impl Preview {
         );
         let root = gfx.compositor.CreateContainerVisual()?;
         root.SetSize(Vector2::new(width, height))?;
-        let radius = 12.0 * scale;
+        let radius = RADIUS * scale;
         let round = gfx.compositor.CreateRoundedRectangleGeometry()?;
         round.SetSize(Vector2::new(width, height))?;
         round.SetCornerRadius(Vector2::new(radius, radius))?;
@@ -118,11 +150,18 @@ impl Preview {
         root.SetCenterPoint(Vector3::new(origin.X, origin.Y, 0.0))?;
         let scene = scene(gfx, view, width, height, scale)?;
         root.Children()?.InsertAtTop(&scene)?;
+        let (left, top, right, _) = button_at(width, scale);
+        let (button, glyph) =
+            super::round_button(gfx, right - left, super::REFRESH_GLYPH, 0.9 * scale)?;
+        button.SetOffset(Vector3::new(left, top, 0.0))?;
+        root.Children()?.InsertAtTop(&button)?;
+        root.Children()?
+            .InsertAtTop(&super::rim(gfx, width, height, radius, scale)?)?;
         // Grows from about the tile's own size.
         let tile_side =
             ((tile.right - tile.left) as f32 / width).max((tile.bottom - tile.top) as f32 / height);
         let small = tile_side.clamp(0.2, 0.9);
-        let hwnd = create(bounds)?;
+        let hwnd = create(bounds, scale)?;
         // SAFETY: Our own new window.
         let target = unsafe {
             gfx.compositor
@@ -139,11 +178,14 @@ impl Preview {
                 return Err(error.into());
             }
         };
-        let preview = Self {
+        let mut preview = Self {
             hwnd,
             target,
             root,
             scene,
+            button,
+            glyph,
+            busy: false,
             drawn: view.revision(),
             scale,
             small,
@@ -151,6 +193,10 @@ impl Preview {
         };
         preview.target.SetRoot(&preview.root)?;
         preview.caption(view)?;
+        preview.show_button(view)?;
+        if busy && let Err(error) = preview.set_busy(true) {
+            muelle_shell::log::line(&format!("vista previa de la cámara: {error:#}"));
+        }
         if animate {
             preview.root.SetScale(Vector3::new(small, small, 1.0))?;
             preview.root.SetOpacity(0.0)?;
@@ -186,11 +232,33 @@ impl Preview {
         let size = self.root.Size()?;
         let fresh = scene(gfx, view, size.X, size.Y, self.scale)?;
         let children = self.root.Children()?;
-        children.InsertAtTop(&fresh)?;
+        // Under the button and the rim, which stay.
+        children.InsertAtBottom(&fresh)?;
         children.Remove(&self.scene)?;
         weather::close_tree(&std::mem::replace(&mut self.scene, fresh));
         self.drawn = view.revision();
+        self.show_button(view)?;
         self.caption(view)
+    }
+
+    /// Turns the refresh symbol while a snapshot is on its way.
+    pub fn set_busy(&mut self, busy: bool) -> Result<()> {
+        if self.busy == busy {
+            return Ok(());
+        }
+        self.busy = busy;
+        super::spin(&self.glyph, busy)
+    }
+
+    /// The refresh button, unless there is nothing set up to refresh.
+    fn show_button(&self, view: &View) -> Result<()> {
+        let shown = view.status != Status::Setup;
+        self.button.SetOpacity(if shown { 1.0 } else { 0.0 })?;
+        // SAFETY: Our own window's extra bytes, which its class has.
+        unsafe {
+            SetWindowLongPtrW(self.hwnd, BUTTON_SLOT, isize::from(shown));
+        }
+        Ok(())
     }
 
     /// Shrinks back into the tile; the caller drops it after `SHRINK_MS`.
@@ -277,7 +345,12 @@ fn scene(gfx: &Gfx, view: &View, width: f32, height: f32, scale: f32) -> Result<
     Ok(scene)
 }
 
-fn create(r: RECT) -> Result<HWND> {
+// The window's extra bytes: the scale it was drawn at, and whether its
+// refresh button shows.
+const SCALE_SLOT: WINDOW_LONG_PTR_INDEX = WINDOW_LONG_PTR_INDEX(0);
+const BUTTON_SLOT: WINDOW_LONG_PTR_INDEX = WINDOW_LONG_PTR_INDEX(size_of::<isize>() as i32);
+
+fn create(r: RECT, scale: f32) -> Result<HWND> {
     static CLASS: OnceLock<()> = OnceLock::new();
     // SAFETY: Registers and creates our own window class and window.
     unsafe {
@@ -286,6 +359,7 @@ fn create(r: RECT) -> Result<HWND> {
         CLASS.get_or_init(|| {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(procedure),
+                cbWndExtra: 2 * size_of::<isize>() as i32,
                 hInstance: instance.into(),
                 lpszClassName: class,
                 ..Default::default()
@@ -305,8 +379,9 @@ fn create(r: RECT) -> Result<HWND> {
             Some(instance.into()),
             None,
         )?;
+        SetWindowLongPtrW(hwnd, SCALE_SLOT, scale.to_bits() as isize);
         crate::menu::apply_popup_frame(hwnd);
-        // The picture rounds itself; a frame from Windows would add a rim.
+        // The picture rounds itself and draws its own rim.
         let square = DWMWCP_DONOTROUND;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -329,9 +404,39 @@ fn create(r: RECT) -> Result<HWND> {
 const TRACKING: isize = 1;
 const LEFT_DOWN: isize = 2;
 const RIGHT_DOWN: isize = 4;
+/// The left button went down on the refresh button.
+const DOWN_ON_BUTTON: isize = 8;
+
+/// Whether `point`, in client pixels, is on the refresh button, while it
+/// shows.
+fn on_button(hwnd: HWND, point: POINT) -> bool {
+    let mut client = RECT::default();
+    // SAFETY: Our own window's extra bytes and client area.
+    let (scale, shown) = unsafe {
+        if GetClientRect(hwnd, &mut client).is_err() {
+            return false;
+        }
+        (
+            GetWindowLongPtrW(hwnd, SCALE_SLOT),
+            GetWindowLongPtrW(hwnd, BUTTON_SLOT),
+        )
+    };
+    let (left, top, right, bottom) = button_at(client.right as f32, f32::from_bits(scale as u32));
+    let (x, y) = (point.x as f32, point.y as f32);
+    shown != 0 && x >= left && x < right && y >= top && y < bottom
+}
+
+/// The pointer's place in client pixels, from a mouse message's `l`.
+fn point_of(l: LPARAM) -> POINT {
+    POINT {
+        x: i32::from((l.0 & 0xFFFF) as i16),
+        y: i32::from(((l.0 >> 16) & 0xFFFF) as i16),
+    }
+}
 
 /// Tells the app, as the tile does (`weather::event`): the pointer entered
-/// or left, or it was clicked or right-clicked.
+/// or left, or it was clicked or right-clicked. And `REFRESH`, for a click
+/// that went down and up on the refresh button.
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     use weather::event;
     let flags = || unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
@@ -358,23 +463,33 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             set(0);
             signal(event::LEAVE);
         }
-        WM_LBUTTONDOWN => set(flags() | LEFT_DOWN),
-        WM_RBUTTONDOWN => set(flags() | RIGHT_DOWN),
-        WM_LBUTTONUP | WM_RBUTTONUP => {
-            let bit = if msg == WM_LBUTTONUP {
-                LEFT_DOWN
+        WM_LBUTTONDOWN => {
+            let on = if on_button(hwnd, point_of(l)) {
+                DOWN_ON_BUTTON
             } else {
-                RIGHT_DOWN
+                0
             };
+            set((flags() & !DOWN_ON_BUTTON) | LEFT_DOWN | on);
+        }
+        WM_RBUTTONDOWN => set(flags() | RIGHT_DOWN),
+        WM_LBUTTONUP => {
             let state = flags();
-            set(state & !bit);
+            set(state & !(LEFT_DOWN | DOWN_ON_BUTTON));
             // Only a press that started here: not one that closed a menu.
-            if state & bit != 0 {
-                signal(if bit == LEFT_DOWN {
-                    event::CLICK
-                } else {
-                    event::MENU
-                });
+            if state & LEFT_DOWN != 0 {
+                if state & DOWN_ON_BUTTON == 0 {
+                    signal(event::CLICK);
+                } else if on_button(hwnd, point_of(l)) {
+                    signal(REFRESH);
+                }
+                // Down on the button and up off it: nothing, as a button does.
+            }
+        }
+        WM_RBUTTONUP => {
+            let state = flags();
+            set(state & !RIGHT_DOWN);
+            if state & RIGHT_DOWN != 0 {
+                signal(event::MENU);
             }
         }
         WM_SETCURSOR => {
@@ -427,6 +542,16 @@ mod tests {
         let (r, origin) = place(tile(1862, 500, 48, 48), DockEdge::Right, SCREEN, 1.0);
         assert_eq!(r.right, 1862 - 8);
         assert_eq!(origin.X, 320.0);
+    }
+
+    #[test]
+    fn the_refresh_button_sits_in_the_top_right_corner_at_any_scale() {
+        assert_eq!(button_at(320.0, 1.0), (282.0, 10.0, 310.0, 38.0));
+        let (left, top, right, bottom) = button_at(480.0, 1.5);
+        assert_eq!((right - left, bottom - top), (42.0, 42.0));
+        assert_eq!((480.0 - right, top), (15.0, 15.0));
+        // Clear of the camera's name, which is at most 220 across from the left.
+        assert!(button_at(320.0, 1.0).0 > 10.0 + 220.0);
     }
 
     #[test]

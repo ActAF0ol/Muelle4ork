@@ -191,10 +191,15 @@ export interface Config {
   dockWidgetOrder?: string[];
   /** A camera from a UniFi Protect console in the Dock. */
   dockCamera?: boolean;
+  /** How the Dock reaches the console: on this network, or through ui.com. */
+  cameraRoute?: CameraRoute;
   /** The console's address, `host` or `host:port`. */
   cameraConsole?: string | null;
   /** The SHA-256 of the console's certificate, trusted when it was connected. */
   cameraCertificate?: string | null;
+  /** The console's id at ui.com and its name, for the cloud route. */
+  cameraHost?: string | null;
+  cameraHostName?: string | null;
   cameraId?: string | null;
   cameraName?: string | null;
   /** Seconds between snapshots (`CAMERA_REFRESH`). */
@@ -251,6 +256,10 @@ export const MAX_MAGNIFIED_SIZE = 160;
  * range the Dock accepts (`CAMERA_REFRESH_RANGE`). */
 export const CAMERA_REFRESH = { min: 5, max: 600, choices: [10, 15, 30, 60, 120, 300, 600] } as const;
 
+/** "local": straight to the console's address. "cloud": through ui.com's
+ * cloud connector, from anywhere (`muelle_config::CameraRoute`). */
+export type CameraRoute = "local" | "cloud";
+
 /** A camera on the console, as Settings lists it. */
 export interface CameraChoice { id: string; name: string; online: boolean }
 /** What connecting to a console found. */
@@ -271,6 +280,21 @@ export const connectCamera = (address: string, key: string | null) =>
 export const listCameras = (address: string, certificate: string) =>
   invoke<CameraChoice[]>("camera_list", { console: address, certificate });
 export const forgetCamera = () => invoke<void>("camera_forget");
+
+/** A console a ui.com key reaches. `protect` is null when ui.com doesn't say. */
+export interface ConsoleChoice { id: string; name: string; protect: boolean | null }
+/** What a console reached through ui.com has. */
+export interface CloudCameras { version: string; cameras: CameraChoice[] }
+/** Whether a ui.com key is saved; the key never comes back here. */
+export const cameraCloudKeySaved = () => invoke<boolean>("camera_cloud_key_saved");
+/** The consoles `key` reaches, or the saved key's when `key` is null. Fails
+ * with a short code, as `connectCamera` does. */
+export const connectCloud = (key: string | null) =>
+  invoke<ConsoleChoice[]>("camera_cloud_connect", { key });
+/** Protect's version and the cameras on a console, through ui.com. */
+export const listCloudCameras = (host: string) =>
+  invoke<CloudCameras>("camera_cloud_list", { host });
+export const forgetCloud = () => invoke<void>("camera_cloud_forget");
 
 export const loadConfig = () => invoke<Config>("get_config");
 /** A `.catch` handler for failures the window recovers from on its own:

@@ -1,19 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  type CameraChoice, type Config, CAMERA_REFRESH, cameraKeySaved, connectCamera, forgetCamera, listCameras,
+  type CameraChoice, type CameraRoute, type Config, type ConsoleChoice, CAMERA_REFRESH, cameraCloudKeySaved,
+  cameraKeySaved, connectCamera, connectCloud, forgetCamera, forgetCloud, listCameras, listCloudCameras,
 } from "./config";
-import { Card, Row, Select, SubRow, Toggle } from "./controls";
+import { Card, Row, Segmented, Select, SubRow, Toggle } from "./controls";
 import type { Texts } from "./i18n";
 
 /** What connecting or listing ended with: a code from the native side. */
 type Status = "" | "connecting" | "connected" | string;
 
-/** The camera card in the Dock, from a UniFi Protect console. The API key is
- * typed here and handed to Windows Credential Manager; it never comes back. */
+/** The camera card in the Dock, from a UniFi Protect console, reached on this
+ * network or through ui.com. Each route's API key is typed here and handed to
+ * Windows Credential Manager; it never comes back. */
 export function CameraSettings({ config, texts: t, locale, onChange }: {
   config: Config; texts: Texts; locale: string; onChange: (patch: Partial<Config>) => void;
 }) {
   const on = !!config.dockCamera;
+  const cloud = config.cameraRoute === "cloud";
   const [address, setAddress] = useState(config.cameraConsole ?? "");
   const [key, setKey] = useState("");
   const [keySaved, setKeySaved] = useState(false);
@@ -22,9 +25,14 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
   const [version, setVersion] = useState("");
   const [renewed, setRenewed] = useState(false);
   const [cameras, setCameras] = useState<CameraChoice[]>([]);
+  const [cloudKey, setCloudKey] = useState("");
+  const [cloudKeySaved, setCloudKeySaved] = useState(false);
+  const [cloudReplacing, setCloudReplacing] = useState(false);
+  const [consoles, setConsoles] = useState<ConsoleChoice[]>([]);
   const mounted = useRef(true);
   const generation = useRef(0);
-  /** The console and certificate the shown list came from. */
+  /** Where the shown list of cameras came from: the console and its
+   * certificate, or the console at ui.com. */
   const listedFrom = useRef("");
   const change = useRef(onChange);
   change.current = onChange;
@@ -32,24 +40,49 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
   useEffect(() => {
     mounted.current = true;
     void cameraKeySaved().then((saved) => { if (mounted.current) setKeySaved(saved); }).catch(() => { });
+    if (config.cameraRoute === "cloud") askCloudKeySaved();
     return () => { mounted.current = false; };
   }, []);
 
-  // The list of cameras, from the console as trusted, each time the card
-  // shows; not again right after Connect, which brought the list with it.
-  const connected = on && !!config.cameraConsole && !!config.cameraCertificate;
+  function askCloudKeySaved() {
+    void cameraCloudKeySaved().then((saved) => { if (mounted.current) setCloudKeySaved(saved); }).catch(() => { });
+  }
+
+  // The list of cameras, from the console as trusted or through ui.com, each
+  // time the card shows; not again right after Connect, which brought it.
+  const listFrom = !on ? ""
+    : cloud ? (config.cameraHost ? `cloud ${config.cameraHost}` : "")
+      : config.cameraConsole && config.cameraCertificate ? `${config.cameraConsole} ${config.cameraCertificate}` : "";
   useEffect(() => {
-    if (!connected || !config.cameraConsole || !config.cameraCertificate) return;
-    const from = `${config.cameraConsole} ${config.cameraCertificate}`;
-    if (listedFrom.current === from) return;
-    listedFrom.current = from;
+    if (!listFrom || listedFrom.current === listFrom) return;
+    listedFrom.current = listFrom;
     const expected = ++generation.current;
-    void listCameras(config.cameraConsole, config.cameraCertificate).then((list) => {
+    const listing = cloud && config.cameraHost
+      ? listCloudCameras(config.cameraHost).then((found) => {
+        if (mounted.current && generation.current === expected) setVersion(found.version);
+        return found.cameras;
+      })
+      : listCameras(config.cameraConsole ?? "", config.cameraCertificate ?? "");
+    void listing.then((list) => {
       if (mounted.current && generation.current === expected) setCameras(list);
     }).catch((code: unknown) => {
       if (mounted.current && generation.current === expected) setStatus(typeof code === "string" ? code : "unexpected");
     });
-  }, [connected, config.cameraConsole, config.cameraCertificate]);
+  }, [listFrom]);
+
+  /** Switches between this network and ui.com. Answers still on their way
+   * for the other route are dropped. */
+  function route(next: CameraRoute) {
+    if (next === (cloud ? "cloud" : "local")) return;
+    ++generation.current;
+    listedFrom.current = "";
+    setStatus("");
+    setVersion("");
+    setRenewed(false);
+    setCameras([]);
+    if (next === "cloud") askCloudKeySaved();
+    onChange({ cameraRoute: next });
+  }
 
   const typing = !keySaved || replacing;
   const ready = address.trim() !== "" && (!typing || key.trim() !== "") && status !== "connecting";
@@ -84,6 +117,57 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
     });
   }
 
+  const cloudTyping = !cloudKeySaved || cloudReplacing;
+  const cloudReady = (!cloudTyping || cloudKey.trim() !== "") && status !== "connecting";
+  function connectThroughCloud() {
+    if (!cloudReady) return;
+    const expected = ++generation.current;
+    setStatus("connecting");
+    connectCloud(cloudTyping ? cloudKey.trim() : null).then((found) => {
+      if (!mounted.current || generation.current !== expected) return;
+      setCloudKeySaved(true);
+      setCloudReplacing(false);
+      setCloudKey("");
+      setConsoles(found);
+      if (found.length === 0) {
+        setStatus("noConsoles");
+        return;
+      }
+      // Keep the console chosen before, or take the first with Protect.
+      const kept = found.find((choice) => choice.id === config.cameraHost)
+        ?? found.find((choice) => choice.protect === true) ?? found[0];
+      pickConsole(kept, expected);
+    }).catch((code: unknown) => {
+      if (mounted.current && generation.current === expected) setStatus(typeof code === "string" ? code : "unexpected");
+    });
+  }
+
+  /** Chooses `console` at ui.com and lists its cameras, keeping the camera
+   * chosen before when it is the same console. */
+  function pickConsole(host: ConsoleChoice, expected = ++generation.current) {
+    const same = host.id === config.cameraHost;
+    const before = same ? config.cameraId : null;
+    listedFrom.current = `cloud ${host.id}`;
+    setStatus("connecting");
+    setCameras([]);
+    change.current({
+      cameraHost: host.id,
+      cameraHostName: host.name,
+      ...(same ? {} : { cameraId: null, cameraName: null }),
+    });
+    listCloudCameras(host.id).then((found) => {
+      if (!mounted.current || generation.current !== expected) return;
+      setCameras(found.cameras);
+      setVersion(found.version);
+      setStatus("connected");
+      const kept = found.cameras.find((camera) => camera.id === before)
+        ?? found.cameras.find((camera) => camera.online) ?? found.cameras[0];
+      change.current({ cameraId: kept?.id ?? null, cameraName: kept?.name ?? null });
+    }).catch((code: unknown) => {
+      if (mounted.current && generation.current === expected) setStatus(typeof code === "string" ? code : "unexpected");
+    });
+  }
+
   function forget() {
     const expected = ++generation.current;
     void forgetCamera().then(() => {
@@ -99,24 +183,52 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
     }).catch(() => { if (mounted.current) setStatus("keyStore"); });
   }
 
+  function forgetThroughCloud() {
+    const expected = ++generation.current;
+    void forgetCloud().then(() => {
+      if (!mounted.current || generation.current !== expected) return;
+      setCloudKeySaved(false);
+      setCloudReplacing(false);
+      setConsoles([]);
+      setCameras([]);
+      setStatus("");
+      setVersion("");
+      listedFrom.current = "";
+      change.current({ cameraHost: null, cameraHostName: null, cameraId: null, cameraName: null });
+    }).catch(() => { if (mounted.current) setStatus("keyStore"); });
+  }
+
+  const errors: Record<string, string> = cloud ? {
+    offline: t.cameraErrorCloudOffline,
+    unauthorized: t.cameraErrorCloudKey,
+    key: t.cameraErrorCloudKeyFormat,
+    keyNeeded: t.cameraErrorCloudKeyNeeded,
+    notFound: t.cameraErrorCloudNotFound,
+    keyStore: t.cameraErrorKeyStore,
+    noConsoles: t.cameraErrorNoConsoles,
+  } : {
+    offline: t.cameraErrorOffline,
+    unauthorized: t.cameraErrorKey,
+    key: t.cameraErrorKeyFormat,
+    keyNeeded: t.cameraErrorKeyNeeded,
+    notFound: t.cameraErrorApi,
+    certificate: t.cameraErrorCertificate,
+    address: t.cameraErrorAddress,
+    keyStore: t.cameraErrorKeyStore,
+  };
   const message = status === "connecting" ? t.cameraConnecting
     : status === "connected" ? [t.cameraConnected.replace("{version}", version), renewed ? t.cameraCertificateRenewed : ""].filter(Boolean).join(" ")
       : status === "" ? ""
-        : ({
-          offline: t.cameraErrorOffline,
-          unauthorized: t.cameraErrorKey,
-          key: t.cameraErrorKeyFormat,
-          keyNeeded: t.cameraErrorKeyNeeded,
-          notFound: t.cameraErrorApi,
-          certificate: t.cameraErrorCertificate,
-          address: t.cameraErrorAddress,
-          keyStore: t.cameraErrorKeyStore,
-        } as Record<string, string>)[status] ?? t.cameraErrorUnexpected;
+        : errors[status] ?? t.cameraErrorUnexpected;
+  const saved = cloud ? cloudKeySaved && !cloudReplacing : keySaved && !replacing;
 
-  // The camera chosen before stays listed while the list loads.
+  // The camera and console chosen before stay listed while the lists load.
   const listed = config.cameraId && !cameras.some((camera) => camera.id === config.cameraId)
     ? [...cameras, { id: config.cameraId, name: config.cameraName ?? config.cameraId, online: true }]
     : cameras;
+  const hosts = config.cameraHost && !consoles.some((choice) => choice.id === config.cameraHost)
+    ? [...consoles, { id: config.cameraHost, name: config.cameraHostName ?? config.cameraHost, protect: null }]
+    : consoles;
   const seconds = config.cameraRefreshSeconds ?? 30;
   const offered: readonly number[] = CAMERA_REFRESH.choices;
   const choices = offered.includes(seconds) ? offered : [...offered, seconds].sort((a, b) => a - b);
@@ -126,23 +238,55 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
     <Row label={t.dockCamera} hint={t.dockCameraHint}>
       <Toggle label={t.dockCamera} checked={on} onChange={(dockCamera) => onChange({ dockCamera })} />
     </Row>
-    <SubRow label={t.cameraConsole} hint={t.cameraConsoleHint} open={on} stacked>
-      <form className="camera-connect" onSubmit={(event) => { event.preventDefault(); connect(); }}>
-        <input className="text-input" dir="ltr" spellCheck={false} autoComplete="off" maxLength={260}
-          aria-label={t.cameraAddress} placeholder="192.168.1.1" value={address}
-          onChange={(event) => { setAddress(event.target.value); setStatus(""); }} />
-        {typing
-          ? <input className="text-input" type="password" dir="ltr" spellCheck={false} autoComplete="off" maxLength={512}
-            aria-label={t.cameraKey} placeholder={t.cameraKey} value={key}
-            onChange={(event) => { setKey(event.target.value); setStatus(""); }} />
-          : <button type="button" className="push" onClick={() => setReplacing(true)}>{t.cameraKeyReplace}</button>}
-        <button type="submit" className="push" disabled={!ready}>
-          {status === "connecting" ? t.cameraConnecting : t.cameraConnect}
-        </button>
-      </form>
-      <div role="status" className="row-hint" aria-live="polite">
-        {message || (keySaved && !replacing ? t.cameraKeySaved : "")}
-      </div>
+    <SubRow label={t.cameraRoute} hint={t.cameraRouteHint} open={on}>
+      <Segmented label={t.cameraRoute} value={cloud ? "cloud" : "local"}
+        options={[{ value: "local", label: t.cameraRouteLocal }, { value: "cloud", label: t.cameraRouteCloud }] as const}
+        onChange={route} />
+    </SubRow>
+    {cloud
+      ? <SubRow label={t.cameraCloud} hint={t.cameraCloudHint} open={on} stacked>
+        <form className="camera-connect" onSubmit={(event) => { event.preventDefault(); connectThroughCloud(); }}>
+          {cloudTyping
+            ? <input className="text-input" type="password" dir="ltr" spellCheck={false} autoComplete="off" maxLength={512}
+              aria-label={t.cameraCloudKey} placeholder={t.cameraCloudKey} value={cloudKey}
+              onChange={(event) => { setCloudKey(event.target.value); setStatus(""); }} />
+            : <button type="button" className="push" onClick={() => setCloudReplacing(true)}>{t.cameraKeyReplace}</button>}
+          <button type="submit" className="push" disabled={!cloudReady}>
+            {status === "connecting" ? t.cameraConnecting : t.cameraConnect}
+          </button>
+        </form>
+        <div role="status" className="row-hint" aria-live="polite">
+          {message || (saved ? t.cameraKeySaved : "")}
+        </div>
+      </SubRow>
+      : <SubRow label={t.cameraConsole} hint={t.cameraConsoleHint} open={on} stacked>
+        <form className="camera-connect" onSubmit={(event) => { event.preventDefault(); connect(); }}>
+          <input className="text-input" dir="ltr" spellCheck={false} autoComplete="off" maxLength={260}
+            aria-label={t.cameraAddress} placeholder="192.168.1.1" value={address}
+            onChange={(event) => { setAddress(event.target.value); setStatus(""); }} />
+          {typing
+            ? <input className="text-input" type="password" dir="ltr" spellCheck={false} autoComplete="off" maxLength={512}
+              aria-label={t.cameraKey} placeholder={t.cameraKey} value={key}
+              onChange={(event) => { setKey(event.target.value); setStatus(""); }} />
+            : <button type="button" className="push" onClick={() => setReplacing(true)}>{t.cameraKeyReplace}</button>}
+          <button type="submit" className="push" disabled={!ready}>
+            {status === "connecting" ? t.cameraConnecting : t.cameraConnect}
+          </button>
+        </form>
+        <div role="status" className="row-hint" aria-live="polite">
+          {message || (saved ? t.cameraKeySaved : "")}
+        </div>
+      </SubRow>}
+    <SubRow label={t.cameraCloudConsole} hint={t.cameraCloudConsoleHint} open={on && cloud && hosts.length > 0}>
+      <Select label={t.cameraCloudConsole} value={config.cameraHost ?? ""} placeholder={t.cameraCloudChoose}
+        options={hosts.map((host) => ({
+          value: host.id,
+          label: host.protect === false ? `${host.name} (${t.cameraNoProtect})` : host.name,
+        }))}
+        onChange={(id) => {
+          const host = hosts.find((choice) => choice.id === id);
+          if (host && id !== config.cameraHost) pickConsole(host);
+        }} />
     </SubRow>
     <SubRow label={t.cameraChoice} hint={t.cameraChoiceHint} open={on && listed.length > 0}>
       <Select label={t.cameraChoice} value={config.cameraId ?? ""} placeholder={t.cameraChoose}
@@ -157,12 +301,16 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
         options={choices.map((value) => ({ value: String(value), label: duration(value, locale) }))}
         onChange={(value) => onChange({ cameraRefreshSeconds: Number(value) })} />
     </SubRow>
-    <SubRow label={t.cameraForget}
-      hint={certificate.length === 32
-        ? `${t.cameraCertificate}: ${certificate.slice(0, 4).join(":")}…${certificate.slice(-4).join(":")}` : undefined}
-      open={on && (keySaved || !!config.cameraConsole)}>
-      <button type="button" className="push" onClick={forget}>{t.cameraForget}</button>
-    </SubRow>
+    {cloud
+      ? <SubRow label={t.cameraCloudForget} open={on && (cloudKeySaved || !!config.cameraHost)}>
+        <button type="button" className="push" onClick={forgetThroughCloud}>{t.cameraCloudForget}</button>
+      </SubRow>
+      : <SubRow label={t.cameraForget}
+        hint={certificate.length === 32
+          ? `${t.cameraCertificate}: ${certificate.slice(0, 4).join(":")}…${certificate.slice(-4).join(":")}` : undefined}
+        open={on && (keySaved || !!config.cameraConsole)}>
+        <button type="button" className="push" onClick={forget}>{t.cameraForget}</button>
+      </SubRow>}
   </Card>;
 }
 

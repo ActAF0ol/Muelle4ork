@@ -1,9 +1,15 @@
 //! A UniFi Protect console, as the Dock's camera card and Settings ask it:
 //! its cameras and their snapshots, through Protect's official Integration
-//! API (`/proxy/protect/integration/v1`) with an API key from the console.
+//! API (`/proxy/protect/integration/v1`). Two routes reach it:
 //!
-//! The key only ever goes to the console the user connected to: see
-//! `Trust`. Neither it nor a snapshot is written anywhere by this crate.
+//! - On the local network, straight to the console with an API key made on
+//!   it. The key only ever goes to the console the user connected to: see
+//!   `Trust`.
+//! - From anywhere, through Ubiquiti's cloud connector at api.ui.com with a
+//!   key made at unifi.ui.com (`Client::cloud`), which passes each request
+//!   on to the console. api.ui.com is checked as any public site is.
+//!
+//! Neither a key nor a snapshot is written anywhere by this crate.
 
 mod trust;
 
@@ -29,6 +35,10 @@ use trust::{Seen, Verifier};
 pub const SNAPSHOT_LIMIT: usize = 8 * 1024 * 1024;
 /// The largest list or status accepted.
 const JSON_LIMIT: usize = 2 * 1024 * 1024;
+/// Ubiquiti's cloud API: the consoles a key reaches, and the connector that
+/// passes a request on to one of them. The connector gives each request
+/// 25 seconds and allows 100 a minute per console.
+const CLOUD: &str = "https://api.ui.com";
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
@@ -110,6 +120,95 @@ impl Camera {
     }
 }
 
+/// A console a ui.com key reaches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Console {
+    /// Its id at ui.com, as `muelle_config::camera_host` keeps it.
+    pub id: String,
+    /// Its name as the user gave it, or its host name or address.
+    pub name: String,
+    /// Whether ui.com lists UniFi Protect on it; `None` when it doesn't say.
+    pub protect: Option<bool>,
+}
+
+/// The consoles in ui.com's list (`GET /v1/hosts`), those with Protect
+/// first. Only each one's id is relied on; its name and apps are read from
+/// whichever field holds them, so a console still lists if those move.
+fn consoles_from(body: &[u8]) -> Result<Vec<Console>, Error> {
+    use serde_json::Value;
+    let root: Value = serde_json::from_slice(body).map_err(|_| Error::Payload)?;
+    let hosts = root
+        .get("data")
+        .unwrap_or(&root)
+        .as_array()
+        .ok_or(Error::Payload)?;
+    let mut consoles: Vec<Console> = hosts
+        .iter()
+        .filter_map(|host| {
+            let id = host.get("id")?.as_str()?;
+            if !muelle_config::camera_host(id) {
+                return None;
+            }
+            let name = [
+                "/reportedState/name",
+                "/userData/name",
+                "/reportedState/hostname",
+                "/reportedState/hardware/name",
+                "/ipAddress",
+            ]
+            .iter()
+            .filter_map(|path| host.pointer(path)?.as_str())
+            .map(muelle_config::camera_name)
+            .find(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("{}…", id.chars().take(8).collect::<String>()));
+            let protect = host
+                .pointer("/reportedState/controllers")
+                .and_then(Value::as_array)
+                .map(|apps| {
+                    apps.iter().any(|app| {
+                        app.get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|name| name.to_ascii_lowercase().contains("protect"))
+                    })
+                });
+            Some(Console {
+                id: id.to_owned(),
+                name,
+                protect,
+            })
+        })
+        .collect();
+    // Stable: ui.com's own order otherwise.
+    consoles.sort_by_key(|console| console.protect != Some(true));
+    Ok(consoles)
+}
+
+/// An API key as a header, never shown in a debug print of a request.
+fn key_header(key: &str) -> Result<HeaderValue, Error> {
+    let key = key.trim();
+    if key.is_empty() || key.len() > 512 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Error::Key);
+    }
+    let mut key = HeaderValue::from_str(key).map_err(|_| Error::Key)?;
+    key.set_sensitive(true);
+    Ok(key)
+}
+
+/// A client for api.ui.com: Windows' own trusted certificates, https only,
+/// no redirects (the key goes nowhere else), and long enough to wait for
+/// the connector's own 25 seconds.
+fn cloud_http() -> Result<Http, Error> {
+    Http::builder()
+        .https_only(true)
+        .redirect(Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .user_agent(concat!("Muelle/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|_| Error::Unexpected(0))
+}
+
 /// A snapshot as the console sent it: JPEG bytes, usually.
 pub struct Snapshot {
     pub bytes: Vec<u8>,
@@ -128,13 +227,7 @@ impl Client {
     /// never call from an async task or the UI thread.
     pub fn new(console: &str, key: &str, trust: Trust) -> Result<Self, Error> {
         let console = muelle_config::camera_console(console).ok_or(Error::Address)?;
-        let key = key.trim();
-        if key.is_empty() || key.len() > 512 || !key.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(Error::Key);
-        }
-        let mut key = HeaderValue::from_str(key).map_err(|_| Error::Key)?;
-        // Never shown in a debug print of a request.
-        key.set_sensitive(true);
+        let key = key_header(key)?;
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let seen = Arc::new(Seen::default());
         let verifier = Verifier {
@@ -164,6 +257,33 @@ impl Client {
             key,
             seen,
         })
+    }
+
+    /// A console anywhere, through ui.com's cloud connector: `host` is its
+    /// id there (`consoles`), and `key` one made at unifi.ui.com. Blocking,
+    /// as `new` is.
+    pub fn cloud(host: &str, key: &str) -> Result<Self, Error> {
+        if !muelle_config::camera_host(host) {
+            return Err(Error::Address);
+        }
+        Ok(Self {
+            http: cloud_http()?,
+            base: format!("{CLOUD}/v1/connector/consoles/{host}/protect/integration/v1"),
+            key: key_header(key)?,
+            seen: Arc::default(),
+        })
+    }
+
+    /// The consoles a ui.com key reaches; also proves the key works.
+    pub fn consoles(key: &str) -> Result<Vec<Console>, Error> {
+        let client = Self {
+            http: cloud_http()?,
+            base: format!("{CLOUD}/v1"),
+            key: key_header(key)?,
+            seen: Arc::default(),
+        };
+        let (_, body) = client.get("/hosts", "application/json", JSON_LIMIT)?;
+        consoles_from(&body)
     }
 
     /// The certificate the console answered with last, to be trusted from
@@ -259,5 +379,75 @@ impl Client {
         } else {
             Error::Offline
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOST: &str = "900A6F00301100000000074A6BA90000000007A3387E0000000063EC9853:123456789";
+
+    #[test]
+    fn cloud_requests_go_to_that_console_through_the_connector() -> Result<(), Error> {
+        let client = Client::cloud(HOST, " key-from-ui.com ")?;
+        assert_eq!(
+            client.base,
+            format!("https://api.ui.com/v1/connector/consoles/{HOST}/protect/integration/v1")
+        );
+        // Nothing that could point the key at another endpoint.
+        for host in ["", "..", "../hosts", "a/b", "a?b", "a%2Fb"] {
+            assert_eq!(
+                Client::cloud(host, "key").err(),
+                Some(Error::Address),
+                "{host}"
+            );
+        }
+        for key in ["", "  ", "two words", "line\nbreak"] {
+            assert_eq!(Client::cloud(HOST, key).err(), Some(Error::Key), "{key:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn consoles_list_with_protect_first_and_a_readable_name() -> Result<(), Error> {
+        let body = format!(
+            r#"{{"data":[
+                {{"id":"nvr:1","reportedState":{{"hostname":"gateway","controllers":[{{"name":"network"}}]}}}},
+                {{"id":"{HOST}","ipAddress":"203.0.113.9","reportedState":{{"name":"Home","hostname":"udm","controllers":[{{"name":"network"}},{{"name":"protect"}}]}}}},
+                {{"id":"bare:2"}},
+                {{"id":"../hosts","reportedState":{{"name":"Trap"}}}},
+                {{"name":"no id"}}
+            ],"httpStatusCode":200,"traceId":"x"}}"#
+        );
+        let consoles = consoles_from(body.as_bytes())?;
+        assert_eq!(
+            consoles,
+            [
+                Console {
+                    id: HOST.to_owned(),
+                    name: "Home".to_owned(),
+                    protect: Some(true)
+                },
+                Console {
+                    id: "nvr:1".to_owned(),
+                    name: "gateway".to_owned(),
+                    protect: Some(false)
+                },
+                Console {
+                    id: "bare:2".to_owned(),
+                    name: "bare:2…".to_owned(),
+                    protect: None
+                },
+            ]
+        );
+        // A bare list reads the same; anything else is not a list.
+        assert_eq!(
+            consoles_from(br#"[{"id":"a:1","ipAddress":"198.51.100.2"}]"#)?[0].name,
+            "198.51.100.2"
+        );
+        assert_eq!(consoles_from(br#"{"data":{}}"#).err(), Some(Error::Payload));
+        assert_eq!(consoles_from(b"<html>").err(), Some(Error::Payload));
+        Ok(())
     }
 }

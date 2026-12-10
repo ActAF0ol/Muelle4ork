@@ -12,8 +12,12 @@ use windows::{
     core::{HSTRING, PWSTR},
 };
 
-/// The UniFi Protect console's API key, for the Dock's camera.
+/// The UniFi Protect console's API key, for the Dock's camera on the local
+/// network.
 pub const PROTECT_KEY: &str = "Muelle/UniFi Protect";
+/// A key from unifi.ui.com, for the Dock's camera through ui.com. Kept apart
+/// from the console's, so switching routes loses neither.
+pub const UI_KEY: &str = "Muelle/UniFi ui.com";
 
 /// The secret saved under `target`, if there is one.
 #[must_use]

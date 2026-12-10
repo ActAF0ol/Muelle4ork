@@ -1,6 +1,7 @@
 //! The Dock's camera card: a camera on a UniFi Protect console, which console
-//! and camera, and how often a snapshot is taken. The console's API key is
-//! not kept here: it lives in Windows Credential Manager, never in this file.
+//! and camera, how the Dock reaches it, and how often a snapshot is taken.
+//! API keys are not kept here: they live in Windows Credential Manager, never
+//! in this file.
 
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +9,20 @@ use serde::{Deserialize, Serialize};
 pub const CAMERA_REFRESH_RANGE: (u16, u16) = (5, 600);
 /// Seconds between snapshots unless chosen otherwise.
 pub const CAMERA_REFRESH_DEFAULT: u16 = 30;
+
+/// How the Dock reaches the console.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CameraRoute {
+    /// Through Ubiquiti's cloud connector at api.ui.com, from anywhere, with
+    /// a key from unifi.ui.com.
+    Cloud,
+    /// Straight to its address, on the same network as the PC. A value from
+    /// a newer version reads as this one.
+    #[default]
+    #[serde(other)]
+    Local,
+}
 
 /// Where the camera window was last, in physical pixels on the virtual
 /// screen, frame included.
@@ -105,6 +120,17 @@ fn valid_host(host: &str) -> bool {
         })
 }
 
+/// A console's id at ui.com (`camera_host`): letters, digits, `:`, `-` and
+/// `_`, as ui.com lists them. Nothing else is put in a request's path: no
+/// `/`, `.`, `%` or `?`, so it can't reach another endpoint.
+#[must_use]
+pub fn camera_host(id: &str) -> bool {
+    (1..=200).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_'))
+}
+
 /// A Protect camera id: letters, digits, `-` and `_`, as the console gives
 /// them. Anything else is not sent in a request.
 #[must_use]
@@ -196,6 +222,45 @@ mod tests {
         ] {
             assert!(!camera_certificate(text), "{text}");
         }
+    }
+
+    #[test]
+    fn only_plain_ui_com_console_ids_are_kept() {
+        assert!(camera_host(
+            "900A6F00301100000000074A6BA90000000007A3387E0000000063EC9853:123456789"
+        ));
+        assert!(camera_host("console_1-a"));
+        for id in [
+            "",
+            "..",
+            "../hosts",
+            "a/b",
+            "a b",
+            "id?x",
+            "id%2F",
+            "id.x",
+            &"a".repeat(201),
+        ] {
+            assert!(!camera_host(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_route_from_a_newer_version_reads_as_local() -> Result<(), serde_json::Error> {
+        assert_eq!(
+            serde_json::from_str::<CameraRoute>(r#""cloud""#)?,
+            CameraRoute::Cloud
+        );
+        assert_eq!(
+            serde_json::from_str::<CameraRoute>(r#""local""#)?,
+            CameraRoute::Local
+        );
+        assert_eq!(
+            serde_json::from_str::<CameraRoute>(r#""satellite""#)?,
+            CameraRoute::Local
+        );
+        assert_eq!(serde_json::to_string(&CameraRoute::Cloud)?, r#""cloud""#);
+        Ok(())
     }
 
     #[test]

@@ -201,11 +201,18 @@ pub struct Config {
     /// A camera card in the Dock, from a UniFi Protect console. Off by
     /// default; it needs the console, its API key and a camera first.
     pub dock_camera: bool,
+    /// How the Dock reaches the console: on the local network, or through
+    /// ui.com from anywhere.
+    pub camera_route: CameraRoute,
     /// The console's address, `host` or `host:port` (`camera_console`).
     pub camera_console: Option<String>,
     /// The SHA-256 of the console's certificate, taken when Settings
     /// connected: a console answering with another one is not trusted.
     pub camera_certificate: Option<String>,
+    /// The console's id at ui.com (`camera_host`), and its name as shown,
+    /// for the cloud route.
+    pub camera_host: Option<String>,
+    pub camera_host_name: Option<String>,
     /// The camera's id on the console, and its name as shown.
     pub camera_id: Option<String>,
     pub camera_name: Option<String>,
@@ -628,13 +635,18 @@ impl Config {
         order
     }
 
-    /// Whether the camera card knows where to ask: a console, its trusted
-    /// certificate and a camera. The API key is checked when it is read.
+    /// Whether the camera card knows where to ask: a camera, and on the
+    /// local network the console and its trusted certificate, or through
+    /// ui.com the console's id there. The API key is checked when it is read.
     #[must_use]
     pub fn camera_ready(&self) -> bool {
-        self.camera_console.is_some()
-            && self.camera_certificate.is_some()
-            && self.camera_id.is_some()
+        self.camera_id.is_some()
+            && match self.camera_route {
+                CameraRoute::Local => {
+                    self.camera_console.is_some() && self.camera_certificate.is_some()
+                }
+                CameraRoute::Cloud => self.camera_host.is_some(),
+            }
     }
     pub fn display_weather_city(&self) -> Option<&WeatherCity> {
         match self.weather_location_mode {
@@ -707,6 +719,11 @@ impl Config {
         self.camera_certificate = self
             .camera_certificate
             .filter(|text| camera_certificate(text));
+        self.camera_host = self.camera_host.filter(|id| camera_host(id));
+        self.camera_host_name = self
+            .camera_host_name
+            .map(|name| camera_name(&name))
+            .filter(|name| !name.is_empty());
         self.camera_id = self.camera_id.filter(|id| camera_id(id));
         self.camera_name = self
             .camera_name
@@ -803,8 +820,11 @@ impl Default for Config {
             dock_clock: false,
             dock_widget_order: DockWidget::ALL.to_vec(),
             dock_camera: false,
+            camera_route: CameraRoute::Local,
             camera_console: None,
             camera_certificate: None,
+            camera_host: None,
+            camera_host_name: None,
             camera_id: None,
             camera_name: None,
             camera_refresh_seconds: CAMERA_REFRESH_DEFAULT,
@@ -2071,6 +2091,39 @@ mod tests {
             slow.sanitized().camera_refresh_seconds,
             CAMERA_REFRESH_RANGE.1
         );
+        Ok(())
+    }
+
+    #[test]
+    fn through_ui_com_the_camera_needs_only_the_console_id_and_a_camera()
+    -> Result<(), serde_json::Error> {
+        let host = "900A6F00301100000000074A6BA90000000007A3387E0000000063EC9853:123456789";
+        let saved: Config = serde_json::from_str(&format!(
+            r#"{{"dockCamera":true,"cameraRoute":"cloud","cameraHost":"{host}","cameraHostName":" Home ","cameraId":"65b2c1f0a1b2c3d4e5f60718"}}"#
+        ))?;
+        let kept = saved.sanitized();
+        assert_eq!(kept.camera_route, CameraRoute::Cloud);
+        assert_eq!(kept.camera_host.as_deref(), Some(host));
+        assert_eq!(kept.camera_host_name.as_deref(), Some("Home"));
+        // No address or certificate: ui.com answers with a public one.
+        assert!(kept.camera_ready());
+        // The same file on the local route still needs the console.
+        assert!(
+            !Config {
+                camera_route: CameraRoute::Local,
+                ..kept.clone()
+            }
+            .camera_ready()
+        );
+        let odd: Config = serde_json::from_str(
+            r#"{"cameraRoute":"cloud","cameraHost":"../v1/hosts","cameraHostName":"  ","cameraId":"door"}"#,
+        )?;
+        let dropped = odd.sanitized();
+        assert_eq!(dropped.camera_host, None);
+        assert_eq!(dropped.camera_host_name, None);
+        assert!(!dropped.camera_ready());
+        // Files saved before the route existed stay on the local network.
+        assert_eq!(Config::default().camera_route, CameraRoute::Local);
         Ok(())
     }
 

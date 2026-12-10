@@ -1,11 +1,12 @@
 //! The Dock's camera: connecting to a UniFi Protect console and listing its
-//! cameras. The console's API key goes to Windows Credential Manager, and
-//! only once the console has accepted it; it never comes back to the window.
+//! cameras, on the local network or through ui.com. Each route's API key
+//! goes to Windows Credential Manager, and only once it has been accepted;
+//! it never comes back to the window.
 
 use std::sync::{Mutex, PoisonError};
 
 use muelle_protect::{Camera, Client, Error, Fingerprint, Trust};
-use muelle_shell::credentials::{self, PROTECT_KEY};
+use muelle_shell::credentials::{self, PROTECT_KEY, UI_KEY};
 use serde::Serialize;
 
 /// Connecting and forgetting take turns, so a key saved by a connection
@@ -48,6 +49,25 @@ fn choices(cameras: Vec<Camera>) -> Vec<CameraChoice> {
             id: camera.id,
         })
         .collect()
+}
+
+/// A console a ui.com key reaches, as the window lists it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsoleChoice {
+    id: String,
+    name: String,
+    /// Whether ui.com lists UniFi Protect on it; unknown when it doesn't say.
+    protect: Option<bool>,
+}
+
+/// What a console reached through ui.com has.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudCameras {
+    /// Protect's version on the console.
+    version: String,
+    cameras: Vec<CameraChoice>,
 }
 
 /// The error as the window names it. Logged without the key or address.
@@ -130,6 +150,80 @@ pub async fn camera_forget() -> Result<(), String> {
         let _turn = KEY_STORE.lock().unwrap_or_else(PoisonError::into_inner);
         credentials::delete(PROTECT_KEY).map_err(|error| {
             muelle_shell::log::line(&format!("settings: borrar la clave de la cámara: {error}"));
+            "keyStore".to_owned()
+        })
+    })
+    .await
+    .map_err(|_| "unexpected".to_owned())?
+}
+
+/// Whether a ui.com key is saved. The key itself stays where it is.
+#[tauri::command]
+pub async fn camera_cloud_key_saved() -> bool {
+    tauri::async_runtime::spawn_blocking(|| credentials::read(UI_KEY).is_some())
+        .await
+        .unwrap_or(false)
+}
+
+/// The consoles ui.com lets `key` reach, or the saved key when `key` is
+/// empty. A typed key is saved only once ui.com accepts it.
+#[tauri::command]
+pub async fn camera_cloud_connect(key: Option<String>) -> Result<Vec<ConsoleChoice>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _turn = KEY_STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let typed = key
+            .map(|key| key.trim().to_owned())
+            .filter(|key| !key.is_empty());
+        let key = match &typed {
+            Some(key) => key.clone(),
+            None => credentials::read(UI_KEY).ok_or("keyNeeded")?,
+        };
+        let consoles = Client::consoles(&key).map_err(|e| code(&e))?;
+        if let Some(key) = typed
+            && let Err(error) = credentials::write(UI_KEY, &key)
+        {
+            muelle_shell::log::line(&format!("settings: guardar la clave de ui.com: {error}"));
+            return Err("keyStore".to_owned());
+        }
+        Ok(consoles
+            .into_iter()
+            .map(|console| ConsoleChoice {
+                id: console.id,
+                name: console.name,
+                protect: console.protect,
+            })
+            .collect())
+    })
+    .await
+    .map_err(|_| "unexpected".to_owned())?
+}
+
+/// Protect's version and the cameras on `host`, a console reached through
+/// ui.com with the saved key. Asking for its version first tells a console
+/// without Protect, or one that's off, from one without cameras.
+#[tauri::command]
+pub async fn camera_cloud_list(host: String) -> Result<CloudCameras, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = credentials::read(UI_KEY).ok_or("keyNeeded")?;
+        let client = Client::cloud(&host, &key).map_err(|e| code(&e))?;
+        let info = client.info().map_err(|e| code(&e))?;
+        let cameras = client.cameras().map_err(|e| code(&e))?;
+        Ok(CloudCameras {
+            version: info.application_version,
+            cameras: choices(cameras),
+        })
+    })
+    .await
+    .map_err(|_| "unexpected".to_owned())?
+}
+
+/// Forgets the saved ui.com key. The window clears the console and camera.
+#[tauri::command]
+pub async fn camera_cloud_forget() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let _turn = KEY_STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        credentials::delete(UI_KEY).map_err(|error| {
+            muelle_shell::log::line(&format!("settings: borrar la clave de ui.com: {error}"));
             "keyStore".to_owned()
         })
     })

@@ -1,7 +1,8 @@
-//! The camera's lifecycle: one worker at a time fetching snapshots, only
-//! while the tile or the window shows and the PC is awake and unlocked; the
-//! schedule; and what the tile, its preview and the window ask for. Drawing
-//! never waits on the network: results arrive by message.
+//! The camera's lifecycle: one worker at a time fetching snapshots, from
+//! the console on this network or through ui.com, only while the tile or
+//! the window shows and the PC is awake and unlocked; the schedule; and what
+//! the tile, its preview and the window ask for. Drawing never waits on the
+//! network: results arrive by message.
 use super::{
     App, HIDE_DELAY_MS, HIDE_TIMER, MAIN_WINDOW, MenuItem, MenuRequest, MenuTarget, Outside,
 };
@@ -16,9 +17,10 @@ use crate::{
     weather::{Card, Key, event},
 };
 use anyhow::Result;
+use muelle_config::CameraRoute;
 use muelle_protect::{Client, Error, Fingerprint, Trust};
 use muelle_shell::{
-    credentials::{self, PROTECT_KEY},
+    credentials::{self, PROTECT_KEY, UI_KEY},
     icons::IconImage,
     power,
 };
@@ -60,7 +62,8 @@ const LEAST_GAP: Duration = Duration::from_secs(3);
 /// the network comes back first.
 const WAKE_DELAY: Duration = Duration::from_secs(3);
 /// A request not back by then is given up on (the client's own limit is
-/// 20 s): the next may start, and waits for the console behind it.
+/// 20 s, 30 s through ui.com): the next may start, and waits for the
+/// console behind it.
 const LOST_AFTER: Duration = Duration::from_secs(45);
 /// The longest side a snapshot is kept at, and the most pixels one may have.
 const LONGEST_SIDE: u32 = 1280;
@@ -73,11 +76,22 @@ fn retry_after(interval: Duration, failures: u32) -> Duration {
     backoff.min(interval.max(Duration::from_secs(300)))
 }
 
+/// Where requests go.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Place {
+    /// The console on this network, its certificate pinned.
+    Local {
+        console: String,
+        certificate: String,
+    },
+    /// The console with this id, through ui.com's connector.
+    Cloud { host: String },
+}
+
 /// What a request asks with; a change starts the camera over.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Setup {
-    console: String,
-    certificate: String,
+    place: Place,
     camera: String,
 }
 
@@ -145,7 +159,12 @@ pub(crate) fn window_signal(source: HWND, action: usize) {
 
 /// One request, on the worker: the snapshot, decoded.
 fn fetch(slot: &Mutex<Option<Connection>>, setup: &Setup) -> Outcome {
-    let Some(key) = credentials::read(PROTECT_KEY) else {
+    // Each way has its own key: the console's, or the ui.com account's.
+    let target = match setup.place {
+        Place::Local { .. } => PROTECT_KEY,
+        Place::Cloud { .. } => UI_KEY,
+    };
+    let Some(key) = credentials::read(target) else {
         return Outcome::NoKey;
     };
     let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
@@ -155,10 +174,19 @@ fn fetch(slot: &Mutex<Option<Connection>>, setup: &Setup) -> Outcome {
         .is_some_and(|kept| kept.setup == *setup && kept.key == key)
     {
         *slot = None;
-        let Some(pin) = Fingerprint::parse(&setup.certificate) else {
-            return Outcome::Failed(Error::CertificateChanged);
+        let client = match &setup.place {
+            Place::Local {
+                console,
+                certificate,
+            } => {
+                let Some(pin) = Fingerprint::parse(certificate) else {
+                    return Outcome::Failed(Error::CertificateChanged);
+                };
+                Client::new(console, &key, Trust::Pinned(pin))
+            }
+            Place::Cloud { host } => Client::cloud(host, &key),
         };
-        match Client::new(&setup.console, &key, Trust::Pinned(pin)) {
+        match client {
             Ok(client) => {
                 *slot = Some(Connection {
                     setup: setup.clone(),
@@ -235,10 +263,22 @@ impl App {
     }
 
     fn camera_setup(&self) -> Option<Setup> {
-        self.config.camera_ready().then(|| Setup {
-            console: self.config.camera_console.clone().unwrap_or_default(),
-            certificate: self.config.camera_certificate.clone().unwrap_or_default(),
-            camera: self.config.camera_id.clone().unwrap_or_default(),
+        let config = &self.config;
+        if !config.camera_ready() {
+            return None;
+        }
+        let place = match config.camera_route {
+            CameraRoute::Local => Place::Local {
+                console: config.camera_console.clone()?,
+                certificate: config.camera_certificate.clone()?,
+            },
+            CameraRoute::Cloud => Place::Cloud {
+                host: config.camera_host.clone()?,
+            },
+        };
+        Some(Setup {
+            place,
+            camera: config.camera_id.clone()?,
         })
     }
 
@@ -248,22 +288,32 @@ impl App {
             status: self.camera.status.unwrap_or(Status::Setup),
             name: self.config.camera_name.clone().unwrap_or_default(),
             language: crate::strings::language(),
+            cloud: self.config.camera_route == CameraRoute::Cloud,
         }
     }
 
-    /// Starts over when the console, its certificate or the camera changed.
+    /// A snapshot is on its way, or asked for and about to be.
+    fn camera_busy(&self) -> bool {
+        self.camera.pending.is_some() || (self.camera.asap && self.camera_wanted())
+    }
+
+    /// Starts over when the way to the console, its certificate or the
+    /// camera changed.
     fn camera_configure(&mut self) {
         let setup = self.camera_setup();
         if self.camera.configured.as_ref() == Some(&setup) {
             return;
         }
+        // Protect's camera ids are its own, whichever way the console is
+        // reached: switching between this network and ui.com keeps the
+        // last picture.
         let same_camera = self
             .camera
             .configured
             .as_ref()
             .and_then(Option::as_ref)
             .zip(setup.as_ref())
-            .is_some_and(|(old, new)| old.console == new.console && old.camera == new.camera);
+            .is_some_and(|(old, new)| old.camera == new.camera);
         if !same_camera {
             // Another camera's picture would be wrong, even for a moment.
             self.camera.shot = None;
@@ -326,7 +376,31 @@ impl App {
             crate::recovery::graphics_error(&error);
             muelle_shell::log::line(&format!("ventana de la cámara: {error:#}"));
         }
+        // The refresh symbols turn while a snapshot is on its way; a
+        // failure there costs only the turning.
+        let busy = self.camera_busy();
+        if let Some(preview) = &mut self.camera.preview
+            && let Err(error) = preview.set_busy(busy)
+        {
+            muelle_shell::log::line(&format!("vista previa de la cámara: {error:#}"));
+        }
+        if let Some(window) = &mut self.camera.window
+            && let Err(error) = window.set_busy(busy)
+        {
+            muelle_shell::log::line(&format!("ventana de la cámara: {error:#}"));
+        }
         self.camera_schedule();
+    }
+
+    /// The refresh button or "Refresh now": a snapshot as soon as the
+    /// least gap between requests allows, even after a problem only
+    /// Settings could solve. One already on its way is answer enough.
+    fn camera_refresh_now(&mut self) {
+        if self.camera.pending.is_none() {
+            self.camera.asap = true;
+            self.camera.failures = 0;
+        }
+        self.sync_camera();
     }
 
     fn sync_camera_card(&mut self) {
@@ -604,7 +678,7 @@ impl App {
         }
     }
 
-    /// The preview told the same.
+    /// The preview told the same, or that its refresh button was clicked.
     pub(super) fn camera_preview_event(&mut self, event: usize) -> Result<Option<Outside>> {
         match event {
             event::ENTER | event::LEAVE => {
@@ -613,6 +687,15 @@ impl App {
                 self.camera_hover_changed()?;
                 Ok(None)
             }
+            // The preview stays out: the new picture shows in it.
+            preview::REFRESH if self.camera_setup().is_some() => {
+                if !(self.drag.is_some() || self.drag_over || self.switching) {
+                    self.camera_refresh_now();
+                }
+                Ok(None)
+            }
+            // Nothing to refresh yet: as a click, on to Settings.
+            preview::REFRESH => self.camera_press(event::CLICK),
             _ => self.camera_press(event),
         }
     }
@@ -666,10 +749,11 @@ impl App {
         );
         let view = self.camera_view();
         let animate = muelle_shell::system::animations_enabled();
-        self.camera.preview = Some(Preview::new(
-            &self.gfx, &view, tile, edge, screen, scale, animate,
-        )?);
         self.camera_refresh_if_older(STALE_ON_HOVER);
+        let busy = self.camera_busy();
+        self.camera.preview = Some(Preview::new(
+            &self.gfx, &view, tile, edge, screen, scale, animate, busy,
+        )?);
         Ok(())
     }
 
@@ -788,10 +872,7 @@ impl App {
                 None
             }
             REFRESH => {
-                // Asked for: even after a problem only Settings could solve.
-                self.camera.asap = true;
-                self.camera.failures = 0;
-                self.camera_schedule();
+                self.camera_refresh_now();
                 None
             }
             SETTINGS => Some(Outside::OpenSettings {
@@ -840,9 +921,10 @@ impl App {
             screen,
             scale,
         )?);
-        // Opening it is asking for the camera now.
+        // Opening it is asking for the camera now; its refresh symbol turns
+        // from the start.
         self.camera_refresh_if_older(LEAST_GAP);
-        self.camera_schedule();
+        self.sync_camera();
         Ok(())
     }
 
@@ -897,6 +979,7 @@ impl App {
                     point,
                 }));
             }
+            window::action::REFRESH => self.camera_refresh_now(),
             window::action::RESCALED => {
                 let view = self.camera_view();
                 if let Some(open) = &mut self.camera.window {

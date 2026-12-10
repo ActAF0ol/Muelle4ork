@@ -105,6 +105,10 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
         case "camera_connect": cameraCalls.push({ connect: { ...args } }); return galleryNative.connectCamera?.(args);
         case "camera_list": cameraCalls.push({ list: { ...args } }); return galleryNative.listCameras?.() ?? [];
         case "camera_forget": cameraCalls.push("forget"); return galleryNative.forgetCamera?.();
+        case "camera_cloud_key_saved": cameraCalls.push("cloudSaved"); return galleryNative.cloudKeySaved ?? false;
+        case "camera_cloud_connect": cameraCalls.push({ cloudConnect: { ...args } }); return galleryNative.connectCloud?.(args);
+        case "camera_cloud_list": cameraCalls.push({ cloudList: { ...args } }); return galleryNative.listCloudCameras?.(args) ?? { version: "", cameras: [] };
+        case "camera_cloud_forget": cameraCalls.push("cloudForget"); return galleryNative.forgetCloud?.();
         case "get_config": return { ...loaded };
         case "settings_target": { const target = settingsTarget; settingsTarget = null; return target; }
         case "get_autostart": return false;
@@ -1766,10 +1770,152 @@ test("camera: while it is off, the card asks nothing of the console and folds it
 
 test("camera texts exist in every language, with the version placeholder kept", () => {
   const keys = Object.keys(texts.en).filter((key) => key === "camera" || key === "dockCamera" || key === "dockCameraHint" || key.startsWith("camera"));
-  assert.equal(keys.length, 30);
+  assert.equal(keys.length, 48);
   for (const [language, strings] of Object.entries(texts)) {
     for (const key of keys) assert.ok(typeof strings[key] === "string" && strings[key].trim() !== "", `${language}.${key}`);
     assert.ok(strings.cameraConnected.includes("{version}"), language);
     assert.ok(strings.cameraConsoleHint.includes("Settings › Control Plane › Integrations"), language);
+    assert.ok(strings.cameraCloudHint.includes("unifi.ui.com › Settings › API Keys"), language);
   }
+});
+
+const cloudConsoles = [{ id: "nvr:1", name: "Gateway", protect: false }, { id: "home:2", name: "Home", protect: true }];
+const cloudCameras = (cameras) => async () => ({ version: "6.1.79", cameras });
+
+test("camera through ui.com: switching asks for the ui.com key and never the console's", async () => {
+  const view = fixture("camera", { dockCamera: true }, undefined, { cameraKeySaved: true });
+  const cleanup = await view.mount();
+  try {
+    assert.deepEqual(view.cameraCalls, ["saved"], "the ui.com key is not asked about on this network");
+    view.change(texts.en.cameraRoute, "cloud");
+    await settle();
+    assert.deepEqual(view.calls, [{ cameraRoute: "cloud" }]);
+    assert.deepEqual(view.cameraCalls, ["saved", "cloudSaved"]);
+    const html = cameraHtml(view);
+    assert.ok(html.includes(`aria-label="${texts.en.cameraCloudKey}"`), "a ui.com key is asked for");
+    assert.ok(!html.includes(`aria-label="${texts.en.cameraAddress}"`), "no console address through ui.com");
+    assert.ok(!html.includes(texts.en.cameraKeySaved), "the console's saved key is not the ui.com key");
+    view.change(texts.en.cameraRoute, "cloud");
+    assert.equal(view.calls.length, 1, "choosing the same route again changes nothing");
+  } finally { cleanup(); }
+});
+
+test("camera through ui.com: Connect lists the consoles, takes the one with Protect and its first online camera", async () => {
+  const view = fixture("camera", { dockCamera: true, cameraRoute: "cloud" }, undefined, {
+    connectCloud: async () => cloudConsoles,
+    listCloudCameras: cloudCameras([{ id: "door", name: "Door", online: false }, { id: "yard", name: "Yard", online: true }]),
+  });
+  const cleanup = await view.mount();
+  try {
+    assert.deepEqual(view.cameraCalls, ["saved", "cloudSaved"], "nothing reaches ui.com before Connect");
+    view.submit();
+    assert.equal(view.cameraCalls.length, 2, "no key yet");
+    view.input(texts.en.cameraCloudKey, " ui-key ");
+    view.submit();
+    await settle();
+    assert.deepEqual(view.cameraCalls.slice(2), [{ cloudConnect: { key: "ui-key" } }, { cloudList: { host: "home:2" } }]);
+    assert.deepEqual(view.calls, [
+      { cameraHost: "home:2", cameraHostName: "Home", cameraId: null, cameraName: null },
+      { cameraId: "yard", cameraName: "Yard" },
+    ]);
+    const html = cameraHtml(view);
+    assert.ok(html.includes(`Gateway (${texts.en.cameraNoProtect})`));
+    assert.ok(html.includes(texts.en.cameraConnected.replace("{version}", "6.1.79")));
+    assert.ok(!html.includes(`aria-label="${texts.en.cameraCloudKey}"`), "a saved key is replaced, not shown");
+    assert.ok(html.includes(texts.en.cameraCloudForget));
+  } finally { cleanup(); }
+});
+
+test("camera through ui.com: the saved console and camera list again and are kept when connecting again", async () => {
+  const view = fixture("camera", { dockCamera: true, cameraRoute: "cloud", cameraHost: "home:2", cameraHostName: "Home", cameraId: "door", cameraName: "Door" }, undefined, {
+    cloudKeySaved: true,
+    connectCloud: async () => cloudConsoles,
+    listCloudCameras: cloudCameras([{ id: "yard", name: "Yard", online: true }, { id: "door", name: "Front door", online: true }]),
+  });
+  const cleanup = await view.mount();
+  try {
+    assert.deepEqual(view.cameraCalls, ["saved", "cloudSaved", { cloudList: { host: "home:2" } }]);
+    assert.ok(cameraHtml(view).includes(">Home<"));
+    view.submit();
+    await settle();
+    assert.deepEqual(view.cameraCalls.slice(3), [{ cloudConnect: { key: null } }, { cloudList: { host: "home:2" } }]);
+    assert.deepEqual(view.calls, [
+      { cameraHost: "home:2", cameraHostName: "Home" },
+      { cameraId: "door", cameraName: "Front door" },
+    ]);
+  } finally { cleanup(); }
+});
+
+test("camera through ui.com: choosing another console drops the camera from the last one", async () => {
+  const view = fixture("camera", { dockCamera: true, cameraRoute: "cloud", cameraHost: "home:2", cameraHostName: "Home", cameraId: "door", cameraName: "Door" }, undefined, {
+    cloudKeySaved: true,
+    connectCloud: async () => cloudConsoles,
+    listCloudCameras: async ({ host }) => ({ version: "6.1.79", cameras: host === "nvr:1" ? [{ id: "gate", name: "Gate", online: true }] : [{ id: "door", name: "Door", online: true }] }),
+  });
+  const cleanup = await view.mount();
+  try {
+    view.submit();
+    await settle();
+    view.calls.length = 0;
+    view.change(texts.en.cameraCloudConsole, "nvr:1");
+    await settle();
+    assert.deepEqual(view.calls, [
+      { cameraHost: "nvr:1", cameraHostName: "Gateway", cameraId: null, cameraName: null },
+      { cameraId: "gate", cameraName: "Gate" },
+    ]);
+  } finally { cleanup(); }
+});
+
+test("camera through ui.com: every failure explains itself in ui.com's terms", async () => {
+  const expected = {
+    offline: "cameraErrorCloudOffline", unauthorized: "cameraErrorCloudKey", key: "cameraErrorCloudKeyFormat",
+    keyNeeded: "cameraErrorCloudKeyNeeded", notFound: "cameraErrorCloudNotFound", keyStore: "cameraErrorKeyStore",
+    payload: "cameraErrorUnexpected", none: "cameraErrorNoConsoles",
+  };
+  for (const [code, key] of Object.entries(expected)) {
+    const view = fixture("camera", { dockCamera: true, cameraRoute: "cloud" }, undefined, {
+      connectCloud: async () => { if (code === "none") return []; throw code; },
+    });
+    const cleanup = await view.mount();
+    try {
+      view.input(texts.en.cameraCloudKey, "secret");
+      view.submit();
+      await settle();
+      const escaped = renderToStaticMarkup(React.createElement("span", null, texts.en[key])).slice(6, -7);
+      assert.ok(cameraHtml(view).includes(escaped), code);
+      assert.deepEqual(view.calls, [], code);
+    } finally { cleanup(); }
+  }
+});
+
+test("camera through ui.com: a console that can't be reached when listing says so", async () => {
+  const view = fixture("camera", { dockCamera: true, cameraRoute: "cloud" }, undefined, {
+    connectCloud: async () => cloudConsoles,
+    listCloudCameras: async () => { throw "offline"; },
+  });
+  const cleanup = await view.mount();
+  try {
+    view.input(texts.en.cameraCloudKey, "secret");
+    view.submit();
+    await settle();
+    const escaped = renderToStaticMarkup(React.createElement("span", null, texts.en.cameraErrorCloudOffline)).slice(6, -7);
+    assert.ok(cameraHtml(view).includes(escaped));
+    // The console stays chosen, to be tried again.
+    assert.deepEqual(view.calls, [{ cameraHost: "home:2", cameraHostName: "Home", cameraId: null, cameraName: null }]);
+  } finally { cleanup(); }
+});
+
+test("camera through ui.com: forgetting the key clears the console and camera, and asks for a key again", async () => {
+  const view = fixture("camera", { dockCamera: true, cameraRoute: "cloud", cameraHost: "home:2", cameraHostName: "Home", cameraId: "door", cameraName: "Door" }, undefined, {
+    cloudKeySaved: true, forgetCloud: async () => {},
+  });
+  const cleanup = await view.mount();
+  try {
+    view.button(texts.en.cameraCloudForget);
+    await settle();
+    assert.ok(view.cameraCalls.includes("cloudForget"));
+    assert.deepEqual(view.calls, [{ cameraHost: null, cameraHostName: null, cameraId: null, cameraName: null }]);
+    assert.ok(cameraHtml(view).includes(`aria-label="${texts.en.cameraCloudKey}"`));
+    assert.ok(!view.cameraCalls.includes("forget"), "the console's own key stays");
+  } finally { cleanup(); }
 });

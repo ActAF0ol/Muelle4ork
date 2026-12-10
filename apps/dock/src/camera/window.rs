@@ -1,26 +1,22 @@
 //! The camera's own window: a normal window to drag anywhere and resize
 //! freely, its picture always 16:9, back where it was the next time it
-//! opens, and above the others while pinned. It has no minimize button:
+//! opens, and above the others while pinned. A refresh button and the pin
+//! show in its top right corner while the pointer is over it, and a light
+//! border outlines it on Windows 11. It has no minimize button:
 //! Muelle's Dock lists no window of its own, so a minimized one would be
 //! out of reach. What it does is decided in `app/camera`.
-use super::{Button, View};
-use crate::{
-    gfx::{Gfx, Ink},
-    weather,
-};
+use super::{Button, Status, View};
+use crate::{gfx::Gfx, weather};
 use anyhow::Result;
 use muelle_config::CameraWindow;
 use std::{cell::Cell, sync::OnceLock};
 use windows::{
     Foundation::TimeSpan,
-    UI::{
-        Color,
-        Composition::{ContainerVisual, Desktop::DesktopWindowTarget},
-    },
+    UI::Composition::{ContainerVisual, Desktop::DesktopWindowTarget, SpriteVisual},
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
-            Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
+            Dwm::{DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
             Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect, ScreenToClient},
         },
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
@@ -62,6 +58,8 @@ pub mod action {
     pub const SETTINGS: usize = 3;
     /// Moved to a monitor of another scale: its text is drawn again.
     pub const RESCALED: usize = 4;
+    /// Its refresh button: a snapshot now.
+    pub const REFRESH: usize = 5;
 }
 
 /// The picture's side ratio, which resizing keeps.
@@ -69,11 +67,15 @@ const RATIO: f32 = 16.0 / 9.0;
 /// The picture's width when the window first opens, and its least, at 100%.
 const START_WIDTH: f32 = 640.0;
 const MIN_WIDTH: f32 = 320.0;
-/// The pin in the top right corner: its side and its margin, at 100%.
+/// The pin in the top right corner and the refresh button left of it:
+/// their side, their margin and the gap between them, at 100%.
 const PIN_SIDE: f32 = 32.0;
 const PIN_MARGIN: f32 = 10.0;
+const BUTTON_GAP: f32 = 8.0;
 const PIN_GLYPH: char = '\u{E718}';
 const PINNED_GLYPH: char = '\u{E840}';
+/// The window's border on Windows 11, a light glass gray (0x00BBGGRR).
+const BORDER: u32 = 128 | (128 << 8) | (134 << 16);
 /// "Always on top" in the system menu; system commands are multiples of 16.
 const SYSTEM_PIN: u32 = 0x0010;
 
@@ -90,8 +92,11 @@ fn ex_style(on_top: bool) -> WINDOW_EX_STYLE {
 /// resizes and where its buttons are.
 struct Inner {
     root: ContainerVisual,
-    /// The pin, shown while the pointer is over the window.
+    /// The refresh button and the pin, shown while the pointer is over
+    /// the window.
     chrome: Cell<Option<ContainerVisual>>,
+    /// The refresh button is there: something is set up to refresh.
+    refreshable: Cell<bool>,
     /// "Open Settings", from the picture's center.
     button: Cell<Option<Button>>,
     scale: Cell<f32>,
@@ -107,6 +112,11 @@ pub struct Window {
     pub on_top: bool,
     /// The scale `scene` was drawn at.
     drawn_scale: f32,
+    /// What the chrome was drawn for: its scale's bits, pinned, refreshable.
+    chrome_drawn: Option<(u32, bool, bool)>,
+    /// The refresh symbol, which turns while `busy`.
+    glyph: Option<SpriteVisual>,
+    busy: bool,
 }
 
 impl Window {
@@ -136,6 +146,7 @@ impl Window {
         let inner = Box::new(Inner {
             root: root.clone(),
             chrome: Cell::new(None),
+            refreshable: Cell::new(false),
             button: Cell::new(None),
             scale: Cell::new(dpi_scale(hwnd)),
             tracking: Cell::new(false),
@@ -165,6 +176,9 @@ impl Window {
             drawn: 0,
             on_top,
             drawn_scale: scale,
+            chrome_drawn: None,
+            glyph: None,
+            busy: false,
         };
         window.target.SetRoot(&window.inner.root)?;
         // An empty scene until the first drawing below takes its place.
@@ -238,20 +252,59 @@ impl Window {
             None => None,
         };
         let button = super::paint_scene(gfx, &scene, view, scale, photo.as_ref(), false, true)?;
-        let chrome = pin(gfx, scale, self.on_top)?;
-        if !self.inner.tracking.get() {
-            chrome.SetOpacity(0.0)?;
-        }
-        scene.Children()?.InsertAtTop(&chrome)?;
         let children = self.inner.root.Children()?;
-        children.InsertAtTop(&scene)?;
+        // Under the chrome, which stays: a refresh turning as the picture
+        // it asked for arrives goes on turning smoothly.
+        children.InsertAtBottom(&scene)?;
         let _ = children.Remove(&self.scene);
         weather::close_tree(&std::mem::replace(&mut self.scene, scene));
-        self.inner.chrome.set(Some(chrome));
         self.inner.button.set(button);
         self.drawn = view.revision();
         self.drawn_scale = scale;
+        self.sync_chrome(gfx, view)
+    }
+
+    /// The refresh button and the pin, drawn again when the scale, the
+    /// pin's state or whether there is anything to refresh changed.
+    fn sync_chrome(&mut self, gfx: &Gfx, view: &View) -> Result<()> {
+        let scale = self.inner.scale.get();
+        let refreshable = view.status != Status::Setup;
+        let wanted = (scale.to_bits(), self.on_top, refreshable);
+        if self.chrome_drawn == Some(wanted) {
+            return Ok(());
+        }
+        let (chrome, glyph) = chrome(gfx, scale, self.on_top, refreshable)?;
+        if !self.inner.tracking.get() {
+            chrome.SetOpacity(0.0)?;
+        }
+        let children = self.inner.root.Children()?;
+        children.InsertAtTop(&chrome)?;
+        if let Some(old) = self.inner.chrome.take() {
+            let _ = children.Remove(&old);
+            weather::close_tree(&old);
+        }
+        self.inner.chrome.set(Some(chrome));
+        self.inner.refreshable.set(refreshable);
+        self.chrome_drawn = Some(wanted);
+        self.glyph = glyph;
+        if self.busy
+            && let Some(glyph) = &self.glyph
+        {
+            super::spin(glyph, true)?;
+        }
         Ok(())
+    }
+
+    /// Turns the refresh symbol while a snapshot is on its way.
+    pub fn set_busy(&mut self, busy: bool) -> Result<()> {
+        if self.busy == busy {
+            return Ok(());
+        }
+        self.busy = busy;
+        match &self.glyph {
+            Some(glyph) => super::spin(glyph, busy),
+            None => Ok(()),
+        }
     }
 
     /// Keeps it above other windows, or lets it go back among them.
@@ -276,7 +329,7 @@ impl Window {
             );
         }
         // The pin's look follows.
-        self.redraw(gfx, view)
+        self.sync_chrome(gfx, view)
     }
 
     fn system_menu(&self, view: &View) -> Result<()> {
@@ -334,40 +387,50 @@ impl Drop for Window {
     }
 }
 
-/// The pin in the top right corner: a dark circle with the pin symbol,
-/// filled while the window stays on top.
-fn pin(gfx: &Gfx, scale: f32, on_top: bool) -> Result<ContainerVisual> {
+/// Where the pin and the refresh button are in a client area `width`
+/// across at `scale`, each as its left, top, right and bottom edges:
+/// drawn and clicked alike.
+fn buttons_at(width: f32, scale: f32) -> [(f32, f32, f32, f32); 2] {
     let side = (PIN_SIDE * scale).round();
     let margin = (PIN_MARGIN * scale).round();
+    let gap = (BUTTON_GAP * scale).round();
+    let pin = width - margin;
+    let refresh = pin - side - gap;
+    [
+        (pin - side, margin, pin, margin + side),
+        (refresh - side, margin, refresh, margin + side),
+    ]
+}
+
+/// The top right corner's buttons, following the window's width: the pin,
+/// filled while the window stays on top, and left of it the refresh
+/// button when `refreshable`, with its symbol.
+fn chrome(
+    gfx: &Gfx,
+    scale: f32,
+    on_top: bool,
+    refreshable: bool,
+) -> Result<(ContainerVisual, Option<SpriteVisual>)> {
+    // Laid out from a client area this wide, then pinned to its right edge.
+    let width = 1000.0;
+    let [pin_at, refresh_at] = buttons_at(width, scale);
     let chrome = gfx.compositor.CreateContainerVisual()?;
-    chrome.SetSize(Vector2::new(side, side))?;
+    chrome.SetSize(Vector2::new(pin_at.2 - refresh_at.0, pin_at.3 - pin_at.1))?;
     chrome.SetRelativeOffsetAdjustment(Vector3::new(1.0, 0.0, 0.0))?;
-    chrome.SetOffset(Vector3::new(-(margin + side), margin, 0.0))?;
-    let disc = gfx.compositor.CreateSpriteVisual()?;
-    disc.SetSize(Vector2::new(side, side))?;
-    disc.SetBrush(&gfx.compositor.CreateColorBrushWithColor(Color {
-        A: 200,
-        R: 32,
-        G: 33,
-        B: 36,
-    })?)?;
-    let round = gfx.compositor.CreateEllipseGeometry()?;
-    round.SetCenter(Vector2::new(side / 2.0, side / 2.0))?;
-    round.SetRadius(Vector2::new(side / 2.0, side / 2.0))?;
-    disc.SetClip(&gfx.compositor.CreateGeometricClipWithGeometry(&round)?)?;
-    chrome.Children()?.InsertAtTop(&disc)?;
+    chrome.SetOffset(Vector3::new(refresh_at.0 - width, refresh_at.1, 0.0))?;
+    let side = pin_at.2 - pin_at.0;
     let glyph = if on_top { PINNED_GLYPH } else { PIN_GLYPH };
-    let symbol = gfx.glyph_brush(&[(glyph, 1.0)], scale, Ink::Light)?;
-    let sprite = gfx.compositor.CreateSpriteVisual()?;
-    sprite.SetBrush(&symbol.brush)?;
-    sprite.SetSize(Vector2::new(symbol.width, symbol.height))?;
-    sprite.SetOffset(Vector3::new(
-        ((side - symbol.width) / 2.0).round(),
-        ((side - symbol.height) / 2.0).round(),
-        0.0,
-    ))?;
-    chrome.Children()?.InsertAtTop(&sprite)?;
-    Ok(chrome)
+    let (pin, _) = super::round_button(gfx, side, glyph, scale)?;
+    pin.SetOffset(Vector3::new(pin_at.0 - refresh_at.0, 0.0, 0.0))?;
+    chrome.Children()?.InsertAtTop(&pin)?;
+    let glyph = if refreshable {
+        let (refresh, glyph) = super::round_button(gfx, side, super::REFRESH_GLYPH, scale)?;
+        chrome.Children()?.InsertAtTop(&refresh)?;
+        Some(glyph)
+    } else {
+        None
+    };
+    Ok((chrome, glyph))
 }
 
 fn dpi_scale(hwnd: HWND) -> f32 {
@@ -513,12 +576,15 @@ fn hit(hwnd: HWND, inner: &Inner, point: POINT) -> Option<usize> {
     // SAFETY: Our own window; writes only the local rectangle.
     unsafe { GetClientRect(hwnd, &mut client) }.ok()?;
     let (x, y) = (point.x as f32, point.y as f32);
-    let scale = inner.scale.get();
-    let side = (PIN_SIDE * scale).round();
-    let margin = (PIN_MARGIN * scale).round();
-    let right = client.right as f32 - margin;
-    if x >= right - side && x < right && y >= margin && y < margin + side {
+    let [pin, refresh] = buttons_at(client.right as f32, inner.scale.get());
+    let within = |(left, top, right, bottom): (f32, f32, f32, f32)| {
+        x >= left && x < right && y >= top && y < bottom
+    };
+    if within(pin) {
         return Some(action::PIN);
+    }
+    if inner.refreshable.get() && within(refresh) {
+        return Some(action::REFRESH);
     }
     let (cx, cy) = (client.right as f32 / 2.0, client.bottom as f32 / 2.0);
     if let Some((left, top, width, height)) = inner.button.get()
@@ -532,7 +598,7 @@ fn hit(hwnd: HWND, inner: &Inner, point: POINT) -> Option<usize> {
     None
 }
 
-/// The pin fades in while the pointer is over the window, and out after.
+/// The buttons fade in while the pointer is over the window, and out after.
 fn show_chrome(inner: &Inner, shown: bool) {
     let chrome = inner.chrome.take();
     if let Some(chrome) = &chrome
@@ -592,6 +658,15 @@ fn create(r: RECT, on_top: bool, title: &str) -> Result<HWND> {
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             (&raw const dark).cast(),
             size_of_val(&dark) as u32,
+        );
+        // Outlined in light glass gray, as the preview is. Windows 10 has
+        // no such setting and keeps its own border.
+        let border = BORDER;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&raw const border).cast(),
+            size_of_val(&border) as u32,
         );
         Ok(hwnd)
     }
@@ -755,6 +830,22 @@ mod tests {
                 "{side}: {width}x{height}"
             );
         }
+    }
+
+    #[test]
+    fn the_refresh_button_sits_left_of_the_pin_in_the_top_right_corner() {
+        let [pin, refresh] = buttons_at(640.0, 1.0);
+        assert_eq!(pin, (598.0, 10.0, 630.0, 42.0));
+        assert_eq!(refresh, (558.0, 10.0, 590.0, 42.0));
+        // At 150% everything grows, the margin and gap too.
+        let [pin, refresh] = buttons_at(960.0, 1.5);
+        assert_eq!((pin.2, pin.2 - pin.0), (945.0, 48.0));
+        assert_eq!(pin.0 - refresh.2, 12.0);
+        // Laid out the same whatever the width: the chrome follows the
+        // right edge.
+        let [a, b] = buttons_at(1000.0, 1.25);
+        let [c, d] = buttons_at(400.0, 1.25);
+        assert_eq!((a.0 - 1000.0, b.0 - 1000.0), (c.0 - 400.0, d.0 - 400.0));
     }
 
     #[test]
