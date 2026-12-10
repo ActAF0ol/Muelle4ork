@@ -57,6 +57,7 @@ import { type SectionId, SectionIcon } from "./icons";
 import { SearchSection } from "./SearchSection";
 import { UpdateBanner } from "./UpdateBanner";
 import { WallpaperGallery } from "./WallpaperGallery";
+import { CameraSettings } from "./CameraSettings";
 import { WeatherSettings } from "./WeatherSettings";
 
 /** Weather is this build's only online feature: no updates, AI usage,
@@ -730,6 +731,12 @@ export function App() {
                   />
                 </Row>
               </Card>
+              <CameraSettings
+                config={config}
+                texts={t}
+                locale={config.language === "auto" ? navigator.language : config.language}
+                onChange={update}
+              />
               <Card>
                 <FeatureTiles
                   label={t.dockItems}

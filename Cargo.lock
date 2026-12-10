@@ -2327,6 +2327,19 @@ name = "muelle-core"
 version = "0.1.40"
 
 [[package]]
+name = "muelle-protect"
+version = "0.1.40"
+dependencies = [
+ "muelle-config",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "muelle-search"
 version = "0.1.40"
 dependencies = [
@@ -2342,6 +2355,7 @@ version = "0.1.40"
 dependencies = [
  "base64 0.23.1",
  "muelle-config",
+ "muelle-protect",
  "muelle-shell",
  "png",
  "reqwest",

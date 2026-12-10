@@ -1,0 +1,20 @@
+[package]
+name = "muelle-protect"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+muelle-config.workspace = true
+# The console is on the local network: no system proxy, no gzip.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+# The same TLS stack reqwest uses, to trust the console's own certificate.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
+serde.workspace = true
+serde_json = "1"
+sha2 = "0.10"
+thiserror.workspace = true

@@ -12,10 +12,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod camera;
 mod look;
 mod menu_accent;
 mod menu_icon;
 mod search;
+pub use camera::*;
 pub use look::*;
 pub use menu_accent::*;
 pub use menu_icon::*;
@@ -195,6 +197,23 @@ pub struct Config {
     /// The order of the cards at the Dock's end, as dragged there. See
     /// `Config::dock_widgets`.
     pub dock_widget_order: Vec<DockWidget>,
+    /// A camera card in the Dock, from a UniFi Protect console. Off by
+    /// default; it needs the console, its API key and a camera first.
+    pub dock_camera: bool,
+    /// The console's address, `host` or `host:port` (`camera_console`).
+    pub camera_console: Option<String>,
+    /// The SHA-256 of the console's certificate, taken when Settings
+    /// connected: a console answering with another one is not trusted.
+    pub camera_certificate: Option<String>,
+    /// The camera's id on the console, and its name as shown.
+    pub camera_id: Option<String>,
+    pub camera_name: Option<String>,
+    /// Seconds between snapshots (`CAMERA_REFRESH_RANGE`).
+    pub camera_refresh_seconds: u16,
+    /// Where the camera window was last.
+    pub camera_window: Option<CameraWindow>,
+    /// Whether the camera window stays above other windows.
+    pub camera_window_on_top: bool,
     /// Display preference only: provider data and caches always remain Celsius.
     pub weather_temperature_unit: WeatherTemperatureUnit,
     /// A coarse Windows fix obtained by Settings with foreground consent.
@@ -313,6 +332,8 @@ pub enum GenieSpeed {
 pub enum DockWidget {
     Weather,
     Clock,
+    /// A camera on a UniFi Protect console.
+    Camera,
     /// A card from a newer version; ignored.
     #[serde(other)]
     Unknown,
@@ -320,7 +341,7 @@ pub enum DockWidget {
 
 impl DockWidget {
     /// Every card, in the order they first appear.
-    pub const ALL: [Self; 2] = [Self::Clock, Self::Weather];
+    pub const ALL: [Self; 3] = [Self::Clock, Self::Weather, Self::Camera];
 }
 
 /// Which apps open their window previews while hovered. A click on an app
@@ -600,9 +621,19 @@ impl Config {
         order.retain(|widget| match widget {
             DockWidget::Weather => self.weather,
             DockWidget::Clock => self.dock_clock,
+            DockWidget::Camera => self.dock_camera,
             DockWidget::Unknown => false,
         });
         order
+    }
+
+    /// Whether the camera card knows where to ask: a console, its trusted
+    /// certificate and a camera. The API key is checked when it is read.
+    #[must_use]
+    pub fn camera_ready(&self) -> bool {
+        self.camera_console.is_some()
+            && self.camera_certificate.is_some()
+            && self.camera_id.is_some()
     }
     pub fn display_weather_city(&self) -> Option<&WeatherCity> {
         match self.weather_location_mode {
@@ -671,6 +702,19 @@ impl Config {
             MENU_BAR_ACCENT_BRIGHTNESS_RANGE.1,
         );
         self.search = self.search.sanitized();
+        self.camera_console = self.camera_console.as_deref().and_then(camera_console);
+        self.camera_certificate = self
+            .camera_certificate
+            .filter(|text| camera_certificate(text));
+        self.camera_id = self.camera_id.filter(|id| camera_id(id));
+        self.camera_name = self
+            .camera_name
+            .map(|name| camera_name(&name))
+            .filter(|name| !name.is_empty());
+        self.camera_refresh_seconds = self
+            .camera_refresh_seconds
+            .clamp(CAMERA_REFRESH_RANGE.0, CAMERA_REFRESH_RANGE.1);
+        self.camera_window = self.camera_window.filter(CameraWindow::valid);
         self.weather_location = self.weather_location.filter(|location| location.valid());
         self.weather_city = self.weather_city.filter(WeatherCity::valid);
         self.weather_auto_city = self.weather_auto_city.filter(|city| {
@@ -757,6 +801,14 @@ impl Default for Config {
             weather: true,
             dock_clock: false,
             dock_widget_order: DockWidget::ALL.to_vec(),
+            dock_camera: false,
+            camera_console: None,
+            camera_certificate: None,
+            camera_id: None,
+            camera_name: None,
+            camera_refresh_seconds: CAMERA_REFRESH_DEFAULT,
+            camera_window: None,
+            camera_window_on_top: false,
             weather_temperature_unit: WeatherTemperatureUnit::Celsius,
             weather_location: None,
             weather_auto_city: None,
@@ -1952,6 +2004,73 @@ mod tests {
         assert_eq!(read(odd).dock_widgets(), [Clock, Weather]);
         let hidden = r#"{"weather":false,"dockClock":true,"dockWidgetOrder":["weather","clock"]}"#;
         assert_eq!(read(hidden).dock_widgets(), [Clock]);
+    }
+
+    #[test]
+    fn the_camera_card_is_off_and_goes_after_the_others_when_turned_on() {
+        use DockWidget::{Camera, Clock, Weather};
+        let read = |json: &str| serde_json::from_str::<Config>(json).unwrap_or_default();
+        let fresh = Config::default();
+        assert!(!fresh.dock_camera && !fresh.camera_ready());
+        assert_eq!(fresh.camera_refresh_seconds, CAMERA_REFRESH_DEFAULT);
+        assert_eq!(fresh.camera_window, None);
+        assert!(!fresh.camera_window_on_top);
+        assert_eq!(
+            read(r#"{"dockCamera":true}"#).dock_widgets(),
+            [Weather, Camera]
+        );
+        // A file saved before the camera existed lists two cards.
+        let older = r#"{"dockCamera":true,"dockClock":true,"dockWidgetOrder":["weather","clock"]}"#;
+        assert_eq!(read(older).dock_widgets(), [Weather, Clock, Camera]);
+        let dragged = r#"{"dockCamera":true,"dockWidgetOrder":["camera","weather","clock"]}"#;
+        assert_eq!(read(dragged).dock_widgets(), [Camera, Weather]);
+    }
+
+    #[test]
+    fn camera_settings_keep_only_what_can_be_sent_safely() -> Result<(), serde_json::Error> {
+        let fingerprint = "0f".repeat(32);
+        let saved: Config = serde_json::from_str(&format!(
+            r#"{{"dockCamera":true,"cameraConsole":"https://192.168.1.1/","cameraCertificate":"{fingerprint}","cameraId":"65b2c1f0a1b2c3d4e5f60718","cameraName":" Front door ","cameraRefreshSeconds":45,"cameraWindow":{{"x":10,"y":20,"width":640,"height":400}},"cameraWindowOnTop":true}}"#
+        ))?;
+        let kept = saved.sanitized();
+        assert_eq!(kept.camera_console.as_deref(), Some("192.168.1.1"));
+        assert_eq!(
+            kept.camera_certificate.as_deref(),
+            Some(fingerprint.as_str())
+        );
+        assert_eq!(kept.camera_id.as_deref(), Some("65b2c1f0a1b2c3d4e5f60718"));
+        assert_eq!(kept.camera_name.as_deref(), Some("Front door"));
+        assert_eq!(kept.camera_refresh_seconds, 45);
+        assert_eq!(
+            kept.camera_window,
+            Some(CameraWindow {
+                x: 10,
+                y: 20,
+                width: 640,
+                height: 400
+            })
+        );
+        assert!(kept.camera_window_on_top && kept.camera_ready());
+        let odd: Config = serde_json::from_str(
+            r#"{"cameraConsole":"http://192.168.1.1","cameraCertificate":"nope","cameraId":"../x","cameraName":"  ","cameraRefreshSeconds":1,"cameraWindow":{"x":0,"y":0,"width":1,"height":1}}"#,
+        )?;
+        let dropped = odd.sanitized();
+        assert_eq!(dropped.camera_console, None);
+        assert_eq!(dropped.camera_certificate, None);
+        assert_eq!(dropped.camera_id, None);
+        assert_eq!(dropped.camera_name, None);
+        assert_eq!(dropped.camera_refresh_seconds, CAMERA_REFRESH_RANGE.0);
+        assert_eq!(dropped.camera_window, None);
+        assert!(!dropped.camera_ready());
+        let slow = Config {
+            camera_refresh_seconds: u16::MAX,
+            ..Config::default()
+        };
+        assert_eq!(
+            slow.sanitized().camera_refresh_seconds,
+            CAMERA_REFRESH_RANGE.1
+        );
+        Ok(())
     }
 
     #[test]

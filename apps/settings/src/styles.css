@@ -1050,6 +1050,9 @@ input:focus-visible {
 
 .weather-settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .weather-city-search { display: flex; gap: 8px; width: 100%; }
+/* The console's address, its key and Connect on one line, wrapping when narrow. */
+.camera-connect { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+.camera-connect .text-input { flex: 1 1 140px; padding: 6px 8px; }
 .weather-city-search input { min-width: 0; flex: 1; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--hover); color: inherit; font: inherit; }
 .weather-city-results { list-style: none; margin: 8px 0 0; padding: 0; width: 100%; }
 .weather-city-results button { width: 100%; text-align: start; font: inherit; color: inherit; background: transparent; border: 0; border-radius: 8px; padding: 9px 10px; }

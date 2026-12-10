@@ -6,6 +6,7 @@ pub mod autostart;
 pub mod browser_profiles;
 mod command_line;
 mod control_panel;
+pub mod credentials;
 pub mod dock_link;
 pub mod end_task;
 pub mod file_manager;

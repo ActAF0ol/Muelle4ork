@@ -60,7 +60,9 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
   const loaded = { ...base, ...config };
   const gallery = section === "gallery";
   const weather = section === "weather";
-  const weatherCalls = [];
+  const camera = section === "camera";
+  const direct = gallery || weather || camera;
+  const weatherCalls = [], cameraCalls = [];
   const wallpaperCalls = [], wallpaperPreviews = [], slideshowCalls = [], clockPicks = [], mascotPreviews = [], iconPicks = [];
   const browser = {
     addEventListener(event, callback) { assert.ok(!listeners.has(event)); listeners.set(event, callback); },
@@ -73,7 +75,7 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
     ...React,
     useState(initial) {
       const index = stateIndex++;
-      if (!(index in states)) states[index] = !gallery && !weather && index === 0 ? { ...loaded } : !gallery && !weather && initial === "dock" ? section : initial;
+      if (!(index in states)) states[index] = !direct && index === 0 ? { ...loaded } : !direct && initial === "dock" ? section : initial;
       return [states[index], (value) => { states[index] = typeof value === "function" ? value(states[index]) : value; }];
     },
     useRef(initial) { const index = refIndex++; return refs[index] ??= { current: initial }; },
@@ -99,6 +101,10 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
         case "cancel_weather_location": weatherCalls.push("cancel"); return;
         case "open_weather_location_settings": weatherCalls.push("privacy"); return;
         case "open_weather_attribution": weatherCalls.push("source"); return;
+        case "camera_key_saved": cameraCalls.push("saved"); return galleryNative.cameraKeySaved ?? false;
+        case "camera_connect": cameraCalls.push({ connect: { ...args } }); return galleryNative.connectCamera?.(args);
+        case "camera_list": cameraCalls.push({ list: { ...args } }); return galleryNative.listCameras?.() ?? [];
+        case "camera_forget": cameraCalls.push("forget"); return galleryNative.forgetCamera?.();
         case "get_config": return { ...loaded };
         case "settings_target": { const target = settingsTarget; settingsTarget = null; return target; }
         case "get_autostart": return false;
@@ -131,7 +137,7 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
     const module = { exports: {} };
     modules.set(filename, module);
     compiled.get(filename)((id) => {
-      if (id === "react" && (filename === path.join(source, "App.tsx") || gallery && filename === path.join(source, "WallpaperGallery.tsx") || weather && filename === path.join(source, "WeatherSettings.tsx"))) return hooks;
+      if (id === "react" && (filename === path.join(source, "App.tsx") || gallery && filename === path.join(source, "WallpaperGallery.tsx") || weather && filename === path.join(source, "WeatherSettings.tsx") || camera && filename === path.join(source, "CameraSettings.tsx"))) return hooks;
       if (id in mocks) return mocks[id];
       if (!id.startsWith(".")) return require(id);
       const resolved = path.resolve(path.dirname(filename), id);
@@ -142,14 +148,16 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
   const { App } = load(path.join(source, "App.tsx"));
   const { WallpaperGallery } = load(path.join(source, "WallpaperGallery.tsx"));
   const { WeatherSettings } = load(path.join(source, "WeatherSettings.tsx"));
+  const { CameraSettings } = load(path.join(source, "CameraSettings.tsx"));
   function render() {
     stateIndex = refIndex = 0; effects.length = 0;
     return gallery ? WallpaperGallery({ texts: texts[loaded.language], onApplied: (preview) => wallpaperPreviews.push(preview) })
-      : weather ? WeatherSettings({ config: loaded, texts: texts[loaded.language], onChange: (patch) => { Object.assign(loaded, patch); calls.push(patch); } }) : App();
+      : weather ? WeatherSettings({ config: loaded, texts: texts[loaded.language], onChange: (patch) => { Object.assign(loaded, patch); calls.push(patch); } })
+        : camera ? CameraSettings({ config: loaded, texts: texts[loaded.language], locale: loaded.language, onChange: (patch) => { Object.assign(loaded, patch); calls.push(patch); } }) : App();
   }
   function find(predicate) { const node = [...elements(render())].find(predicate); assert.ok(node); return node; }
   return {
-    calls, timers, render, module: (name) => load(path.join(source, name)), themes: nativeWindow.themes, wallpaperCalls, wallpaperPreviews, slideshowCalls, clockPicks, mascotPreviews, iconPicks, weatherCalls,
+    calls, timers, render, module: (name) => load(path.join(source, name)), themes: nativeWindow.themes, wallpaperCalls, wallpaperPreviews, slideshowCalls, clockPicks, mascotPreviews, iconPicks, weatherCalls, cameraCalls,
     external(patch) { Object.assign(loaded, patch); },
     async focus() { listeners.get("focus")?.(); await settle(); },
     async weatherTarget() { settingsTarget = "weather"; nativeEvents.get("settings-navigation")?.(); await settle(); },
@@ -158,7 +166,7 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
     button(text) { find((node) => node.type === "button" && node.props.children === text).props.onClick(); },
     input(label, value) { find((node) => node.type === "input" && node.props["aria-label"] === label).props.onChange({ target: { value } }); },
     submit() { find((node) => node.type === "form").props.onSubmit({ preventDefault() {} }); },
-    body() { return gallery || weather ? render() : find((node) => node.props.className === "content-body"); },
+    body() { return direct ? render() : find((node) => node.props.className === "content-body"); },
     fire(delay) { for (const [id, timer] of [...timers]) if (timer.delay === delay) { timers.delete(id); timer.callback(); } },
     async advance(ms) {
       const until = now + ms;
@@ -1569,4 +1577,188 @@ test("sliders render the tactile pill track, ticks, vertical handle, and safe ed
     assert.ok(html.includes('aria-valuetext="8"'));
     assert.ok(html.includes('<output class="slider-value" aria-hidden="true">8</output>'));
   } finally { cleanupSearch(); }
+});
+
+const cameraPin = "ab".repeat(32);
+const cameraFound = (cameras) => async (args) => ({
+  console: "192.168.1.1", certificate: cameraPin, fingerprint: "AB:AB", version: "6.1.79", cameras,
+});
+const cameraHtml = (view) => renderToStaticMarkup(view.body());
+
+test("camera: connecting trusts the console, picks the first online camera and never shows the key again", async () => {
+  const view = fixture("camera", { dockCamera: true }, undefined, {
+    connectCamera: cameraFound([{ id: "door", name: "Door", online: false }, { id: "yard", name: "Yard", online: true }]),
+  });
+  const cleanup = await view.mount();
+  try {
+    assert.deepEqual(view.cameraCalls, ["saved"], "nothing reaches the console before Connect");
+    view.input(texts.en.cameraAddress, " https://192.168.1.1/ ");
+    view.input(texts.en.cameraKey, " secret-key ");
+    view.submit();
+    await settle();
+    assert.deepEqual(view.cameraCalls.at(-1), { connect: { console: "https://192.168.1.1/", key: "secret-key" } });
+    assert.deepEqual(view.calls, [{ cameraConsole: "192.168.1.1", cameraCertificate: cameraPin, cameraId: "yard", cameraName: "Yard" }]);
+    const html = cameraHtml(view);
+    assert.ok(html.includes("Connected to UniFi Protect 6.1.79."));
+    assert.ok(!html.includes("secret-key"), "the key is not kept in the page");
+    assert.ok(!html.includes(`aria-label="${texts.en.cameraKey}"`), "a saved key is replaced, not shown");
+    assert.ok(html.includes(texts.en.cameraKeyReplace));
+    assert.ok(html.includes(`Door (${texts.en.cameraOffline})`));
+    assert.ok(html.includes("AB:AB:AB:AB…AB:AB:AB:AB"), "the trusted certificate is shown shortened");
+    // Connecting brought the list: showing the card again doesn't ask the
+    // console for it before the new address is even saved.
+    const again = await view.mount();
+    again();
+    assert.ok(!view.cameraCalls.some((call) => call.list), "no second list");
+  } finally { cleanup(); }
+});
+
+test("camera: a saved key and camera are kept when connecting again", async () => {
+  const view = fixture("camera", { dockCamera: true, cameraConsole: "192.168.1.1", cameraCertificate: cameraPin, cameraId: "door", cameraName: "Door" }, undefined, {
+    cameraKeySaved: true,
+    listCameras: async () => [{ id: "door", name: "Door", online: false }, { id: "yard", name: "Yard", online: true }],
+    connectCamera: cameraFound([{ id: "door", name: "Front door", online: false }, { id: "yard", name: "Yard", online: true }]),
+  });
+  const cleanup = await view.mount();
+  try {
+    assert.deepEqual(view.cameraCalls, ["saved", { list: { console: "192.168.1.1", certificate: cameraPin } }]);
+    assert.ok(!cameraHtml(view).includes(`aria-label="${texts.en.cameraKey}"`));
+    view.submit();
+    await settle();
+    assert.deepEqual(view.cameraCalls.at(-1), { connect: { console: "192.168.1.1", key: null } });
+    assert.deepEqual(view.calls.at(-1), { cameraConsole: "192.168.1.1", cameraCertificate: cameraPin, cameraId: "door", cameraName: "Front door" });
+  } finally { cleanup(); }
+});
+
+test("camera: a changed certificate is reported once it is trusted again", async () => {
+  const view = fixture("camera", { dockCamera: true, cameraConsole: "192.168.1.1", cameraCertificate: "cd".repeat(32), cameraId: "yard" }, undefined, {
+    cameraKeySaved: true, connectCamera: cameraFound([{ id: "yard", name: "Yard", online: true }]),
+  });
+  const cleanup = await view.mount();
+  try {
+    view.submit();
+    await settle();
+    assert.ok(cameraHtml(view).includes(texts.en.cameraCertificateRenewed));
+  } finally { cleanup(); }
+});
+
+test("camera: every failure explains itself and nothing is saved", async () => {
+  const expected = {
+    offline: "cameraErrorOffline", unauthorized: "cameraErrorKey", key: "cameraErrorKeyFormat",
+    keyNeeded: "cameraErrorKeyNeeded", notFound: "cameraErrorApi", certificate: "cameraErrorCertificate",
+    address: "cameraErrorAddress", keyStore: "cameraErrorKeyStore", payload: "cameraErrorUnexpected",
+    unexpected: "cameraErrorUnexpected",
+  };
+  for (const [code, key] of Object.entries(expected)) {
+    const view = fixture("camera", { dockCamera: true }, undefined, { connectCamera: async () => { throw code; } });
+    const cleanup = await view.mount();
+    try {
+      view.input(texts.en.cameraAddress, "192.168.1.1");
+      view.input(texts.en.cameraKey, "secret");
+      view.submit();
+      await settle();
+      const html = cameraHtml(view);
+      const escaped = renderToStaticMarkup(React.createElement("span", null, texts.en[key])).slice(6, -7);
+      assert.ok(html.includes(escaped), code);
+      assert.deepEqual(view.calls, [], code);
+      // Typing again clears the message.
+      view.input(texts.en.cameraKey, "secret2");
+      assert.ok(!cameraHtml(view).includes(escaped), code);
+    } finally { cleanup(); }
+  }
+});
+
+test("camera: Connect waits for an address and a key, and for the last attempt to finish", async () => {
+  let finish;
+  const view = fixture("camera", { dockCamera: true }, undefined, {
+    connectCamera: () => new Promise((resolve) => { finish = resolve; }),
+  });
+  const cleanup = await view.mount();
+  try {
+    view.submit();
+    view.input(texts.en.cameraAddress, "192.168.1.1");
+    view.submit();
+    assert.deepEqual(view.cameraCalls, ["saved"], "no key yet");
+    view.input(texts.en.cameraKey, "secret");
+    view.submit();
+    view.submit();
+    assert.equal(view.cameraCalls.filter((call) => typeof call === "object").length, 1, "one attempt at a time");
+    assert.ok(cameraHtml(view).includes(texts.en.cameraConnecting));
+    finish({ console: "192.168.1.1", certificate: cameraPin, fingerprint: "", version: "6.1.79", cameras: [] });
+    await settle();
+    assert.deepEqual(view.calls, [{ cameraConsole: "192.168.1.1", cameraCertificate: cameraPin, cameraId: null, cameraName: null }]);
+  } finally { cleanup(); }
+});
+
+test("camera: forgetting the console wins over a connection still on its way", async () => {
+  let finish;
+  const view = fixture("camera", { dockCamera: true, cameraConsole: "192.168.1.1", cameraCertificate: cameraPin, cameraId: "yard", cameraName: "Yard" }, undefined, {
+    cameraKeySaved: true,
+    connectCamera: () => new Promise((resolve) => { finish = resolve; }),
+    forgetCamera: async () => {},
+  });
+  const cleanup = await view.mount();
+  try {
+    view.submit();
+    view.button(texts.en.cameraForget);
+    await settle();
+    assert.deepEqual(view.calls, [{ cameraConsole: null, cameraCertificate: null, cameraId: null, cameraName: null }]);
+    finish({ console: "192.168.1.1", certificate: cameraPin, fingerprint: "", version: "6.1.79", cameras: [{ id: "yard", name: "Yard", online: true }] });
+    await settle();
+    assert.equal(view.calls.length, 1, "the late answer is dropped");
+    const html = cameraHtml(view);
+    assert.ok(html.includes(`aria-label="${texts.en.cameraKey}"`), "a new key is asked for");
+    assert.ok(!html.includes(texts.en.cameraConnected.replace("{version}", "6.1.79")));
+  } finally { cleanup(); }
+});
+
+test("camera: choosing a camera and how often it refreshes saves just that", async () => {
+  const view = fixture("camera", { dockCamera: true, cameraConsole: "192.168.1.1", cameraCertificate: cameraPin, cameraId: "yard", cameraName: "Yard", cameraRefreshSeconds: 45 }, undefined, {
+    cameraKeySaved: true,
+    listCameras: async () => [{ id: "door", name: "Door", online: true }, { id: "yard", name: "Yard", online: true }],
+  });
+  const cleanup = await view.mount();
+  try {
+    const html = cameraHtml(view);
+    for (const label of ["10 sec", "45 sec", "1 min", "10 min"]) assert.ok(html.includes(`>${label}<`), label);
+    view.change(texts.en.cameraChoice, "door");
+    view.change(texts.en.cameraRefresh, "60");
+    assert.deepEqual(view.calls, [{ cameraId: "door", cameraName: "Door" }, { cameraRefreshSeconds: 60 }]);
+  } finally { cleanup(); }
+});
+
+test("camera: the saved camera stays listed while the console can't be reached", async () => {
+  const view = fixture("camera", { dockCamera: true, cameraConsole: "192.168.1.1", cameraCertificate: cameraPin, cameraId: "yard", cameraName: "Yard" }, undefined, {
+    cameraKeySaved: true, listCameras: async () => { throw "offline"; },
+  });
+  const cleanup = await view.mount();
+  try {
+    const html = cameraHtml(view);
+    assert.ok(html.includes(">Yard<"));
+    assert.ok(html.includes(renderToStaticMarkup(React.createElement("span", null, texts.en.cameraErrorOffline)).slice(6, -7)));
+  } finally { cleanup(); }
+});
+
+test("camera: while it is off, the card asks nothing of the console and folds its rows away", async () => {
+  const view = fixture("camera", { dockCamera: false, cameraConsole: "192.168.1.1", cameraCertificate: cameraPin, cameraId: "yard" }, undefined, {
+    cameraKeySaved: true,
+  });
+  const cleanup = await view.mount();
+  try {
+    assert.deepEqual(view.cameraCalls, ["saved"]);
+    const html = cameraHtml(view);
+    assert.equal(html.match(/data-open="true"/g), null);
+    view.change(texts.en.dockCamera, true);
+    assert.deepEqual(view.calls, [{ dockCamera: true }]);
+  } finally { cleanup(); }
+});
+
+test("camera texts exist in every language, with the version placeholder kept", () => {
+  const keys = Object.keys(texts.en).filter((key) => key === "camera" || key === "dockCamera" || key === "dockCameraHint" || key.startsWith("camera"));
+  assert.equal(keys.length, 30);
+  for (const [language, strings] of Object.entries(texts)) {
+    for (const key of keys) assert.ok(typeof strings[key] === "string" && strings[key].trim() !== "", `${language}.${key}`);
+    assert.ok(strings.cameraConnected.includes("{version}"), language);
+    assert.ok(strings.cameraConsoleHint.includes("Settings › Control Plane › Integrations"), language);
+  }
 });

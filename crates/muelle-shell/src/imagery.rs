@@ -47,7 +47,25 @@ pub fn largest_frame(bytes: &[u8]) -> Option<(u32, u32, u32)> {
 /// Like `decode`, for the picture at `index` in the file.
 #[must_use]
 pub fn decode_frame(bytes: &[u8], index: u32, side: u32, max_pixels: u64) -> Option<IconImage> {
-    if bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 || !(1..=512).contains(&side) {
+    if !(1..=512).contains(&side) {
+        return None;
+    }
+    decode_scaled(bytes, index, side, max_pixels)
+}
+
+/// A photo, such as a camera's snapshot, kept at its own proportions and
+/// scaled down so its longer side is at most `longest` (up to 4096). Caller
+/// initializes COM.
+#[must_use]
+pub fn decode_photo(bytes: &[u8], longest: u32, max_pixels: u64) -> Option<IconImage> {
+    if !(1..=4096).contains(&longest) {
+        return None;
+    }
+    decode_scaled(bytes, 0, longest, max_pixels)
+}
+
+fn decode_scaled(bytes: &[u8], index: u32, side: u32, max_pixels: u64) -> Option<IconImage> {
+    if bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 {
         return None;
     }
     // SAFETY: Input bytes and all WIC objects remain alive until CopyPixels

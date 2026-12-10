@@ -7,6 +7,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod camera;
 mod navigation;
 mod search;
 mod wallpapers;
@@ -526,6 +527,10 @@ fn main() {
             install_update,
             open_release_notes,
             open_repository,
+            camera::camera_key_saved,
+            camera::camera_connect,
+            camera::camera_list,
+            camera::camera_forget,
             weather::locate_weather,
             weather_cities::search_weather_cities,
             weather::cancel_weather_location,

@@ -189,6 +189,17 @@ export interface Config {
   dockClock?: boolean;
   /** The cards' order, as dragged in the Dock. */
   dockWidgetOrder?: string[];
+  /** A camera from a UniFi Protect console in the Dock. */
+  dockCamera?: boolean;
+  /** The console's address, `host` or `host:port`. */
+  cameraConsole?: string | null;
+  /** The SHA-256 of the console's certificate, trusted when it was connected. */
+  cameraCertificate?: string | null;
+  cameraId?: string | null;
+  cameraName?: string | null;
+  /** Seconds between snapshots (`CAMERA_REFRESH`). */
+  cameraRefreshSeconds?: number;
+  cameraWindowOnTop?: boolean;
   weatherTemperatureUnit?: WeatherTemperatureUnit;
   weatherLocation?: WeatherLocation | null;
   weatherAutoCity?: WeatherCity | null;
@@ -235,6 +246,31 @@ export const ICON_SIZE = { min: 24, max: 96 } as const;
 export const DOCK_EDGE_GAP = { min: 0, max: 32 } as const;
 export const DOCK_WINDOW_GAP = { min: 0, max: 32 } as const;
 export const MAX_MAGNIFIED_SIZE = 160;
+
+/** Seconds between camera snapshots: the choices offered, inside the
+ * range the Dock accepts (`CAMERA_REFRESH_RANGE`). */
+export const CAMERA_REFRESH = { min: 5, max: 600, choices: [10, 15, 30, 60, 120, 300, 600] } as const;
+
+/** A camera on the console, as Settings lists it. */
+export interface CameraChoice { id: string; name: string; online: boolean }
+/** What connecting to a console found. */
+export interface CameraConnection {
+  console: string;
+  certificate: string;
+  fingerprint: string;
+  version: string;
+  cameras: CameraChoice[];
+}
+/** Whether the console's API key is saved; the key never comes back here. */
+export const cameraKeySaved = () => invoke<boolean>("camera_key_saved");
+/** Connects with `key`, or with the saved key when `key` is null. Fails
+ * with a short code: "offline", "unauthorized", "certificate" and so on. */
+export const connectCamera = (address: string, key: string | null) =>
+  invoke<CameraConnection>("camera_connect", { console: address, key });
+/** The cameras on a connected console, which must still show `certificate`. */
+export const listCameras = (address: string, certificate: string) =>
+  invoke<CameraChoice[]>("camera_list", { console: address, certificate });
+export const forgetCamera = () => invoke<void>("camera_forget");
 
 export const loadConfig = () => invoke<Config>("get_config");
 /** A `.catch` handler for failures the window recovers from on its own:
