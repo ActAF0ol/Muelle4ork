@@ -6,10 +6,20 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
-## [Unreleased]
+## [0.1.40]
 
 ### English
 
+- This copy goes online only for the weather. Automatic updates, the AI usage
+  display and wallpaper downloads are off for good, and the wallpaper picker
+  is gone from Settings.
+- A color glow for the menu bar, in Settings → Menu bar → Lighting: a color or
+  a rainbow, a sweep, aura or still animation, its speed and its brightness.
+  Windows' compositor runs the animation, so Muelle does no work while it
+  plays.
+- Quit Muelle in the menu under the menu bar's circle, right under Muelle
+  Settings. Quitting Muelle from there or from the Dock's menu also closes
+  the Settings window.
 - New option "Click shows the windows" in Settings → Windows. It is on by
   default, so a click on an app with several windows still shows them to pick
   from. Turn it off and the click brings the app forward with the window you
@@ -18,6 +28,16 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ### Español
 
+- Esta copia solo se conecta a internet para el tiempo. Las actualizaciones
+  automáticas, el uso de IA y las descargas de fondos de pantalla quedan
+  desactivados para siempre, y el selector de fondos ya no está en Ajustes.
+- Un brillo de color para la barra superior, en Ajustes → Barra superior →
+  Iluminación: un color o un arcoíris, una animación de barrido, aura o
+  quieta, su velocidad y su brillo. El compositor de Windows mueve la
+  animación, así que Muelle no trabaja mientras se ve.
+- Salir de Muelle en el menú bajo el círculo de la barra superior, justo
+  debajo de Ajustes de Muelle. Salir de Muelle desde ahí o desde el menú del
+  Dock también cierra la ventana de Ajustes.
 - Nueva opción "El clic muestra las ventanas" en Ajustes → Ventanas. Viene
   activada, así que un clic en una app con varias ventanas sigue mostrándolas
   para elegir. Al desactivarla, el clic trae la app al frente con la última
