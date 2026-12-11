@@ -571,6 +571,7 @@ impl App {
         };
         let visible = !self.fullscreen;
         place(self.visual, &stage.window_zone, visible)?;
+        stage.scene.run_effects(visible && !self.slid_away());
         // Preserve the expanded input area if the cursor is already over the
         // dock (for example, after launching an app with a dock click).
         let input_zone = if self.hovering || self.drag.is_some() {
@@ -583,6 +584,11 @@ impl App {
         place(self.input, input_zone, visible)?;
         self.raise_cards();
         Ok(())
+    }
+
+    /// The Dock has slid all the way out of view (automatic hiding).
+    fn slid_away(&self) -> bool {
+        self.slide.is_settled() && self.slide.value >= 1.0
     }
 
     pub(super) fn schedule_trim(&self) {
@@ -697,6 +703,9 @@ impl App {
             slide,
             snap: at_rest,
         })?;
+        stage
+            .scene
+            .run_effects(!self.fullscreen && !(self.slide.is_settled() && self.slide.value >= 1.0));
 
         let visible = !self.fullscreen;
         for (entry, rect) in self.entries.iter().zip(&state.rects) {

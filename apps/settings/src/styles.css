@@ -1105,6 +1105,20 @@ input:focus-visible {
   8% { transform: translate(-50%, -50%) translateX(var(--lean-from)); }
   75% { transform: translate(-50%, -50%) translateX(var(--lean-to)); }
 }
+/* The aurora's colors, moving as the menu bar's glow does: the rainbow flows
+ * from start to end (hue backward, so later colors arrive from the left), a
+ * band of one color passes each cloud in turn, or the clouds breathe. */
+.glass-cloud > b { position: absolute; inset: 0; will-change: opacity, filter; }
+@keyframes glass-aurora-hue { from { filter: hue-rotate(0deg); } to { filter: hue-rotate(-360deg); } }
+@keyframes glass-aurora-band {
+  0%, 29.4% { opacity: .3; animation-timing-function: ease-in-out; }
+  50% { opacity: 1; animation-timing-function: ease-in-out; }
+  70.6%, 100% { opacity: .3; }
+}
+@keyframes glass-aurora-breathe {
+  0%, 100% { opacity: .3; animation-timing-function: cubic-bezier(.37, 0, .63, 1); }
+  50% { opacity: 1; animation-timing-function: cubic-bezier(.37, 0, .63, 1); }
+}
 @media (prefers-reduced-motion: reduce) {
   .glass-preview * { animation: none !important; }
   .glass-follow { transform: translateX(50%); }

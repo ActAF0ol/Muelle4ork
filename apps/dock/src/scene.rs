@@ -1278,7 +1278,7 @@ impl Scene {
         } = GlassSurface::build(gfx, theme, radius, stroke, frame.edge)?;
         layers.InsertAtTop(&glass)?;
         layers.InsertAtTop(&rim)?;
-        let effects = Effects::new(c, input.glass, frame, layout.height, &glass);
+        let effects = Effects::new(c, input.glass, frame, layout.height, layout.width, &glass);
 
         // Children are placed in window coordinates through `frame`.
         let content = c.CreateContainerVisual()?;
@@ -1384,6 +1384,14 @@ impl Scene {
 
     /// The pointer is at `at` in Dock coordinates (along, across), or left
     /// the Dock with `None`: the effect in the glass answers.
+    /// What in the glass moves on its own moves only while `on`: the Dock
+    /// is in view.
+    pub fn run_effects(&self, on: bool) {
+        if let Some(effects) = &self.effects {
+            effects.run(on);
+        }
+    }
+
     pub fn pointer(&self, at: Option<(f32, f32)>) {
         if let Some(effects) = &self.effects {
             effects.pointer(at);

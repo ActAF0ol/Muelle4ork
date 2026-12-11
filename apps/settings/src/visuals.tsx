@@ -324,6 +324,17 @@ export function colorAt(colors: readonly Rgb[], along: number): Rgb {
   return [0, 1, 2].map((i) => Math.round(a[i] + (b[i] - a[i]) * mix)) as unknown as Rgb;
 }
 
+/** `muelle_core::glass::color_around`: the colors around a loop one Dock
+ * length long, the last running back into the first. */
+function colorAround(colors: readonly Rgb[], along: number): Rgb {
+  if (colors.length < 2 || !Number.isFinite(along)) return colors[0] ?? [0, 0, 0];
+  const spot = (((along % 1) + 1) % 1) * colors.length;
+  const index = Math.min(Math.floor(spot), colors.length - 1);
+  const mix = spot - index;
+  const [a, b] = [colors[index], colors[(index + 1) % colors.length]];
+  return [0, 1, 2].map((i) => Math.round(a[i] + (b[i] - a[i]) * mix)) as unknown as Rgb;
+}
+
 /** `muelle_core::glass::lighter`. */
 function lighter(rgb: Rgb, amount: number): Rgb {
   return rgb.map((value) => Math.round(value + (255 - value) * amount)) as unknown as Rgb;
@@ -377,12 +388,22 @@ export function effectSwatch(color: DockEffectColor): string {
   return color === "white" ? "linear-gradient(135deg, #ffffff, #dfe6ee)" : accentSwatch(color);
 }
 
+/** How the aurora's colors move: the menu bar glow's animation and speed. */
+export type GlassDrift = { animation: MenuBarAccentAnimation; speed: MenuBarAccentSpeed };
+const STILL_DRIFT: GlassDrift = { animation: "still", speed: "normal" };
+/** The aurora's clouds in the preview's short Dock (`aurora_homes`). */
+const PREVIEW_CLOUDS = 4;
+/** `muelle_core::glass`'s sweeping band of one color: its half width, in Dock
+ * lengths, and where it starts and ends past the Dock's ends. */
+const DRIFT_BAND = 0.35;
+
 /** A Dock of glass over a bright desktop, at its transparency, with the pointer
  * crossing it and the effect it leaves: the same lights, colors and strength
- * as the Dock's, drawn by CSS. Nothing moves while the system asks for less
- * motion, as on the Dock. */
-export function GlassEffectPreview({ effect, color, strength, transparency }: {
-  effect: DockEffect; color: DockEffectColor; strength: number; transparency: number;
+ * as the Dock's, drawn by CSS. The aurora's colors move as the menu bar's
+ * glow does (`drift`). Nothing moves while the system asks for less motion,
+ * as on the Dock. */
+export function GlassEffectPreview({ effect, color, strength, transparency, drift = STILL_DRIFT }: {
+  effect: DockEffect; color: DockEffectColor; strength: number; transparency: number; drift?: GlassDrift;
 }) {
   const colors = effectColors(color);
   const level = Math.min(1, Math.max(0, strength / 100));
@@ -406,12 +427,31 @@ export function GlassEffectPreview({ effect, color, strength, transparency }: {
     lights = <span className="glass-sweep"><i className="glass-gleam"
       style={{ backgroundImage: `linear-gradient(90deg, ${stopsCss(shimmerStops(colors, level))})` }} /></span>;
   } else if (effect === "aurora") {
-    lights = [[0.18, 1], [0.5, 0.8], [0.82, 1]].map(([at, share], index) =>
-      <i key={index} className="glass-cloud" style={{
-        left: percent(at), backgroundImage: radial(GLASS_LIGHTS.aurora(colorAt(colors, at), level * share)),
+    const seconds = MENU_BAR_ACCENT_SECONDS[drift.speed];
+    const rainbow = colors.length > 1;
+    lights = Array.from({ length: PREVIEW_CLOUDS }, (_, index) => (index + 0.5) / PREVIEW_CLOUDS).map((at, index) => {
+      // As on the Dock: the colors flow along it, or it breathes; held
+      // still, each cloud has the color of where it rests.
+      let tone: Rgb = colorAt(colors, at);
+      let motion: string | undefined;
+      if (drift.animation === "sweep" && rainbow) {
+        tone = colorAround(colors, at);
+        motion = `glass-aurora-hue ${seconds.sweep}s linear infinite`;
+      } else if (drift.animation === "sweep") {
+        // The band is brightest here when its middle passes.
+        const peak = (at + DRIFT_BAND) / (1 + 2 * DRIFT_BAND);
+        motion = `glass-aurora-band ${seconds.sweep}s linear ${((peak - 1.5) * seconds.sweep).toFixed(2)}s infinite`;
+      } else if (drift.animation === "aura") {
+        tone = colors[0];
+        motion = `glass-aurora-breathe ${seconds.breath}s infinite` +
+          (rainbow ? `, glass-aurora-hue ${seconds.breath * colors.length}s linear infinite reverse` : "");
+      }
+      return <i key={index} className="glass-cloud" data-drift={motion ? drift.animation : undefined} style={{
+        left: percent(at),
         "--lean-from": `${Math.max(-29, (POINTER_FROM - at) * 45).toFixed(1)}px`,
         "--lean-to": `${Math.min(29, (POINTER_TO - at) * 45).toFixed(1)}px`,
-      } as CSSProperties} />);
+      } as CSSProperties}><b style={{ backgroundImage: radial(GLASS_LIGHTS.aurora(tone, level)), animation: motion }} /></i>;
+    });
   }
   return <span className="glass-preview" data-effect={effect} style={{ "--glass-shadow": glass.shadow.toFixed(3) } as CSSProperties}>
     <span className="glass-dock">

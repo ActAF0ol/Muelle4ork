@@ -623,6 +623,26 @@ test("the Dock glass previews draw the Dock's own light and glass", async () => 
   assert.ok((await draw({ dockTransparency: 0 })).includes("rgb(28 28 30 / 0.922)"));
 });
 
+test("the aurora preview moves its colors as the menu bar's glow does", async () => {
+  const draw = async (config) => {
+    const view = fixture("appearance", config);
+    const unmount = await view.mount();
+    try { return renderToStaticMarkup(view.body()); } finally { unmount(); }
+  };
+  // The rainbow flows along at the glow's sweep speed.
+  const sweep = await draw({ menuBarAccentAnimation: "sweep", menuBarAccentSpeed: "slow", dockEffectColor: "rainbow" });
+  assert.ok(sweep.includes("glass-aurora-hue 18s linear infinite"));
+  assert.ok(!sweep.includes("glass-aurora-breathe"));
+  // One color: a band of it passes each cloud in turn.
+  const band = await draw({ menuBarAccentAnimation: "sweep", dockEffectColor: "teal" });
+  assert.equal(band.match(/glass-aurora-band 10s linear -?[\d.]+s infinite/g)?.length, 4);
+  // It breathes at the glow's pace, the rainbow taking a color a breath.
+  const aura = await draw({ menuBarAccentAnimation: "aura", menuBarAccentSpeed: "fast", dockEffectColor: "rainbow" });
+  assert.ok(aura.includes("glass-aurora-breathe 3s infinite, glass-aurora-hue 24s linear infinite reverse"));
+  // Held still with the glow.
+  assert.ok(!(await draw({ menuBarAccentAnimation: "still" })).includes("glass-aurora-"));
+});
+
 test("the Dock glass ranges are the ones the Dock keeps", () => {
   const view = fixture("appearance");
   const { DOCK_TRANSPARENCY, DOCK_EFFECT_STRENGTH } = view.module("config.ts");

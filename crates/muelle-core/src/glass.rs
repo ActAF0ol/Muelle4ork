@@ -197,8 +197,27 @@ pub fn aurora_stops(color: [u8; 3], level: f32) -> Vec<Stop> {
     ]
 }
 
-/// Where the clouds of color rest, as fractions of the Dock's length.
-pub const AURORA_HOMES: [f32; 3] = [0.18, 0.5, 0.82];
+/// How far apart the clouds of color rest, in Dock thicknesses: close
+/// enough to run together into one band of color.
+pub const AURORA_SPACING: f32 = 1.4;
+/// The fewest and the most clouds along a Dock.
+pub const AURORA_CLOUDS: (usize, usize) = (3, 12);
+
+/// Where the clouds of color rest along a Dock `length` long and `thickness`
+/// thick, as fractions of its length: evenly, about `AURORA_SPACING` apart.
+#[must_use]
+pub fn aurora_homes(length: f32, thickness: f32) -> Vec<f32> {
+    let (fewest, most) = AURORA_CLOUDS;
+    let fit = if length.is_finite() && thickness > 0.0 {
+        (length / (AURORA_SPACING * thickness)).round()
+    } else {
+        0.0
+    };
+    let count = (fit.max(0.0) as usize).clamp(fewest, most);
+    (0..count)
+        .map(|index| (index as f32 + 0.5) / count as f32)
+        .collect()
+}
 /// The part of its way to the pointer a cloud goes.
 pub const AURORA_PULL: f32 = 0.35;
 
@@ -219,6 +238,148 @@ pub fn aurora_spot(home: (f32, f32), pointer: Option<(f32, f32)>, reach: f32) ->
         1.0
     };
     (home.0 + dx * shrink, home.1 + dy * shrink)
+}
+
+/// How the aurora's colors move: as the menu bar's glow does, at its pace.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drift {
+    Still,
+    /// The colors flow from the Dock's start to its end, one Dock length
+    /// every `seconds`. One color: a band of it brightens as it passes.
+    Sweep {
+        seconds: f32,
+    },
+    /// The clouds brighten and dim together, one breath every `seconds`;
+    /// the rainbow takes its next color at each breath.
+    Breathe {
+        seconds: f32,
+    },
+}
+
+/// One moment of a cloud's pass (`at`, from 0 to 1): its color and how much
+/// of its light shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shade {
+    pub at: f32,
+    pub color: [u8; 3],
+    pub gain: f32,
+}
+
+/// How one cloud's color moves: each pass takes `seconds` and goes through
+/// `shades`, over and over, the last matching the first. `breath`: eased in
+/// and out like a breath; otherwise at an even pace.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CloudMotion {
+    pub seconds: f32,
+    pub shades: Vec<Shade>,
+    pub breath: bool,
+}
+
+/// What shows between two passes of a sweeping band of one color, and the
+/// dimmest of a breath, against the brightest.
+const DRIFT_LOW: f32 = 0.3;
+/// Half the width of a band of one color sweeping along the Dock, in Dock
+/// lengths.
+const DRIFT_BAND: f32 = 0.35;
+/// Moments of a sweeping pass.
+const DRIFT_STEPS: usize = 24;
+
+/// `colors` spread evenly around a loop one Dock length long, the last
+/// running back into the first: the color at `along`, any number of
+/// lengths away.
+fn color_around(colors: &[[u8; 3]], along: f32) -> [u8; 3] {
+    let count = colors.len();
+    let Some(&first) = colors.first() else {
+        return [0, 0, 0];
+    };
+    if count == 1 || !along.is_finite() {
+        return first;
+    }
+    let spot = along.rem_euclid(1.0) * count as f32;
+    let index = (spot.floor() as usize).min(count - 1);
+    let mix = spot - index as f32;
+    let (a, b) = (colors[index], colors[(index + 1) % count]);
+    let blend =
+        |i: usize| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * mix).round() as u8;
+    [blend(0), blend(1), blend(2)]
+}
+
+/// How the cloud resting at `home` (a fraction of the Dock's length) of
+/// `colors` moves with `drift`. `None` while it holds still.
+#[must_use]
+pub fn aurora_motion(colors: &[[u8; 3]], home: f32, drift: Drift) -> Option<CloudMotion> {
+    let first = *colors.first()?;
+    match drift {
+        Drift::Still => None,
+        Drift::Sweep { seconds } if colors.len() > 1 => {
+            // What is at `home` once the colors have moved `at` lengths on.
+            let shades = (0..=DRIFT_STEPS)
+                .map(|step| {
+                    let at = step as f32 / DRIFT_STEPS as f32;
+                    Shade {
+                        at,
+                        color: color_around(colors, home - at),
+                        gain: 1.0,
+                    }
+                })
+                .collect();
+            Some(CloudMotion {
+                seconds: seconds.max(0.1),
+                shades,
+                breath: false,
+            })
+        }
+        Drift::Sweep { seconds } => {
+            // The band starts and ends a half width past the Dock's ends, so
+            // one pass leads into the next without a jump.
+            let shades = (0..=DRIFT_STEPS)
+                .map(|step| {
+                    let at = step as f32 / DRIFT_STEPS as f32;
+                    let middle = -DRIFT_BAND + (1.0 + 2.0 * DRIFT_BAND) * at;
+                    let near = (1.0 - (home - middle).abs() / DRIFT_BAND).clamp(0.0, 1.0);
+                    // Smooth at its edges and at its top.
+                    let near = near * near * (3.0 - 2.0 * near);
+                    Shade {
+                        at,
+                        color: first,
+                        gain: DRIFT_LOW + (1.0 - DRIFT_LOW) * near,
+                    }
+                })
+                .collect();
+            Some(CloudMotion {
+                seconds: seconds.max(0.1),
+                shades,
+                breath: false,
+            })
+        }
+        Drift::Breathe { seconds } => {
+            let count = colors.len() as f32;
+            let mut shades = Vec::with_capacity(colors.len() * 2 + 1);
+            for (index, &color) in colors.iter().enumerate() {
+                let start = index as f32 / count;
+                shades.push(Shade {
+                    at: start,
+                    color,
+                    gain: DRIFT_LOW,
+                });
+                shades.push(Shade {
+                    at: start + 0.5 / count,
+                    color,
+                    gain: 1.0,
+                });
+            }
+            shades.push(Shade {
+                at: 1.0,
+                color: first,
+                gain: DRIFT_LOW,
+            });
+            Some(CloudMotion {
+                seconds: seconds.max(0.1) * count,
+                shades,
+                breath: true,
+            })
+        }
+    }
 }
 
 /// When the pointer's path leaves a new ring or light behind: every
@@ -405,6 +566,128 @@ mod tests {
         assert!((x - 150.0).abs() < 1e-3 && (y - 30.0).abs() < 1e-3);
         let (x, y) = aurora_spot(home, Some((100.0, 30.0)), 50.0);
         assert_eq!((x, y), home);
+    }
+
+    #[test]
+    fn clouds_fill_the_dock_evenly_however_long_it_is() {
+        let thickness = 66.0;
+        let short = aurora_homes(200.0, thickness);
+        assert_eq!(short.len(), AURORA_CLOUDS.0);
+        let long = aurora_homes(5000.0, thickness);
+        assert_eq!(long.len(), AURORA_CLOUDS.1);
+        let mid = aurora_homes(486.0, thickness);
+        assert_eq!(mid.len(), 5);
+        for homes in [&short, &long, &mid] {
+            let gap = homes[1] - homes[0];
+            assert!((homes[0] - gap / 2.0).abs() < 1e-5);
+            assert!(
+                homes
+                    .windows(2)
+                    .all(|pair| (pair[1] - pair[0] - gap).abs() < 1e-5)
+            );
+            assert!(homes.iter().all(|home| (0.0..1.0).contains(home)));
+        }
+        assert_eq!(aurora_homes(f32::NAN, thickness).len(), AURORA_CLOUDS.0);
+        assert_eq!(aurora_homes(500.0, 0.0).len(), AURORA_CLOUDS.0);
+    }
+
+    #[test]
+    fn a_still_aurora_does_not_move() {
+        assert_eq!(aurora_motion(&RAINBOW, 0.5, Drift::Still), None);
+        assert_eq!(
+            aurora_motion(&[], 0.5, Drift::Sweep { seconds: 10.0 }),
+            None
+        );
+    }
+
+    #[test]
+    fn swept_colors_flow_from_start_to_end_and_loop_without_a_jump() -> Result<(), &'static str> {
+        let colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
+        let drift = Drift::Sweep { seconds: 10.0 };
+        let left = aurora_motion(&colors, 0.25, drift).ok_or("left")?;
+        let right = aurora_motion(&colors, 0.5, drift).ok_or("right")?;
+        assert_eq!(left.seconds, 10.0);
+        assert!(!left.breath);
+        let first = left.shades.first().ok_or("first")?;
+        let last = left.shades.last().ok_or("last")?;
+        assert_eq!((first.at, last.at), (0.0, 1.0));
+        assert_eq!(first.color, last.color);
+        assert!(left.shades.windows(2).all(|pair| pair[0].at < pair[1].at));
+        assert!(left.shades.iter().all(|shade| shade.gain == 1.0));
+        // A quarter of a pass on, the right cloud shows what the left one
+        // showed: the colors moved a quarter of the Dock to the right.
+        let quarter = DRIFT_STEPS / 4;
+        assert_eq!(right.shades[quarter].color, left.shades[0].color);
+        assert_eq!(left.shades[0].color, colors[1]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_band_of_one_color_passes_each_cloud_in_turn() -> Result<(), &'static str> {
+        let drift = Drift::Sweep { seconds: 5.0 };
+        let brightest = |home: f32| -> Result<f32, &'static str> {
+            let motion = aurora_motion(&[[10, 132, 255]], home, drift).ok_or("motion")?;
+            assert!(
+                motion
+                    .shades
+                    .iter()
+                    .all(|shade| shade.color == [10, 132, 255])
+            );
+            let (first, last) = (
+                motion.shades.first().ok_or("first")?,
+                motion.shades.last().ok_or("last")?,
+            );
+            // Between passes it is dim, so one runs into the next.
+            assert_eq!((first.gain, last.gain), (DRIFT_LOW, DRIFT_LOW));
+            assert!(motion.shades.iter().any(|shade| shade.gain > 0.95));
+            motion
+                .shades
+                .iter()
+                .max_by(|a, b| a.gain.total_cmp(&b.gain))
+                .map(|shade| shade.at)
+                .ok_or("max")
+        };
+        assert!(brightest(0.1)? < brightest(0.5)?);
+        assert!(brightest(0.5)? < brightest(0.9)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_breath_brightens_and_dims_each_color_in_turn() -> Result<(), &'static str> {
+        let colors = [[255, 0, 0], [0, 255, 0]];
+        let drift = Drift::Breathe { seconds: 5.0 };
+        let motion = aurora_motion(&colors, 0.2, drift).ok_or("motion")?;
+        // Every cloud breathes alike, wherever it rests.
+        assert_eq!(Some(&motion), aurora_motion(&colors, 0.8, drift).as_ref());
+        assert!(motion.breath);
+        assert_eq!(motion.seconds, 10.0);
+        let seen: Vec<([u8; 3], f32)> = motion.shades.iter().map(|s| (s.color, s.gain)).collect();
+        assert_eq!(
+            seen,
+            [
+                (colors[0], DRIFT_LOW),
+                (colors[0], 1.0),
+                (colors[1], DRIFT_LOW),
+                (colors[1], 1.0),
+                (colors[0], DRIFT_LOW),
+            ]
+        );
+        let one = aurora_motion(&colors[..1], 0.5, drift).ok_or("one")?;
+        assert_eq!(one.seconds, 5.0);
+        assert_eq!(one.shades.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn the_rainbow_loops_back_to_its_first_color() {
+        let colors = [[0, 0, 0], [200, 100, 0]];
+        assert_eq!(color_around(&colors, 0.0), colors[0]);
+        assert_eq!(color_around(&colors, 0.5), colors[1]);
+        assert_eq!(color_around(&colors, 0.75), [100, 50, 0]);
+        assert_eq!(color_around(&colors, 1.0), colors[0]);
+        assert_eq!(color_around(&colors, -0.5), colors[1]);
+        assert_eq!(color_around(&colors, f32::INFINITY), colors[0]);
+        assert_eq!(color_around(&[], 0.3), [0, 0, 0]);
     }
 
     #[test]

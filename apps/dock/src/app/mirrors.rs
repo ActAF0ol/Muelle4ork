@@ -157,6 +157,7 @@ impl DockMirror {
         };
         let visible = !self.fullscreen;
         place(self.visual, &stage.window_zone, visible)?;
+        stage.scene.run_effects(visible);
         let input_zone = if self.hovering {
             &stage.hover_zone
         } else {
@@ -191,7 +192,9 @@ impl DockMirror {
             target: None,
             slide: 0.0,
             snap: at_rest,
-        })
+        })?;
+        stage.scene.run_effects(!self.fullscreen);
+        Ok(())
     }
 }
 

@@ -4,9 +4,10 @@
 //!
 //! The dock only says where a new light starts, or where one goes, as the
 //! pointer moves; the compositor grows, glides and fades it on its own. No
-//! timer runs, and nothing at all moves while the pointer is away from the
-//! Dock. While Windows' animations are off or energy saver is on, nothing
-//! moves at all: the effects that are only motion are not drawn.
+//! timer runs. Away from the pointer only the aurora's colors move, as the
+//! menu bar's glow does (its animation and speed), and they stop while the
+//! Dock is out of view. While Windows' animations are off or energy saver is
+//! on, nothing moves at all: the effects that are only motion are not drawn.
 //!
 //! A failure here never takes the Dock down: it is logged once and the
 //! effect stops; the Dock goes on without it.
@@ -17,10 +18,12 @@ use std::{
 };
 
 use anyhow::Result;
-use muelle_config::{Config, DockEffect, DockEffectColor};
+use muelle_config::{
+    Config, DockEffect, DockEffectColor, MenuBarAccentAnimation, MenuBarAccentSpeed,
+};
 use muelle_core::{
     frame::{DockEdge, Frame as DockFrame},
-    glass::{self, Stop, Trail},
+    glass::{self, Drift, Stop, Trail},
     layout::Rect,
 };
 use windows::{
@@ -28,8 +31,9 @@ use windows::{
     UI::{
         Color,
         Composition::{
-            CompositionColorGradientStop, CompositionColorSpace, CompositionEasingFunction,
-            CompositionMappingMode, Compositor, ContainerVisual, ImplicitAnimationCollection,
+            AnimationIterationBehavior, ColorKeyFrameAnimation, CompositionColorGradientStop,
+            CompositionColorSpace, CompositionEasingFunction, CompositionMappingMode,
+            CompositionObject, Compositor, ContainerVisual, ImplicitAnimationCollection,
             ScalarKeyFrameAnimation, SpriteVisual, Vector3KeyFrameAnimation,
         },
     },
@@ -49,6 +53,11 @@ pub struct Style {
     pub strength: u8,
     /// Windows' animations are on and energy saver is off: lights may move.
     pub motion: bool,
+    /// How the aurora's colors move: the menu bar glow's animation and
+    /// speed. Still for the other effects, which a change to the glow must
+    /// not rebuild.
+    pub aurora_animation: MenuBarAccentAnimation,
+    pub aurora_speed: MenuBarAccentSpeed,
 }
 
 impl Style {
@@ -60,10 +69,13 @@ impl Style {
         color: DockEffectColor::White,
         strength: 60,
         motion: true,
+        aurora_animation: MenuBarAccentAnimation::Still,
+        aurora_speed: MenuBarAccentSpeed::Normal,
     };
 
     /// The glass Settings chose, as Windows lets it move now.
     pub fn of(config: &Config) -> Self {
+        let aurora = config.dock_effect == DockEffect::Aurora;
         Self {
             transparency: config.dock_transparency,
             effect: config.dock_effect,
@@ -71,6 +83,33 @@ impl Style {
             strength: config.dock_effect_strength,
             motion: muelle_shell::system::animations_enabled()
                 && !muelle_shell::system::energy_saver_on(),
+            aurora_animation: if aurora {
+                config.menu_bar_accent_animation
+            } else {
+                MenuBarAccentAnimation::Still
+            },
+            aurora_speed: if aurora {
+                config.menu_bar_accent_speed
+            } else {
+                MenuBarAccentSpeed::Normal
+            },
+        }
+    }
+
+    /// How the aurora's colors move, as the menu bar's glow does: not at
+    /// all while nothing may move.
+    fn drift(self) -> Drift {
+        if !self.motion {
+            return Drift::Still;
+        }
+        match self.aurora_animation {
+            MenuBarAccentAnimation::Sweep => Drift::Sweep {
+                seconds: self.aurora_speed.sweep_seconds(),
+            },
+            MenuBarAccentAnimation::Aura => Drift::Breathe {
+                seconds: self.aurora_speed.breath_seconds(),
+            },
+            MenuBarAccentAnimation::Still => Drift::Still,
         }
     }
 }
@@ -116,8 +155,6 @@ const AURORA_SIZE: f32 = 2.8;
 const AURORA_REACH: f32 = 1.2;
 /// How long a cloud takes to get where it leans: slow, like liquid.
 const AURORA_FOLLOW: f32 = 0.9;
-/// Each cloud's share of the strength: the middle one a little fainter.
-const AURORA_LEVELS: [f32; 3] = [1.0, 0.8, 1.0];
 
 fn duration(seconds: f32) -> TimeSpan {
     TimeSpan {
@@ -526,52 +563,101 @@ impl Gleam {
     }
 }
 
-/// Clouds of color resting along the glass, leaning toward the pointer.
+/// Clouds of color resting along the glass, leaning toward the pointer,
+/// their colors moving as the menu bar's glow does.
 struct Clouds {
     lights: Vec<Light>,
+    /// Where each rests, as a fraction of the Dock's length.
+    homes: Vec<f32>,
     /// Where each was last sent, in window pixels.
     spots: Vec<Cell<Option<(f32, f32)>>>,
     /// Glides them; `None` while nothing may move.
     glide: Option<ImplicitAnimationCollection>,
+    /// Each gradient stop's color and how it moves; empty while it holds
+    /// still.
+    shifts: Vec<(CompositionObject, ColorKeyFrameAnimation)>,
+    running: Cell<bool>,
 }
 
 impl Clouds {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         c: &Compositor,
         layer: &ContainerVisual,
         thickness: f32,
+        length: f32,
         colors: &[[u8; 3]],
         level: f32,
         motion: bool,
+        drift: Drift,
     ) -> Result<Self> {
         let glide = if motion {
             Some(glide(c, AURORA_FOLLOW)?)
         } else {
             None
         };
+        // Like the menu bar's glow: an even pace for a sweep, in and out
+        // like a sine for a breath.
+        let linear: CompositionEasingFunction = c.CreateLinearEasingFunction()?.cast()?;
+        let breath: CompositionEasingFunction = c
+            .CreateCubicBezierEasingFunction(v2(0.37, 0.0), v2(0.63, 1.0))?
+            .cast()?;
+        let homes = glass::aurora_homes(length, thickness);
         let mut lights = Vec::new();
-        for (home, share) in glass::AURORA_HOMES.into_iter().zip(AURORA_LEVELS) {
-            let light = Light::new(
-                c,
-                AURORA_SIZE * thickness,
-                glass::aurora_stops,
-                level * share,
-            )?;
+        let mut shifts = Vec::new();
+        for &home in &homes {
+            let light = Light::new(c, AURORA_SIZE * thickness, glass::aurora_stops, level)?;
             light.paint(glass::color_at(colors, home))?;
+            if let Some(cloud) = glass::aurora_motion(colors, home, drift) {
+                let ease = if cloud.breath { &breath } else { &linear };
+                for (index, stop) in light.stops.iter().enumerate() {
+                    let shift = c.CreateColorKeyFrameAnimation()?;
+                    shift.SetInterpolationColorSpace(CompositionColorSpace::Rgb)?;
+                    for shade in &cloud.shades {
+                        if let Some(at) =
+                            (light.paint)(shade.color, light.level * shade.gain).get(index)
+                        {
+                            shift.InsertKeyFrameWithEasingFunction(shade.at, color(at), ease)?;
+                        }
+                    }
+                    shift.SetDuration(duration(cloud.seconds))?;
+                    shift.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                    shifts.push((stop.cast()?, shift));
+                }
+            }
             layer.Children()?.InsertAtTop(&light.visual)?;
             lights.push(light);
         }
         let spots = lights.iter().map(|_| Cell::new(None)).collect();
         Ok(Self {
             lights,
+            homes,
             spots,
             glide,
+            shifts,
+            running: Cell::new(false),
         })
+    }
+
+    /// The colors move while `on`. Stopped, they hold and cost nothing.
+    fn run(&self, on: bool) -> Result<()> {
+        if self.running.get() == on || self.shifts.is_empty() {
+            return Ok(());
+        }
+        for (stop, shift) in &self.shifts {
+            if on {
+                stop.StartAnimation(h!("Color"), shift)?;
+            } else {
+                stop.StopAnimation(h!("Color"))?;
+            }
+        }
+        self.running.set(on);
+        Ok(())
     }
 
     /// Sends each to `spot(home)`, unless it is already there.
     fn place(&self, spot: impl Fn(f32) -> (f32, f32)) -> Result<()> {
-        for ((light, home), last) in self.lights.iter().zip(glass::AURORA_HOMES).zip(&self.spots) {
+        for ((light, &home), last) in self.lights.iter().zip(&self.homes).zip(&self.spots) {
             let at = spot(home);
             if last
                 .get()
@@ -591,6 +677,12 @@ impl Clouds {
             }
         }
         Ok(())
+    }
+}
+
+impl Drop for Clouds {
+    fn drop(&mut self) {
+        let _ = self.run(false);
     }
 }
 
@@ -627,6 +719,7 @@ impl Effects {
         style: Style,
         frame: DockFrame,
         thickness: f32,
+        length: f32,
         into: &ContainerVisual,
     ) -> Option<Self> {
         let made = (|| -> Result<Option<Self>> {
@@ -650,9 +743,11 @@ impl Effects {
                     c,
                     &layer,
                     thickness,
+                    length,
                     &colors,
                     level,
                     style.motion,
+                    style.drift(),
                 )?),
             };
             into.Children()?.InsertAtTop(&layer)?;
@@ -727,6 +822,14 @@ impl Effects {
         })
     }
 
+    /// What moves on its own (the aurora's colors) moves only while `on`:
+    /// the Dock is in view. Cheap to call again with the same answer.
+    pub fn run(&self, on: bool) {
+        if let Kind::Clouds(clouds) = &self.kind {
+            self.guard(|| clouds.run(on));
+        }
+    }
+
     /// The pointer is at `at` in Dock coordinates (along, across), or left
     /// the Dock with `None`.
     pub fn pointer(&self, at: Option<(f32, f32)>) {
@@ -779,6 +882,60 @@ mod tests {
             ..Style::of(&config)
         };
         assert_eq!(style, Style::PLAIN);
+    }
+
+    #[test]
+    fn only_the_aurora_follows_the_menu_bar_glow() {
+        let glowing = Config {
+            menu_bar_accent_animation: MenuBarAccentAnimation::Aura,
+            menu_bar_accent_speed: MenuBarAccentSpeed::Fast,
+            ..Config::default()
+        };
+        let ripples = Style::of(&Config {
+            dock_effect: DockEffect::Ripples,
+            ..glowing.clone()
+        });
+        // A change to the glow does not rebuild a Dock without the aurora.
+        assert_eq!(ripples.aurora_animation, MenuBarAccentAnimation::Still);
+        assert_eq!(ripples.aurora_speed, MenuBarAccentSpeed::Normal);
+        let aurora = Style {
+            motion: true,
+            ..Style::of(&Config {
+                dock_effect: DockEffect::Aurora,
+                ..glowing
+            })
+        };
+        assert_eq!(
+            aurora.drift(),
+            Drift::Breathe {
+                seconds: MenuBarAccentSpeed::Fast.breath_seconds()
+            }
+        );
+        let sweep = Style {
+            aurora_animation: MenuBarAccentAnimation::Sweep,
+            aurora_speed: MenuBarAccentSpeed::Slow,
+            ..aurora
+        };
+        assert_eq!(
+            sweep.drift(),
+            Drift::Sweep {
+                seconds: MenuBarAccentSpeed::Slow.sweep_seconds()
+            }
+        );
+        // Nothing moves while Windows asks for less motion.
+        assert_eq!(
+            Style {
+                motion: false,
+                ..sweep
+            }
+            .drift(),
+            Drift::Still
+        );
+        let still = Style {
+            aurora_animation: MenuBarAccentAnimation::Still,
+            ..aurora
+        };
+        assert_eq!(still.drift(), Drift::Still);
     }
 
     #[test]

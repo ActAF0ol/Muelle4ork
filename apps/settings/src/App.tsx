@@ -573,7 +573,8 @@ export function App() {
                     value: effect,
                     label: t[DOCK_EFFECT_TEXTS[effect].label],
                     hint: t[DOCK_EFFECT_TEXTS[effect].hint],
-                    preview: <GlassEffectPreview effect={effect} color={glassColor} strength={glassStrength} transparency={glassTransparency} />,
+                    preview: <GlassEffectPreview effect={effect} color={glassColor} strength={glassStrength} transparency={glassTransparency}
+                      drift={{ animation: accentAnimation, speed: accentSpeed }} />,
                   }))}
                   onChange={(dockEffect) => update({ dockEffect })}
                 />

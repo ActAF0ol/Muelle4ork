@@ -6,6 +6,35 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.53]
+
+### English
+
+- The Dock's **Aurora** now moves its colors like the menu bar's color glow,
+  at the glow's own Animation and Speed (Settings → Menu bar → Lighting):
+  with Sweep the colors flow along the Dock from left to right, with Aura
+  the Dock breathes brighter and dimmer and the rainbow takes its next color
+  at each breath. The clouds still lean toward the pointer.
+- Aurora's clouds now fill the whole Dock however long it is, and glow a
+  little brighter.
+- Windows' compositor runs the colors, as it does the menu bar's: Muelle does
+  no work for them, and they stop while the Dock is hidden or a full-screen
+  app covers it.
+
+### Español
+
+- La **Aurora** del Dock ahora mueve sus colores como el resplandor de color
+  de la barra superior, con su misma Animación y Velocidad (Configuración →
+  Barra superior → Iluminación): con Barrido los colores fluyen por el Dock
+  de izquierda a derecha; con Aura el Dock se ilumina y se atenúa como una
+  respiración y el arcoíris pasa a su siguiente color en cada respiración.
+  Las nubes siguen inclinándose hacia el puntero.
+- Las nubes de la Aurora ahora llenan todo el Dock, sea cual sea su largo,
+  y brillan un poco más.
+- El compositor de Windows mueve los colores, como los de la barra superior:
+  Muelle no trabaja por ellos, y se detienen mientras el Dock está oculto o
+  una app en pantalla completa lo cubre.
+
 ## [0.1.52]
 
 ### English
