@@ -507,23 +507,45 @@ pub fn round_button(
     glyph: char,
     glyph_scale: f32,
 ) -> Result<(ContainerVisual, SpriteVisual)> {
+    toggle_button(gfx, side, glyph, glyph_scale, false)
+}
+
+/// A round button that can be on: lit, a light disc with a dark symbol,
+/// where an off one is dark glass with a light symbol.
+pub fn toggle_button(
+    gfx: &Gfx,
+    side: f32,
+    glyph: char,
+    glyph_scale: f32,
+    on: bool,
+) -> Result<(ContainerVisual, SpriteVisual)> {
     let c = &gfx.compositor;
     let button = c.CreateContainerVisual()?;
     button.SetSize(Vector2::new(side, side))?;
     let disc = c.CreateSpriteVisual()?;
     disc.SetSize(Vector2::new(side, side))?;
-    disc.SetBrush(&c.CreateColorBrushWithColor(Color {
-        A: 200,
-        R: 32,
-        G: 33,
-        B: 36,
+    disc.SetBrush(&c.CreateColorBrushWithColor(if on {
+        Color {
+            A: 240,
+            R: 246,
+            G: 246,
+            B: 248,
+        }
+    } else {
+        Color {
+            A: 200,
+            R: 32,
+            G: 33,
+            B: 36,
+        }
     })?)?;
     let round = c.CreateEllipseGeometry()?;
     round.SetCenter(Vector2::new(side / 2.0, side / 2.0))?;
     round.SetRadius(Vector2::new(side / 2.0, side / 2.0))?;
     disc.SetClip(&c.CreateGeometricClipWithGeometry(&round)?)?;
     button.Children()?.InsertAtTop(&disc)?;
-    let symbol = gfx.glyph_brush(&[(glyph, 1.0)], glyph_scale, Ink::Light)?;
+    let ink = if on { Ink::Dark } else { Ink::Light };
+    let symbol = gfx.glyph_brush(&[(glyph, 1.0)], glyph_scale, ink)?;
     let sprite = label(
         gfx,
         &button,

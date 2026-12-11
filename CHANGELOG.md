@@ -6,6 +6,21 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [Unreleased]
+
+### English
+
+- The camera window's pin lights up while the window stays on top: a light
+  button with a dark pin, where the others are dark glass. Like the rest of
+  the bar, it shows only while the pointer is over the window.
+
+### Español
+
+- El alfiler de la ventana de la cámara se ilumina mientras la ventana se
+  mantiene encima: un botón claro con el alfiler oscuro, donde los demás son
+  de vidrio oscuro. Como el resto de la barra, solo se ve mientras el
+  puntero está sobre la ventana.
+
 ## [0.1.50]
 
 ### English

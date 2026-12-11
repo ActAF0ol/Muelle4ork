@@ -614,8 +614,11 @@ fn bar(
             action::REFRESH => super::REFRESH_GLYPH,
             _ => super::PROTECT_GLYPH,
         };
-        // A smaller symbol than the Dock's: the buttons are small.
-        let (button, symbol) = super::round_button(gfx, side, glyph, 0.85 * scale)?;
+        // A smaller symbol than the Dock's: the buttons are small. The pin
+        // is lit while the window stays on top; it is part of the bar, so it
+        // shows and fades with it.
+        let on = action == action::PIN && key.on_top;
+        let (button, symbol) = super::toggle_button(gfx, side, glyph, 0.85 * scale, on)?;
         button.SetOffset(Vector3::new(-start, top, 0.0))?;
         buttons.Children()?.InsertAtTop(&button)?;
         if action == action::REFRESH {
