@@ -535,6 +535,135 @@ pub fn foreground_is_fullscreen(screen: RECT) -> bool {
     }
 }
 
+/// Whether a full-screen app shows on the display `screen`: the window in
+/// front, or else the frontmost app window on that display. A video left
+/// full screen on one display keeps that display's Dock and bar away while
+/// the user works on another display.
+#[must_use]
+pub fn fullscreen_on(screen: RECT) -> bool {
+    foreground_is_fullscreen(screen) || frontmost_is_fullscreen(screen)
+}
+
+/// What a window in the stacking order, from the top, says about whether a
+/// full-screen app is in front on a display it reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stacked {
+    /// Not an app window on that display (hidden, minimized, on another
+    /// desktop, Muelle's own, a click-through or floating overlay, the
+    /// taskbar), or one floating above the rest: look further down.
+    Skip,
+    /// The desktop: nothing full screen above it.
+    Desktop,
+    /// An app window that fills the display, or is owned by one that does.
+    Fullscreen,
+    /// An ordinary app window in front there: nothing is full screen.
+    Window,
+}
+
+/// The facts about one window that `stacked` decides from.
+#[derive(Clone, Copy, Debug, Default)]
+struct Facts {
+    desktop: bool,
+    /// Shown on this display: visible, not minimized or cloaked, not
+    /// Muelle's own nor the shell's, and reaching into the display.
+    present: bool,
+    /// Floats over other windows without being an app's main window: a tool
+    /// window, one that never takes focus, or a click-through one.
+    overlay: bool,
+    fills: bool,
+    topmost: bool,
+}
+
+fn stacked(facts: Facts) -> Stacked {
+    if facts.desktop {
+        Stacked::Desktop
+    } else if !facts.present || facts.overlay {
+        Stacked::Skip
+    } else if facts.fills {
+        Stacked::Fullscreen
+    } else if facts.topmost {
+        // Pinned windows, picture-in-picture: over a full-screen app too.
+        Stacked::Skip
+    } else {
+        Stacked::Window
+    }
+}
+
+/// The frontmost app window on `screen` fills it: the stacking order from
+/// the top, down to the first app window there.
+fn frontmost_is_fullscreen(screen: RECT) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetTopWindow, WS_EX_TRANSPARENT};
+    /// Far more windows than a desktop has: the walk always ends.
+    const MOST: usize = 4096;
+    // SAFETY: Read-only queries; none sends a message to another app, so a
+    // hung app can't block the Dock. A window closing mid-walk fails its
+    // queries harmlessly.
+    unsafe {
+        let own = GetCurrentProcessId();
+        let Ok(mut hwnd) = GetTopWindow(None) else {
+            return false;
+        };
+        for _ in 0..MOST {
+            // The frame as drawn: a window maximized on the next display
+            // reaches some pixels into this one with its invisible border.
+            let reaches = IsWindowVisible(hwnd).as_bool()
+                && !IsIconic(hwnd).as_bool()
+                && visible_rect(hwnd.0 as isize).is_some_and(|rect| {
+                    rect.left < screen.right
+                        && rect.right > screen.left
+                        && rect.top < screen.bottom
+                        && rect.bottom > screen.top
+                });
+            let facts = if !reaches {
+                Facts::default()
+            } else if is_wallpaper(hwnd) {
+                // The desktop on show: hidden helper copies of its class
+                // higher up don't end the walk.
+                Facts {
+                    desktop: true,
+                    ..Facts::default()
+                }
+            } else {
+                let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                let has = |flag: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE| {
+                    style & flag.0 != 0
+                };
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                let shell = matches!(
+                    class_name(hwnd).as_str(),
+                    "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+                ) || is_task_switcher(hwnd);
+                let present = pid != own && !shell && !is_cloaked(hwnd);
+                let overlay =
+                    has(WS_EX_TOOLWINDOW) || has(WS_EX_NOACTIVATE) || has(WS_EX_TRANSPARENT);
+                // Only for the few windows that get this far: Windows' own
+                // overlay hosts (Start, Search) aren't apps either.
+                let present = present
+                    && (overlay
+                        || !process_image(pid).is_some_and(|image| is_shell_overlay_host(&image)));
+                Facts {
+                    desktop: false,
+                    present,
+                    overlay,
+                    fills: present && !overlay && fullscreen_owner_chain(hwnd, screen),
+                    topmost: has(WS_EX_TOPMOST),
+                }
+            };
+            match stacked(facts) {
+                Stacked::Skip => {}
+                Stacked::Fullscreen => return true,
+                Stacked::Desktop | Stacked::Window => return false,
+            }
+            match GetWindow(hwnd, GW_HWNDNEXT) {
+                Ok(next) if !next.is_invalid() => hwnd = next,
+                _ => break,
+            }
+        }
+        false
+    }
+}
+
 /// Windows' own overlay hosts: input panels, Start, Search, the shell's
 /// flyouts. Not the lock screen, which really covers the desktop.
 fn is_shell_overlay_host(image: &str) -> bool {
@@ -1379,6 +1508,35 @@ mod tests {
         right: 1920,
         bottom: 1080,
     };
+
+    #[test]
+    fn a_video_left_full_screen_keeps_its_display_covered_under_floating_windows() {
+        let app = |fills, topmost| Facts {
+            present: true,
+            fills,
+            topmost,
+            ..Facts::default()
+        };
+        // The player itself, and a pinned window or picture-in-picture over it.
+        assert_eq!(stacked(app(true, false)), Stacked::Fullscreen);
+        assert_eq!(stacked(app(true, true)), Stacked::Fullscreen);
+        assert_eq!(stacked(app(false, true)), Stacked::Skip);
+        // An ordinary window in front on that display: not full screen.
+        assert_eq!(stacked(app(false, false)), Stacked::Window);
+        // Overlays, hidden windows and the like never decide, even screen-sized.
+        let overlay = Facts {
+            overlay: true,
+            ..app(true, true)
+        };
+        assert_eq!(stacked(overlay), Stacked::Skip);
+        assert_eq!(stacked(Facts::default()), Stacked::Skip);
+        // Reaching the desktop ends the walk: nothing full screen.
+        let desktop = Facts {
+            desktop: true,
+            ..app(true, false)
+        };
+        assert_eq!(stacked(desktop), Stacked::Desktop);
+    }
 
     #[test]
     fn covers_should_accept_window_exactly_the_size_of_the_screen() {

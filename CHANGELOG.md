@@ -13,6 +13,10 @@ copia la sección de la versión que se publica a la release de GitHub.
 - The camera window's pin lights up while the window stays on top: a light
   button with a dark pin, where the others are dark glass. Like the rest of
   the bar, it shows only while the pointer is over the window.
+- With several displays, a video left full screen on one display keeps the
+  menu bar and the Dock hidden there while you click and work on another
+  display. They come back once something else is in front on that display,
+  or the video leaves full screen or closes (within 3 seconds).
 
 ### Español
 
@@ -20,6 +24,11 @@ copia la sección de la versión que se publica a la release de GitHub.
   mantiene encima: un botón claro con el alfiler oscuro, donde los demás son
   de vidrio oscuro. Como el resto de la barra, solo se ve mientras el
   puntero está sobre la ventana.
+- Con varias pantallas, un video que queda en pantalla completa en una
+  pantalla mantiene ocultos allí la barra superior y el Dock mientras haces
+  clic y trabajas en otra. Vuelven cuando otra cosa queda delante en esa
+  pantalla, o el video sale de pantalla completa o se cierra (en 3
+  segundos como mucho).
 
 ## [0.1.50]
 

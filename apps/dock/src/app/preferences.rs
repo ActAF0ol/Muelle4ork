@@ -417,7 +417,7 @@ impl App {
                 })
                 .and_then(|()| {
                     let covered = primary_monitor()
-                        .is_some_and(|monitor| tracker::foreground_is_fullscreen(monitor.screen));
+                        .is_some_and(|monitor| tracker::fullscreen_on(monitor.screen));
                     bar.set_visible(!covered)
                 })
                 .and_then(|()| {
