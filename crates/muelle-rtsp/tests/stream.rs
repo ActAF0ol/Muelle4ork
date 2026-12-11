@@ -326,6 +326,58 @@ fn a_camera_streams_over_tls_until_the_session_ends() -> Result<(), Box<dyn std:
 }
 
 #[test]
+fn a_slow_console_is_waited_for_through_the_handshake() -> Result<(), Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let certificate = CertificateDer::from_pem_slice(CERT)?;
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = Arc::new(
+        ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], PrivateKeyDer::from_pem_slice(KEY)?)?,
+    );
+    // One connection: the session's.
+    thread::spawn(move || {
+        if let Some(stream) = listener.incoming().flatten().next() {
+            // Slower than a poll: a console far away, or a VPN.
+            thread::sleep(std::time::Duration::from_millis(900));
+            let Ok(connection) = ServerConnection::new(config) else {
+                return;
+            };
+            let mut tls = StreamOwned::new(connection, stream);
+            let mut cseq = 0;
+            loop {
+                let mut reader = BufReader::new(&mut tls);
+                let mut line = String::new();
+                let mut done = false;
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    if line == "\r\n" {
+                        done = true;
+                        break;
+                    }
+                    line.clear();
+                }
+                if !done {
+                    return;
+                }
+                cseq += 1;
+                let status = if cseq == 1 { "200 OK" } else { "404 Not Found" };
+                let reply = format!("RTSP/1.0 {status}\r\nCSeq: {cseq}\r\n\r\n");
+                if tls.write_all(reply.as_bytes()).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    let stop = AtomicBool::new(false);
+    // The handshake waited for; the refusal after it is the camera's.
+    let refused = Session::open(&format!("rtsps://127.0.0.1:{port}/gone"), &stop).err();
+    assert_eq!(refused, Some(Error::Refused(404)));
+    Ok(())
+}
+
+#[test]
 fn a_refusal_says_its_status() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();

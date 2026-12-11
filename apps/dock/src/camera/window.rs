@@ -164,6 +164,9 @@ pub struct Window {
     live: bool,
     /// The live video's picture, while there is one.
     video: Option<CompositionBrush>,
+    /// The video's picture `scene` was drawn with: the player's, never
+    /// closed with the scene.
+    scene_video: Option<CompositionBrush>,
     /// The scale `scene` was drawn at.
     drawn_scale: f32,
     bar_drawn: Option<BarKey>,
@@ -231,6 +234,7 @@ impl Window {
             on_top,
             live: false,
             video: None,
+            scene_video: None,
             drawn_scale: scale,
             bar_drawn: None,
             glyph: None,
@@ -354,7 +358,11 @@ impl Window {
         // asked for arrives goes on turning smoothly.
         children.InsertAtBottom(&scene)?;
         let _ = children.Remove(&self.scene);
-        weather::close_tree(&std::mem::replace(&mut self.scene, scene));
+        let old = std::mem::replace(&mut self.scene, scene);
+        if let Some(video) = std::mem::replace(&mut self.scene_video, self.video.clone()) {
+            release_video(&old, &video);
+        }
+        weather::close_tree(&old);
         self.inner.button.set(button);
         self.drawn = view.revision();
         self.drawn_scale = scale;
@@ -482,6 +490,9 @@ impl Drop for Window {
             .target
             .SetRoot(None::<&windows::UI::Composition::Visual>);
         let _ = self.target.Close();
+        if let Some(video) = &self.scene_video {
+            release_video(&self.scene, video);
+        }
         weather::close_tree(&self.inner.root);
         // SAFETY: Our own window, destroyed once.
         unsafe {
@@ -837,13 +848,39 @@ fn hit_test(hwnd: HWND, inner: Option<&Inner>, x: i32, y: i32) -> u32 {
             return side;
         }
     }
-    let point = POINT {
-        x: x - rect.left,
-        y: y - rect.top,
-    };
+    // The client area's own corner: inset by the frame when maximized.
+    let mut point = POINT { x, y };
+    // SAFETY: Our own window; writes only the local point.
+    if !unsafe { ScreenToClient(hwnd, &mut point) }.as_bool() {
+        point = POINT {
+            x: x - rect.left,
+            y: y - rect.top,
+        };
+    }
     match inner.and_then(|inner| hit(hwnd, inner, point)) {
         Some(_) => HTCLIENT,
         None => HTCAPTION,
+    }
+}
+
+/// Takes `video` off the sprites of `scene` that show it, so closing the
+/// scene leaves it alone: it is the player's, which may still be playing.
+fn release_video(scene: &ContainerVisual, video: &CompositionBrush) {
+    let Ok(video) = video.cast::<windows::core::IUnknown>() else {
+        return;
+    };
+    let Ok(children) = scene.Children() else {
+        return;
+    };
+    for child in children {
+        if let Ok(sprite) = child.cast::<SpriteVisual>()
+            && let Ok(brush) = sprite.Brush()
+            && brush
+                .cast::<windows::core::IUnknown>()
+                .is_ok_and(|brush| brush == video)
+        {
+            let _ = sprite.SetBrush(None::<&CompositionBrush>);
+        }
     }
 }
 

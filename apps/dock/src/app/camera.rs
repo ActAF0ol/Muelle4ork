@@ -343,6 +343,10 @@ fn stream(
             return;
         }
     };
+    // Stopped while Protect answered: the camera isn't asked at all.
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
     let failed = |error: &Rtsp| {
         // Never the address: it is the stream's key.
         muelle_shell::log::line(&format!("vídeo de la cámara: {error}"));
@@ -592,9 +596,11 @@ impl App {
             .and_then(|run| run.player.as_ref())
             .map(|(_, brush)| brush.clone());
         if let Some(window) = &mut self.camera.window {
-            let drawn = window.update(&self.gfx, &window_view).and_then(|()| {
-                window.set_live(&self.gfx, &window_view, self.camera.live_on, video)
-            });
+            // The video first: a stopped run's picture leaves the window
+            // before anything else is drawn with it.
+            let drawn = window
+                .set_live(&self.gfx, &window_view, self.camera.live_on, video)
+                .and_then(|()| window.update(&self.gfx, &window_view));
             if let Err(error) = drawn {
                 crate::recovery::graphics_error(&error);
                 muelle_shell::log::line(&format!("ventana de la cámara: {error:#}"));
@@ -1038,6 +1044,9 @@ impl App {
         self.camera.asap = true;
         self.camera.failures = 0;
         self.camera.not_before = Some(Instant::now() + WAKE_DELAY);
+        // Video too waits for the network, without counting as a failure.
+        self.camera.video_failures = 0;
+        self.camera.video_retry = Some(Instant::now() + WAKE_DELAY);
         self.sync_camera();
     }
 

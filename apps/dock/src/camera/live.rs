@@ -238,6 +238,9 @@ impl Player {
         player.SetRealTimePlayback(true)?;
         player.SetIsMuted(true)?;
         player.SetAutoPlay(true)?;
+        // Not in Windows' media controls: the Play/Pause key and the media
+        // flyout stay with the user's music.
+        player.CommandManager()?.SetIsEnabled(false)?;
         let signal = feed.signal.clone();
         player.MediaFailed(&TypedEventHandler::new(
             move |_, args: Ref<MediaPlayerFailedEventArgs>| {
@@ -282,7 +285,9 @@ impl Drop for Player {
         let _ = self
             .player
             .SetSource(None::<&windows::Media::Playback::IMediaPlaybackSource>);
-        let _ = self.brush.Close();
+        // The brush itself goes with its last holder: the window may still
+        // show it for a moment, and closing it under the window would fail
+        // the window's drawing.
         let _ = self.surface.Close();
         let _ = self.player.Close();
         let _ = &self.source;

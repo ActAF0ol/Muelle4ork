@@ -215,6 +215,9 @@ impl Session {
     /// Connects to `address` and starts its video. Blocking, at most some
     /// seconds; returns early with `Stopped` once `stop` is set.
     pub fn open(address: &str, stop: &AtomicBool) -> Result<(Self, Stream), Error> {
+        if stop.load(Ordering::Relaxed) {
+            return Err(Error::Stopped);
+        }
         let target = target(address)?;
         let tcp = connect(&target.addresses)?;
         let _ = tcp.set_nodelay(true);
@@ -241,6 +244,7 @@ impl Session {
             channel: 0,
             video: h264::Depacketizer::new(96, 90_000, &[]),
         };
+        session.handshake(stop)?;
         // Some servers want to be asked what they can do first; the
         // answer itself changes nothing.
         if let Err(error @ (Error::Offline | Error::Stopped | Error::Protocol)) =
@@ -386,6 +390,32 @@ impl Session {
             .write_all(head.as_bytes())
             .and_then(|()| self.tls.flush())
             .map_err(|_| Error::Offline)
+    }
+
+    /// The TLS handshake, given as long as an answer, though each read
+    /// waits only `POLL`: a slow console or a VPN's round trip is waited
+    /// for, and `stop` still heard.
+    fn handshake(&mut self, stop: &AtomicBool) -> Result<(), Error> {
+        let deadline = Instant::now() + ANSWER_TIMEOUT;
+        while self.tls.conn.is_handshaking() {
+            if stop.load(Ordering::Relaxed) {
+                return Err(Error::Stopped);
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::Offline);
+            }
+            match self.tls.conn.complete_io(&mut self.tls.sock) {
+                Ok(_) => {}
+                // Nothing yet: rustls keeps its place, and is asked again.
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(error) if error.kind() == ErrorKind::InvalidData => {
+                    return Err(Error::Protocol);
+                }
+                Err(_) => return Err(Error::Offline),
+            }
+        }
+        Ok(())
     }
 
     /// Reads what has come, waiting at most `POLL`.
