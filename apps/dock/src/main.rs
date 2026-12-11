@@ -21,6 +21,7 @@ mod camera;
 mod clock;
 mod drop;
 mod edge_watch;
+mod effects;
 mod flight;
 mod folder_menu;
 mod gfx;

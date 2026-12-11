@@ -38,6 +38,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
             scale: 1.0,
             frame: local,
             remove_label: None,
+            glass: crate::effects::Style::PLAIN,
         },
     )?;
     app.target.SetRoot(&scene.root)?;
@@ -89,6 +90,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
             indicators: false,
             widgets: vec![muelle_config::DockWidget::Weather],
             entries: Vec::new(),
+            glass: crate::effects::Style::PLAIN,
         },
         window_zone: zone,
         scene,

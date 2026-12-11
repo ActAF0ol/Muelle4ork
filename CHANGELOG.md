@@ -6,6 +6,41 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [Unreleased]
+
+### English
+
+- New in Settings → Appearance: **Dock glass**. A transparency slider makes
+  the Dock's glass clearer or more solid; at 50% it is the theme's own.
+- Effects in the Dock's glass, under the icons, as the pointer moves over
+  the Dock: **Ripples** (rings spread out like water), **Trail** (soft light
+  follows the pointer and fades), **Glow** (a pool of light glides after the
+  pointer), **Shimmer** (a gleam sweeps across as the pointer comes in) and
+  **Aurora** (clouds of color lean toward the pointer). Each comes in white,
+  one of eight colors or the rainbow, with a strength slider.
+- Windows' compositor runs the effects: Muelle only says where a light
+  starts or goes as the pointer moves, so no timer runs and nothing moves
+  while the pointer is away from the Dock. While Windows' animations are off
+  or energy saver is on, the moving effects are not drawn.
+
+### Español
+
+- Nuevo en Configuración → Apariencia: **Cristal del Dock**. Un control de
+  transparencia hace el cristal del Dock más claro o más sólido; en 50% es
+  el del tema.
+- Efectos en el cristal del Dock, bajo los iconos, al mover el puntero sobre
+  el Dock: **Ondas** (anillos que se abren como en el agua), **Estela** (luz
+  suave que sigue al puntero y se apaga), **Resplandor** (un charco de luz
+  que se desliza tras el puntero), **Destello** (un brillo que cruza al
+  entrar el puntero) y **Aurora** (nubes de color que se inclinan hacia el
+  puntero). Cada uno en blanco, uno de ocho colores o el arcoíris, con un
+  control de intensidad.
+- El compositor de Windows mueve los efectos: Muelle solo dice dónde nace o
+  adónde va una luz al mover el puntero, así que no corre ningún temporizador
+  y nada se mueve mientras el puntero está lejos del Dock. Con las
+  animaciones de Windows apagadas o el ahorro de energía activo, los efectos
+  que son solo movimiento no se dibujan.
+
 ## [0.1.51]
 
 ### English

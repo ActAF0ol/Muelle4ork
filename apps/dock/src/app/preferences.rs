@@ -505,6 +505,11 @@ fn dock_geometry_only(previous: &Config, next: &Config) -> bool {
             dock_density: next.dock_density,
             dock_edge_gap: next.dock_edge_gap,
             dock_window_gap: next.dock_window_gap,
+            // The Dock's glass is drawn by the Dock alone too.
+            dock_transparency: next.dock_transparency,
+            dock_effect: next.dock_effect,
+            dock_effect_color: next.dock_effect_color,
+            dock_effect_strength: next.dock_effect_strength,
             ..previous.clone()
         }
 }
@@ -530,6 +535,10 @@ mod dock_preferences_tests {
             dock_window_gap: 0,
             dock_density: DockDensity::Spacious,
             magnification: false,
+            dock_transparency: 80,
+            dock_effect: muelle_config::DockEffect::Ripples,
+            dock_effect_color: muelle_config::DockEffectColor::Rainbow,
+            dock_effect_strength: 90,
             ..previous.clone()
         };
         assert!(dock_geometry_only(&previous, &next));

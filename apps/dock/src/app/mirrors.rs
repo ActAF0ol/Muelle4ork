@@ -273,6 +273,7 @@ impl App {
             indicators: self.config.show_indicators,
             widgets: Vec::new(),
             entries: self.entries_on_display(monitor.screen),
+            glass: crate::effects::Style::of(&self.config),
         };
         if self.dock_mirrors[index]
             .stage
@@ -294,7 +295,7 @@ impl App {
         }
         .scaled(scale);
         metrics.edge_padding = edge_padding;
-        let theme = Theme::new(key.look);
+        let theme = Theme::new(key.look).with_transparency(key.glass.transparency);
         let px = |logical: f32| (logical * scale).round();
         let screen = monitor.screen;
         let screen_width = (screen.right - screen.left) as f32;
@@ -416,6 +417,7 @@ impl App {
                 scale,
                 frame: window_frame,
                 remove_label: self.remove_label.as_ref(),
+                glass: key.glass,
             },
         )?;
         let enter = px(ENTER_HALO);
@@ -543,6 +545,7 @@ impl App {
         if mirror.hovering && across < -rise - LEAVE_HALO * stage.scale {
             return self.mirror_mouse_leave(hwnd);
         }
+        stage.scene.pointer(Some((along, across)));
         mirror.cursor = along;
         let was_hovering = mirror.hovering;
         mirror.hovering = true;
@@ -573,6 +576,9 @@ impl App {
             return Ok(());
         }
         mirror.hovering = false;
+        if let Some(stage) = &mirror.stage {
+            stage.scene.pointer(None);
+        }
         mirror.amount.target = 0.0;
         mirror.place_windows()?;
         mirror.render()?;

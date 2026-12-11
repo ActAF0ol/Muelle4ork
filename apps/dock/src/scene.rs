@@ -29,6 +29,7 @@ use windows_numerics::{Vector2, Vector3};
 
 use crate::{
     appearance::{Look, Material},
+    effects::Effects,
     gfx::{Gfx, LabelBrush},
 };
 use muelle_shell::{
@@ -55,6 +56,9 @@ pub struct Theme {
     separator: Color,
     shadow: Color,
     indicator: Color,
+    /// How much of the blurred backdrop shows (the Dock's transparency
+    /// slider): the rest shows what is behind it unblurred.
+    backdrop: f32,
 }
 
 /// Highlights at opposing edges and a quiet centre approximate curved glass.
@@ -154,6 +158,30 @@ impl Theme {
             } else {
                 rgba(255, 255, 255, 215)
             },
+            backdrop: 1.0,
+        }
+    }
+
+    /// The Dock's glass at `transparency` percent
+    /// (`Config::dock_transparency`): the theme's own at
+    /// `DOCK_TRANSPARENCY_THEME`, more solid below, clearer above. Solid
+    /// themes, without glass, stay solid.
+    pub fn with_transparency(self, transparency: u8) -> Self {
+        if !self.glass {
+            return self;
+        }
+        let clarity = muelle_core::glass::clarity(self.tint.A, transparency);
+        Self {
+            tint: Color {
+                A: clarity.tint,
+                ..self.tint
+            },
+            shadow: Color {
+                A: (f32::from(self.shadow.A) * clarity.shadow).round() as u8,
+                ..self.shadow
+            },
+            backdrop: clarity.backdrop,
+            ..self
         }
     }
 
@@ -290,10 +318,14 @@ impl GlassSurface {
             )?;
             fills.push(sheen.cast()?);
         }
-        for brush in &fills {
+        for (index, brush) in fills.iter().enumerate() {
             let fill = c.CreateSpriteVisual()?;
             fill.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
             fill.SetBrush(brush)?;
+            // With glass, the first fill is the blurred backdrop.
+            if theme.glass && index == 0 && theme.backdrop < 1.0 {
+                fill.SetOpacity(theme.backdrop.clamp(0.0, 1.0))?;
+            }
             glass.Children()?.InsertAtTop(&fill)?;
         }
 
@@ -372,6 +404,9 @@ pub struct SceneInput<'a> {
     pub frame: DockFrame,
     /// Shown above an icon dragged out of the dock.
     pub remove_label: Option<&'a LabelBrush>,
+    /// The effect in the glass (`effects`). Its transparency is already in
+    /// `theme` (`Theme::with_transparency`).
+    pub glass: crate::effects::Style,
 }
 
 /// Diameter of the open-app indicator dot, in physical pixels.
@@ -664,6 +699,7 @@ mod attention_tests {
                 scale,
                 frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
                 remove_label: None,
+                glass: crate::effects::Style::PLAIN,
             },
         )?;
         let visual = |scene: &Scene, index: usize| {
@@ -750,6 +786,7 @@ mod attention_tests {
                 scale,
                 frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
                 remove_label: None,
+                glass: crate::effects::Style::PLAIN,
             },
         )?;
         let root = scene.root.clone();
@@ -935,6 +972,7 @@ mod attention_tests {
                 scale,
                 frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
                 remove_label: None,
+                glass: crate::effects::Style::PLAIN,
             },
         )?;
         let downloading = Progress {
@@ -1047,6 +1085,7 @@ mod attention_tests {
                         scale,
                         frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
                         remove_label: None,
+                        glass: crate::effects::Style::PLAIN,
                     },
                 )?;
                 let root = scene.root.clone();
@@ -1181,6 +1220,8 @@ pub struct Scene {
     indicators: Vec<Option<ShapeVisual>>,
     labels: Vec<Option<Label>>,
     remove_label: Option<Label>,
+    /// Light in the glass under the icons, if any (`effects`).
+    effects: Option<Effects>,
 }
 
 impl Scene {
@@ -1237,6 +1278,7 @@ impl Scene {
         } = GlassSurface::build(gfx, theme, radius, stroke, frame.edge)?;
         layers.InsertAtTop(&glass)?;
         layers.InsertAtTop(&rim)?;
+        let effects = Effects::new(c, input.glass, frame, layout.height, &glass);
 
         // Children are placed in window coordinates through `frame`.
         let content = c.CreateContainerVisual()?;
@@ -1336,7 +1378,16 @@ impl Scene {
             indicators,
             labels,
             remove_label,
+            effects,
         })
+    }
+
+    /// The pointer is at `at` in Dock coordinates (along, across), or left
+    /// the Dock with `None`: the effect in the glass answers.
+    pub fn pointer(&self, at: Option<(f32, f32)>) {
+        if let Some(effects) = &self.effects {
+            effects.pointer(at);
+        }
     }
 
     /// Changes only badge visuals: notifications never rebuild the layout or
@@ -1481,6 +1532,9 @@ impl Scene {
         self.outline.SetSize(size)?;
         self.rim_geometry
             .SetSize(v2(size.X - self.stroke, size.Y - self.stroke))?;
+        if let Some(effects) = &self.effects {
+            effects.place(plate, (fit(state.left), fit(state.right)));
+        }
 
         for (index, rect) in state.rects.iter().enumerate() {
             let Rect {

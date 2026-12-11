@@ -564,6 +564,75 @@ test("the glow previews draw each color the bar draws", async () => {
   } finally { unmount(); }
 });
 
+test("the Dock glass starts as the theme's own with no effect and each choice saves only itself", async () => {
+  const view = fixture("appearance");
+  const unmount = await view.mount();
+  try {
+    const control = (label, prop) => [...elements(view.body())].find((node) =>
+      node.props.label === label && prop in node.props);
+    const choose = async (label, value, saved) => {
+      view.change(label, value);
+      view.fire(32);
+      await settle();
+      assert.deepEqual(view.calls.at(-1), saved);
+    };
+    const transparency = control(texts.en.dockTransparency, "min");
+    assert.deepEqual([transparency.props.value, transparency.props.min, transparency.props.max], [50, 0, 100]);
+    const effect = control(texts.en.dockEffect, "options");
+    assert.equal(effect.props.value, "off");
+    assert.deepEqual(effect.props.options.map((option) => option.value), ["off", "ripples", "wake", "glow", "shimmer", "aurora"]);
+    for (const option of effect.props.options) {
+      assert.ok(option.label && option.hint && option.preview, option.value);
+    }
+    // Color and strength fold away while there is no effect.
+    for (const label of [texts.en.dockEffectColor, texts.en.dockEffectStrength]) {
+      assert.equal(control(label, "open").props.open, false, label);
+    }
+    await choose(texts.en.dockTransparency, 80, { dockTransparency: 80 });
+    await choose(texts.en.dockEffect, "ripples", { dockEffect: "ripples" });
+    for (const label of [texts.en.dockEffectColor, texts.en.dockEffectStrength]) {
+      assert.equal(control(label, "open").props.open, true, label);
+    }
+    const color = control(texts.en.dockEffectColor, "options");
+    assert.equal(color.props.value, "white");
+    assert.deepEqual(color.props.options.map((option) => option.value),
+      ["white", "rainbow", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"]);
+    const strength = control(texts.en.dockEffectStrength, "min");
+    assert.deepEqual([strength.props.value, strength.props.min, strength.props.max], [60, 10, 100]);
+    await choose(texts.en.dockEffectColor, "rainbow", { dockEffectColor: "rainbow" });
+    await choose(texts.en.dockEffectStrength, 35, { dockEffectStrength: 35 });
+  } finally { unmount(); }
+});
+
+test("the Dock glass previews draw the Dock's own light and glass", async () => {
+  const draw = async (config) => {
+    const view = fixture("appearance", config);
+    const unmount = await view.mount();
+    try { return renderToStaticMarkup(view.body()); } finally { unmount(); }
+  };
+  // Teal's ripple crest is lighter teal at the ripple's full 85%.
+  const teal = await draw({ dockEffect: "ripples", dockEffectColor: "teal", dockEffectStrength: 100 });
+  assert.ok(teal.includes("rgb(169 230 241 / 0.850)"), "ripple crest");
+  assert.ok(teal.includes("glass-ring") && teal.includes("glass-dot") && teal.includes("glass-pool")
+    && teal.includes("glass-gleam") && teal.includes("glass-cloud"), "every effect has its preview");
+  // At the theme's transparency the tint is the dark theme's own 82 of 255;
+  // fully clear there is neither tint nor blur; fully solid it is 235.
+  assert.ok((await draw({})).includes("rgb(28 28 30 / 0.322)"));
+  const clear = await draw({ dockTransparency: 100 });
+  assert.ok(clear.includes("rgb(28 28 30 / 0.000)") && clear.includes("opacity:0"));
+  assert.ok((await draw({ dockTransparency: 0 })).includes("rgb(28 28 30 / 0.922)"));
+});
+
+test("the Dock glass ranges are the ones the Dock keeps", () => {
+  const view = fixture("appearance");
+  const { DOCK_TRANSPARENCY, DOCK_EFFECT_STRENGTH } = view.module("config.ts");
+  const rust = readFileSync(new URL("../../../crates/muelle-config/src/dock_glass.rs", import.meta.url), "utf8");
+  const pair = (name) => rust.match(new RegExp(`${name}: \\(u8, u8\\) = \\((\\d+), (\\d+)\\);`)).slice(1).map(Number);
+  assert.deepEqual([DOCK_TRANSPARENCY.min, DOCK_TRANSPARENCY.max], pair("DOCK_TRANSPARENCY_RANGE"));
+  assert.deepEqual([DOCK_EFFECT_STRENGTH.min, DOCK_EFFECT_STRENGTH.max], pair("DOCK_EFFECT_STRENGTH_RANGE"));
+  assert.equal(DOCK_TRANSPARENCY.theme, Number(rust.match(/DOCK_TRANSPARENCY_THEME: u8 = (\d+);/)[1]));
+});
+
 test("the menu bar icon starts as Windows and a refused picture says why without saving", async () => {
   const native = { icon: "C:\\kept\\icon-1.png" };
   const view = fixture("menubar", {}, async () => {}, native);

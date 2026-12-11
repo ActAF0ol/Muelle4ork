@@ -13,11 +13,13 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 mod camera;
+mod dock_glass;
 mod look;
 mod menu_accent;
 mod menu_icon;
 mod search;
 pub use camera::*;
+pub use dock_glass::*;
 pub use look::*;
 pub use menu_accent::*;
 pub use menu_icon::*;
@@ -95,6 +97,20 @@ pub struct Config {
     pub dock_window_gap: u32,
     pub dock_density: DockDensity,
     pub dock_auto_hide_speed: DockAutoHideSpeed,
+    /// How see-through the Dock's glass is, in percent
+    /// (`DOCK_TRANSPARENCY_RANGE`). At `DOCK_TRANSPARENCY_THEME` it is the
+    /// theme's own glass; lower is more solid, higher clearer. Ignored while
+    /// Windows' transparency effects are off: the Dock is solid then.
+    pub dock_transparency: u8,
+    /// Light drawn in the Dock's glass, under the icons, as the pointer
+    /// moves over it. Off by default. The compositor runs it, and nothing
+    /// moves while the pointer is elsewhere.
+    pub dock_effect: DockEffect,
+    /// The effect's color.
+    pub dock_effect_color: DockEffectColor,
+    /// How much of the effect shows, in percent
+    /// (`DOCK_EFFECT_STRENGTH_RANGE`).
+    pub dock_effect_strength: u8,
     pub show_start: bool,
     pub show_trash: bool,
     pub show_downloads: bool,
@@ -714,6 +730,12 @@ impl Config {
             MENU_BAR_ACCENT_BRIGHTNESS_RANGE.0,
             MENU_BAR_ACCENT_BRIGHTNESS_RANGE.1,
         );
+        self.dock_transparency = self
+            .dock_transparency
+            .clamp(DOCK_TRANSPARENCY_RANGE.0, DOCK_TRANSPARENCY_RANGE.1);
+        self.dock_effect_strength = self
+            .dock_effect_strength
+            .clamp(DOCK_EFFECT_STRENGTH_RANGE.0, DOCK_EFFECT_STRENGTH_RANGE.1);
         self.search = self.search.sanitized();
         self.camera_console = self.camera_console.as_deref().and_then(camera_console);
         self.camera_certificate = self
@@ -780,6 +802,10 @@ impl Default for Config {
             dock_position: DockPosition::Bottom,
             dock_density: DockDensity::Normal,
             dock_auto_hide_speed: DockAutoHideSpeed::Fast,
+            dock_transparency: DOCK_TRANSPARENCY_THEME,
+            dock_effect: DockEffect::Off,
+            dock_effect_color: DockEffectColor::White,
+            dock_effect_strength: 60,
             show_start: true,
             show_trash: true,
             show_downloads: true,
@@ -1707,6 +1733,68 @@ mod tests {
         );
         assert_eq!(chosen.menu_bar_accent_speed, MenuBarAccentSpeed::Slow);
         assert_eq!(chosen.menu_bar_accent_brightness, 75);
+        Ok(())
+    }
+
+    #[test]
+    fn the_dock_glass_starts_as_the_themes_own_with_no_effect() -> Result<(), serde_json::Error> {
+        let fresh = Config::default();
+        assert_eq!(fresh.dock_transparency, DOCK_TRANSPARENCY_THEME);
+        assert_eq!(fresh.dock_effect, DockEffect::Off);
+        assert_eq!(fresh.dock_effect_color, DockEffectColor::White);
+        assert_eq!(fresh.dock_effect_strength, 60);
+        // Files from before the effects read as the same.
+        let older: Config = serde_json::from_str(r#"{"menuBar":true}"#)?;
+        assert_eq!(older.dock_transparency, DOCK_TRANSPARENCY_THEME);
+        assert_eq!(older.dock_effect, DockEffect::Off);
+        assert_eq!(older.dock_effect_strength, 60);
+        let chosen: Config = serde_json::from_str(
+            r#"{"dockTransparency":80,"dockEffect":"ripples","dockEffectColor":"rainbow","dockEffectStrength":35}"#,
+        )?;
+        assert_eq!(chosen.dock_transparency, 80);
+        assert_eq!(chosen.dock_effect, DockEffect::Ripples);
+        assert_eq!(chosen.dock_effect_color, DockEffectColor::Rainbow);
+        assert_eq!(chosen.dock_effect_strength, 35);
+        Ok(())
+    }
+
+    #[test]
+    fn the_dock_glass_sliders_stay_in_their_ranges() {
+        for (saved, transparency, strength) in [
+            (0, 0, DOCK_EFFECT_STRENGTH_RANGE.0),
+            (9, 9, DOCK_EFFECT_STRENGTH_RANGE.0),
+            (55, 55, 55),
+            (101, DOCK_TRANSPARENCY_RANGE.1, DOCK_EFFECT_STRENGTH_RANGE.1),
+            (255, DOCK_TRANSPARENCY_RANGE.1, DOCK_EFFECT_STRENGTH_RANGE.1),
+        ] {
+            let config = Config {
+                dock_transparency: saved,
+                dock_effect_strength: saved,
+                ..Config::default()
+            }
+            .sanitized();
+            assert_eq!(config.dock_transparency, transparency, "{saved}");
+            assert_eq!(config.dock_effect_strength, strength, "{saved}");
+        }
+    }
+
+    #[test]
+    fn saving_the_dock_glass_keeps_its_choices() -> Result<(), ConfigError> {
+        let path = scratch("dock-glass");
+        let mut patch = serde_json::Map::new();
+        patch.insert("dockEffect".into(), "aurora".into());
+        patch.insert("dockEffectColor".into(), "purple".into());
+        patch.insert("dockEffectStrength".into(), 5.into());
+        patch.insert("dockTransparency".into(), 70.into());
+        let saved = update_preferences(&path, patch)?;
+        assert_eq!(saved.dock_effect, DockEffect::Aurora);
+        assert_eq!(saved.dock_effect_color, DockEffectColor::Purple);
+        assert_eq!(saved.dock_effect_strength, DOCK_EFFECT_STRENGTH_RANGE.0);
+        assert_eq!(saved.dock_transparency, 70);
+        assert_eq!(load(&path)?, Some(saved));
+        if let Some(folder) = path.parent() {
+            let _ = fs::remove_dir_all(folder);
+        }
         Ok(())
     }
 

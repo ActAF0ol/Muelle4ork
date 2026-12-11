@@ -91,6 +91,10 @@ impl App {
         };
         let (along, _) = stage.to_dock(point);
         if self.update_drag(point) {
+            // A dragged icon is no pointer in the glass.
+            if let Some(stage) = &self.stage {
+                stage.scene.pointer(None);
+            }
             self.cursor = along;
             return self.drag_to(point);
         }
@@ -123,6 +127,7 @@ impl App {
             return self.on_mouse_leave();
         }
 
+        stage.scene.pointer(Some((along, across)));
         self.cursor = along;
         let amount = if over_weather { 0.0 } else { 1.0 };
         if !self.hovering || self.amount.target != amount || self.slide.target != 0.0 {
@@ -230,6 +235,9 @@ impl App {
             return Ok(());
         }
         self.hovering = false;
+        if let Some(stage) = &self.stage {
+            stage.scene.pointer(None);
+        }
         self.cancel_preview_dwell();
         if self.preview.is_none() {
             self.close_preview();

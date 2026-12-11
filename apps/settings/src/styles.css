@@ -1033,6 +1033,83 @@ input:focus-visible {
   .accent-glow-fill { animation: none !important; }
 }
 
+/* The Dock's glass over a bright desktop, with the pointer crossing it and
+ * the light it leaves (`muelle_core::glass`). One loop takes 4 s: the
+ * pointer crosses in the first three quarters, then leaves. Only transform
+ * and opacity move. */
+.glass-preview {
+  --dock: 24px; --ripple: calc(var(--dock) * 1.7); --wake: calc(var(--dock) * .55);
+  position: relative; display: block; width: 100%; height: 58px; overflow: hidden; border-radius: 5px; isolation: isolate; direction: ltr;
+  background:
+    repeating-linear-gradient(115deg, #ffffff40 0 5px, transparent 5px 13px),
+    radial-gradient(circle at 22% 80%, #ffcf5a 0 14%, transparent 15%),
+    radial-gradient(circle at 70% 88%, #ff6b9a 0 12%, transparent 13%),
+    linear-gradient(140deg, #3b7fd9, #7d4fd0 50%, #e9785a);
+}
+.glass-dock {
+  position: absolute; left: 8%; right: 8%; bottom: 7px; height: var(--dock); overflow: hidden; border-radius: 8px;
+  box-shadow: inset 0 0 0 1px #ffffff40, 0 3px 8px rgb(0 0 0 / calc(.45 * var(--glass-shadow, 1)));
+}
+.glass-blur { position: absolute; inset: 0; -webkit-backdrop-filter: blur(4px) saturate(1.2); backdrop-filter: blur(4px) saturate(1.2); }
+.glass-tint, .glass-fx { position: absolute; inset: 0; }
+.glass-icons { position: relative; display: flex; justify-content: center; align-items: center; gap: 5px; height: 100%; }
+.glass-icons i { width: 14px; height: 14px; border-radius: 4px; background: #338fe9; box-shadow: 0 1px 2px #0004; }
+.glass-icons i:nth-child(2) { background: #f0b249; }
+.glass-icons i:nth-child(3) { background: #a488d5; }
+.glass-icons i:nth-child(4) { background: #70bfa4; }
+.glass-icons i:nth-child(5) { background: #d68093; }
+/* Rings and lights start where the pointer passes (their delay). */
+.glass-ring, .glass-dot { position: absolute; top: 50%; opacity: 0; transform: translate(-50%, -50%); animation: 4s linear infinite both; will-change: transform, opacity; }
+.glass-ring { animation-name: glass-ring; }
+.glass-dot { animation-name: glass-dot; }
+@keyframes glass-ring {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(.12); animation-timing-function: cubic-bezier(.2, .6, .35, 1); }
+  2.5% { opacity: 1; }
+  32.5%, 100% { opacity: 0; transform: translate(-50%, -50%) scale(1); }
+}
+@keyframes glass-dot {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(1); }
+  1% { opacity: 1; }
+  15%, 100% { opacity: 0; transform: translate(-50%, -50%) scale(.55); }
+}
+/* As wide as the Dock: moving it by a share of its own width moves what is at
+ * its left edge (the pointer, the pool of light) as far along the Dock. */
+.glass-follow { position: absolute; inset: 0; pointer-events: none; animation: glass-follow 4s linear infinite; will-change: transform; }
+.glass-preview > .glass-pointer-track { left: 8%; right: 8%; }
+@keyframes glass-follow {
+  0% { transform: translateX(6%); opacity: 0; }
+  5% { opacity: 1; }
+  75% { transform: translateX(94%); opacity: 1; }
+  85%, 100% { transform: translateX(94%); opacity: 0; }
+}
+.glass-pointer { position: absolute; left: 0; bottom: 9px; width: 9px; height: 12px; fill: #fff; stroke: #000; stroke-width: .9; filter: drop-shadow(0 1px 1px #0006); }
+.glass-pool { position: absolute; left: 0; top: 50%; width: calc(var(--dock) * 2.4); height: calc(var(--dock) * 2.4); transform: translate(-50%, -50%); }
+/* The rainbow pool takes the color of where it is: about the rainbow's
+ * middle at the Dock's middle, so a turn of hue either way. */
+.glass-pool[data-rainbow] { animation: glass-hue 4s linear infinite; }
+@keyframes glass-hue { 0% { filter: hue-rotate(-170deg); } 75%, 100% { filter: hue-rotate(150deg); } }
+.glass-sweep { position: absolute; inset: 0; opacity: 0; animation: glass-sweep 4s infinite; will-change: transform, opacity; }
+.glass-gleam { position: absolute; left: 0; top: 50%; width: calc(var(--dock) * 1.3); height: calc(var(--dock) * 3); transform: translate(-50%, -50%) rotate(20deg); }
+@keyframes glass-sweep {
+  0% { transform: translateX(-12%); opacity: 0; animation-timing-function: cubic-bezier(.45, 0, .55, 1); }
+  4% { opacity: 1; }
+  21% { opacity: 1; }
+  25%, 100% { transform: translateX(112%); opacity: 0; }
+}
+.glass-cloud {
+  position: absolute; top: 50%; width: calc(var(--dock) * 2.8); height: calc(var(--dock) * 2.8);
+  transform: translate(-50%, -50%); animation: glass-lean 4s infinite cubic-bezier(.1, .9, .2, 1); will-change: transform;
+}
+@keyframes glass-lean {
+  0%, 100% { transform: translate(-50%, -50%); }
+  8% { transform: translate(-50%, -50%) translateX(var(--lean-from)); }
+  75% { transform: translate(-50%, -50%) translateX(var(--lean-to)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .glass-preview * { animation: none !important; }
+  .glass-follow { transform: translateX(50%); }
+}
+
 /* A row of color dots, as macOS picks its accent color. */
 .swatches { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: 100%; }
 .swatch { display: grid; cursor: default; }

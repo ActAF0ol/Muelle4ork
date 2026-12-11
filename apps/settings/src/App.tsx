@@ -20,6 +20,10 @@ import {
   ICON_SIZE,
   DOCK_EDGE_GAP,
   DOCK_WINDOW_GAP,
+  DOCK_EFFECT_STRENGTH,
+  DOCK_TRANSPARENCY,
+  type DockEffect,
+  type DockEffectColor,
   MAX_MAGNIFIED_SIZE,
   type IconProblem,
   type MenuBarAccentAnimation,
@@ -49,7 +53,7 @@ import {
 } from "./config";
 import { Card, FeatureTile, FeatureTiles, Row, Segmented, Select, Slider, SubRow, Swatches, Toggle, VisualChoices } from "./controls";
 import {
-  AccentPreview, accentSwatch, AccessoriesTilePreview, DisplaysTilePreview, DockClockPreview, DockDensityPreview, DockItemPreview, DockPreview, dockWidgets, HidingPreview, HoverPreview,
+  AccentPreview, accentSwatch, AccessoriesTilePreview, DisplaysTilePreview, DockClockPreview, DockDensityPreview, DockItemPreview, DockPreview, dockWidgets, effectSwatch, GlassEffectPreview, HidingPreview, HoverPreview,
   IslandPreview, MascotPreview, MenuIconPreview, MonitorTilePreview, MusicTilePreview, NotificationsTilePreview, SettingIcon,
   SpeedPreview, ThemePreview, UsageTilePreview,
 } from "./visuals";
@@ -395,6 +399,11 @@ export function App() {
   const accentAnimation = config.menuBarAccentAnimation ?? "sweep";
   const accentSpeed = config.menuBarAccentSpeed ?? "normal";
   const accentBrightness = config.menuBarAccentBrightness ?? 40;
+  // The Dock's glass, as `muelle_config::Config::default` has it.
+  const glassTransparency = config.dockTransparency ?? DOCK_TRANSPARENCY.theme;
+  const glassEffect = config.dockEffect ?? "off";
+  const glassColor = config.dockEffectColor ?? "white";
+  const glassStrength = config.dockEffectStrength ?? 60;
   const ownMenuBarTheme = config.menuBarAppearance != null;
   const displays = windowsPreferences?.displays ?? [];
   const selectedDisplay = displays.find((display) => display.id.toLowerCase() === config.dockMonitor?.toLowerCase());
@@ -542,6 +551,53 @@ export function App() {
                     value={config.menuBarAppearance ?? config.appearance ?? "auto"}
                     options={themeChoices}
                     onChange={(menuBarAppearance) => update({ menuBarAppearance })}
+                  />
+                </SubRow>
+              </Card>
+              <Card title={t.dockGlass}>
+                <Row label={t.dockTransparency} hint={t.dockTransparencyHint}>
+                  <Slider
+                    label={t.dockTransparency}
+                    value={glassTransparency}
+                    min={DOCK_TRANSPARENCY.min}
+                    max={DOCK_TRANSPARENCY.max}
+                    unit="%"
+                    onChange={(dockTransparency) => update({ dockTransparency })}
+                  />
+                </Row>
+                <VisualChoices<DockEffect>
+                  label={t.dockEffect}
+                  columns={3}
+                  value={glassEffect}
+                  options={DOCK_EFFECTS.map((effect) => ({
+                    value: effect,
+                    label: t[DOCK_EFFECT_TEXTS[effect].label],
+                    hint: t[DOCK_EFFECT_TEXTS[effect].hint],
+                    preview: <GlassEffectPreview effect={effect} color={glassColor} strength={glassStrength} transparency={glassTransparency} />,
+                  }))}
+                  onChange={(dockEffect) => update({ dockEffect })}
+                />
+                <p className="card-note row-hint">{t.dockEffectNote}</p>
+                <SubRow label={t.dockEffectColor} hint={t[DOCK_EFFECT_COLOR_TEXTS[glassColor]]} open={glassEffect !== "off"}>
+                  <Swatches<DockEffectColor>
+                    label={t.dockEffectColor}
+                    value={glassColor}
+                    options={DOCK_EFFECT_COLORS.map((color) => ({
+                      value: color,
+                      label: t[DOCK_EFFECT_COLOR_TEXTS[color]],
+                      color: effectSwatch(color),
+                    }))}
+                    onChange={(dockEffectColor) => update({ dockEffectColor })}
+                  />
+                </SubRow>
+                <SubRow label={t.dockEffectStrength} open={glassEffect !== "off"}>
+                  <Slider
+                    label={t.dockEffectStrength}
+                    value={glassStrength}
+                    min={DOCK_EFFECT_STRENGTH.min}
+                    max={DOCK_EFFECT_STRENGTH.max}
+                    unit="%"
+                    onChange={(dockEffectStrength) => update({ dockEffectStrength })}
                   />
                 </SubRow>
               </Card>
@@ -1190,6 +1246,23 @@ const ACCENT_ANIMATION_TEXTS = {
   still: { label: "accentStill", hint: "accentStillHint" },
 } as const satisfies Record<MenuBarAccentAnimation, { label: keyof Texts; hint: keyof Texts }>;
 const ACCENT_ANIMATIONS = Object.keys(ACCENT_ANIMATION_TEXTS) as MenuBarAccentAnimation[];
+
+/** The Dock's glass effects in Settings' order: none first. */
+const DOCK_EFFECT_TEXTS = {
+  off: { label: "dockEffectOff", hint: "dockEffectOffHint" },
+  ripples: { label: "dockEffectRipples", hint: "dockEffectRipplesHint" },
+  wake: { label: "dockEffectWake", hint: "dockEffectWakeHint" },
+  glow: { label: "dockEffectGlow", hint: "dockEffectGlowHint" },
+  shimmer: { label: "dockEffectShimmer", hint: "dockEffectShimmerHint" },
+  aurora: { label: "dockEffectAurora", hint: "dockEffectAuroraHint" },
+} as const satisfies Record<DockEffect, { label: keyof Texts; hint: keyof Texts }>;
+const DOCK_EFFECTS = Object.keys(DOCK_EFFECT_TEXTS) as DockEffect[];
+/** The effect's colors: clear white light first, then the glow's. */
+const DOCK_EFFECT_COLOR_TEXTS = {
+  white: "dockEffectWhite",
+  ...ACCENT_COLOR_TEXTS,
+} as const satisfies Record<DockEffectColor, keyof Texts>;
+const DOCK_EFFECT_COLORS = Object.keys(DOCK_EFFECT_COLOR_TEXTS) as DockEffectColor[];
 
 const ICON_PROBLEM_TEXTS = {
   format: "menuBarIconBadFormat",

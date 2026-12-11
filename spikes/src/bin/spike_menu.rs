@@ -7,6 +7,9 @@
 
 #[path = "../../../apps/dock/src/appearance.rs"]
 mod appearance;
+// The scene draws the Dock glass's effects.
+#[path = "../../../apps/dock/src/effects.rs"]
+mod effects;
 #[path = "../../../apps/dock/src/gfx.rs"]
 mod gfx;
 // The shared graphics diagnostics include the production mascot art.

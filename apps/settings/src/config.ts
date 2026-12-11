@@ -135,6 +135,15 @@ export const MENU_BAR_ACCENT_SECONDS: Readonly<Record<MenuBarAccentSpeed, { swee
   normal: { sweep: 10, breath: 5 },
   fast: { sweep: 5, breath: 3 },
 };
+/** Mirrors `muelle_config::DockEffect`. */
+export type DockEffect = "off" | "ripples" | "wake" | "glow" | "shimmer" | "aurora";
+/** Mirrors `muelle_config::DockEffectColor`: white, the glow's colors or the rainbow. */
+export type DockEffectColor = "white" | MenuBarAccentColor;
+/** `muelle_config::DOCK_EFFECT_STRENGTH_RANGE`, in percent. */
+export const DOCK_EFFECT_STRENGTH = { min: 10, max: 100 } as const;
+/** `muelle_config::DOCK_TRANSPARENCY_RANGE` and `DOCK_TRANSPARENCY_THEME`, in
+ * percent: at `theme` the glass is the theme's own. */
+export const DOCK_TRANSPARENCY = { min: 0, max: 100, theme: 50 } as const;
 /** Why a picture was refused: `muelle_shell::menu_icon::Problem` codes. */
 export type IconProblem = "format" | "size" | "square" | "dimensions" | "save";
 
@@ -245,6 +254,13 @@ export interface Config {
   menuBarAccentSpeed?: MenuBarAccentSpeed;
   /** In percent, within `MENU_BAR_ACCENT_BRIGHTNESS`. */
   menuBarAccentBrightness?: number;
+  /** In percent, within `DOCK_TRANSPARENCY`. */
+  dockTransparency?: number;
+  /** Light in the Dock's glass as the pointer moves over it. */
+  dockEffect?: DockEffect;
+  dockEffectColor?: DockEffectColor;
+  /** In percent, within `DOCK_EFFECT_STRENGTH`. */
+  dockEffectStrength?: number;
 }
 
 export const ICON_SIZE = { min: 24, max: 96 } as const;

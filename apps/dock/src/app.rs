@@ -619,6 +619,8 @@ struct StageKey {
     /// The cards at the Dock's end, in order (`Config::dock_widgets`).
     widgets: Vec<muelle_config::DockWidget>,
     entries: Vec<Entry>,
+    /// The glass's transparency and effect (`Config::dock_effect`).
+    glass: crate::effects::Style,
 }
 
 /// Where the Alt+Tab selection is believed to be.

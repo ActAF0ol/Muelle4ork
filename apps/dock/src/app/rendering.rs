@@ -226,6 +226,7 @@ impl App {
             indicators: self.config.show_indicators,
             widgets: self.config.dock_widgets(),
             entries: self.entries_on_display(monitor.screen),
+            glass: crate::effects::Style::of(&self.config),
         };
         if self.stage.as_ref().is_some_and(|stage| stage.key == key) {
             self.sync_dock_mirrors(monitor.screen)?;
@@ -262,7 +263,7 @@ impl App {
         }
         .scaled(scale);
         metrics.edge_padding = edge_padding;
-        let theme = Theme::new(key.look);
+        let theme = Theme::new(key.look).with_transparency(key.glass.transparency);
         let px = |logical: f32| (logical * scale).round();
         let screen = monitor.screen;
         let screen_width = (screen.right - screen.left) as f32;
@@ -428,6 +429,7 @@ impl App {
                 scale,
                 frame: window_frame,
                 remove_label: self.remove_label.as_ref(),
+                glass: key.glass,
             },
         )?;
         let reorder = self.stage.as_ref().and_then(|previous| {

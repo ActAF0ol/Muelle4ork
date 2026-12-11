@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
-import type { Appearance, DockDensity, DockPosition, DockWidget, GenieSpeed, IslandStyle, MenuBarAccentAnimation, MenuBarAccentColor, MenuBarAccentSpeed, WindowPreviews } from "./config";
+import type { Appearance, DockDensity, DockEffect, DockEffectColor, DockPosition, DockWidget, GenieSpeed, IslandStyle, MenuBarAccentAnimation, MenuBarAccentColor, MenuBarAccentSpeed, WindowPreviews } from "./config";
 import { MENU_BAR_ACCENT_RGB, MENU_BAR_ACCENT_SECONDS } from "./config";
 export { MascotPreview } from "./MascotPreview";
 import claudeLogo from "./assets/usage/claude.svg";
@@ -288,6 +288,140 @@ export function AccentPreview({ color, animation, speed, brightness }: {
     </span>
     <span className="bar-item accent-preview-app"><BarIcon name="start" /><i /></span>
     <span className="bar-item bar-clock"><b>10:56</b></span>
+  </span>;
+}
+
+/* The Dock's glass and its effects, as `muelle_core::glass` draws them. */
+
+/** `muelle_core::glass::clarity`: the tint's alpha and how much of the blur
+ * and of the shadow show, for a theme tint of `alpha` at `transparency`
+ * percent. At 50 it is the theme's own glass. */
+export function glassClarity(alpha: number, transparency: number): { tint: number; backdrop: number; shadow: number } {
+  const at = Math.min(100, Math.max(0, transparency)) / 100;
+  const theme = 0.5;
+  if (at <= theme) {
+    const most = Math.max(alpha, 235);
+    return { tint: Math.round(alpha + (most - alpha) * ((theme - at) / theme)), backdrop: 1, shadow: 1 };
+  }
+  const left = 1 - (at - theme) / (1 - theme);
+  return { tint: Math.round(alpha * left), backdrop: left, shadow: left };
+}
+
+/** `muelle_config::DockEffectColor::colors`: one color, or the rainbow from
+ * the Dock's start to its end. */
+function effectColors(color: DockEffectColor): Rgb[] {
+  return color === "white" ? [[255, 255, 255]] : accentColors(color);
+}
+
+/** `muelle_core::glass::color_at`. */
+export function colorAt(colors: readonly Rgb[], along: number): Rgb {
+  if (colors.length < 2 || !(along > 0)) return colors[0] ?? [0, 0, 0];
+  if (along >= 1) return colors[colors.length - 1];
+  const spot = along * (colors.length - 1);
+  const index = Math.min(Math.floor(spot), colors.length - 2);
+  const mix = spot - index;
+  const [a, b] = [colors[index], colors[index + 1]];
+  return [0, 1, 2].map((i) => Math.round(a[i] + (b[i] - a[i]) * mix)) as unknown as Rgb;
+}
+
+/** `muelle_core::glass::lighter`. */
+function lighter(rgb: Rgb, amount: number): Rgb {
+  return rgb.map((value) => Math.round(value + (255 - value) * amount)) as unknown as Rgb;
+}
+
+/** A gradient stop: where, its color and its opacity. */
+type GlassStop = readonly [number, Rgb, number];
+const BLACK: Rgb = [0, 0, 0];
+
+/** The lights of `muelle_core::glass`, at a strength `level` from 0 to 1. */
+const GLASS_LIGHTS = {
+  ripple: (c: Rgb, level: number): GlassStop[] => {
+    const peak = 0.85 * level;
+    return [[0, c, 0], [0.56, c, 0], [0.72, c, peak * 0.3], [0.8, lighter(c, 0.55), peak],
+      [0.87, c, peak * 0.28], [0.93, BLACK, peak * 0.2], [1, BLACK, 0]];
+  },
+  wake: (c: Rgb, level: number): GlassStop[] => {
+    const peak = 0.7 * level;
+    return [[0, lighter(c, 0.6), peak], [0.35, c, peak * 0.55], [1, c, 0]];
+  },
+  glow: (c: Rgb, level: number): GlassStop[] => {
+    const peak = 0.6 * level;
+    return [[0, lighter(c, 0.5), peak], [0.45, c, peak * 0.45], [1, c, 0]];
+  },
+  aurora: (c: Rgb, level: number): GlassStop[] => {
+    const peak = 0.5 * level;
+    return [[0, c, peak], [0.5, c, peak * 0.5], [1, c, 0]];
+  },
+} as const;
+
+function shimmerStops(colors: readonly Rgb[], level: number): GlassStop[] {
+  const peak = 0.55 * level;
+  const at = (along: number) => lighter(colorAt(colors, along), 0.35);
+  return [[0, at(0), 0], [0.3, at(0.25), peak * 0.45], [0.5, at(0.5), peak], [0.7, at(0.75), peak * 0.45], [1, at(1), 0]];
+}
+
+const stopsCss = (stops: GlassStop[]) =>
+  stops.map(([at, [r, g, b], alpha]) => `rgb(${r} ${g} ${b} / ${Math.min(1, Math.max(0, alpha)).toFixed(3)}) ${percent(at)}`).join(", ");
+const radial = (stops: GlassStop[]) => `radial-gradient(circle closest-side, ${stopsCss(stops)})`;
+
+/** One loop of the previews: the pointer crosses the Dock in its first three
+ * quarters, from `POINTER_FROM` to `POINTER_TO` of its length, then leaves. */
+const GLASS_LOOP = 4;
+const POINTER_FROM = 0.06;
+const POINTER_TO = 0.94;
+/** When, in seconds into the loop, the pointer passes `along`. */
+const passes = (along: number) => ((along - POINTER_FROM) / (POINTER_TO - POINTER_FROM)) * 0.75 * GLASS_LOOP;
+
+/** A color dot for the effect's color: white light, a color or the rainbow. */
+export function effectSwatch(color: DockEffectColor): string {
+  return color === "white" ? "linear-gradient(135deg, #ffffff, #dfe6ee)" : accentSwatch(color);
+}
+
+/** A Dock of glass over a bright desktop, at its transparency, with the pointer
+ * crossing it and the effect it leaves: the same lights, colors and strength
+ * as the Dock's, drawn by CSS. Nothing moves while the system asks for less
+ * motion, as on the Dock. */
+export function GlassEffectPreview({ effect, color, strength, transparency }: {
+  effect: DockEffect; color: DockEffectColor; strength: number; transparency: number;
+}) {
+  const colors = effectColors(color);
+  const level = Math.min(1, Math.max(0, strength / 100));
+  // The dark standard theme's tint (`Theme::new`): 28, 28, 30 at 82.
+  const glass = glassClarity(82, transparency);
+  const along = (at: number, index: number, size: string, stops: GlassStop[], className: string) =>
+    <i key={index} className={className}
+      style={{ left: percent(at), width: size, height: size, backgroundImage: radial(stops), animationDelay: `${passes(at).toFixed(2)}s` } as CSSProperties} />;
+  let lights: ReactNode = null;
+  if (effect === "ripples") {
+    lights = [0.1, 0.3, 0.5, 0.7, 0.9].map((at, index) =>
+      along(at, index, "var(--ripple)", GLASS_LIGHTS.ripple(colorAt(colors, at), level), "glass-ring"));
+  } else if (effect === "wake") {
+    lights = Array.from({ length: 12 }, (_, index) => POINTER_FROM + (index * (POINTER_TO - POINTER_FROM)) / 11).map((at, index) =>
+      along(at, index, "var(--wake)", GLASS_LIGHTS.wake(colorAt(colors, at), level), "glass-dot"));
+  } else if (effect === "glow") {
+    lights = <span className="glass-follow"><i className="glass-pool" data-rainbow={colors.length > 1 ? "" : undefined}
+      style={{ backgroundImage: radial(GLASS_LIGHTS.glow(colorAt(colors, 0.5), level)) }} /></span>;
+  } else if (effect === "shimmer") {
+    lights = <span className="glass-sweep"><i className="glass-gleam"
+      style={{ backgroundImage: `linear-gradient(90deg, ${stopsCss(shimmerStops(colors, level))})` }} /></span>;
+  } else if (effect === "aurora") {
+    lights = [[0.18, 1], [0.5, 0.8], [0.82, 1]].map(([at, share], index) =>
+      <i key={index} className="glass-cloud" style={{
+        left: percent(at), backgroundImage: radial(GLASS_LIGHTS.aurora(colorAt(colors, at), level * share)),
+        "--lean-from": `${Math.max(-29, (POINTER_FROM - at) * 45).toFixed(1)}px`,
+        "--lean-to": `${Math.min(29, (POINTER_TO - at) * 45).toFixed(1)}px`,
+      } as CSSProperties} />);
+  }
+  return <span className="glass-preview" data-effect={effect} style={{ "--glass-shadow": glass.shadow.toFixed(3) } as CSSProperties}>
+    <span className="glass-dock">
+      <span className="glass-blur" style={{ opacity: Number(glass.backdrop.toFixed(3)) }} />
+      <span className="glass-tint" style={{ backgroundColor: `rgb(28 28 30 / ${(glass.tint / 255).toFixed(3)})` }} />
+      {lights ? <span className="glass-fx">{lights}</span> : null}
+      <span className="glass-icons">{MINI_ICONS}</span>
+    </span>
+    {effect === "off" ? null : <span className="glass-follow glass-pointer-track">
+      <svg className="glass-pointer" viewBox="0 0 12 16"><path d="M1 1v12l3.2-3 2.3 5 2-.9-2.2-4.9H10z" /></svg>
+    </span>}
   </span>;
 }
 
