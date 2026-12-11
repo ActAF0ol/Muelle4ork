@@ -1770,10 +1770,11 @@ test("camera: while it is off, the card asks nothing of the console and folds it
 
 test("camera texts exist in every language, with the version placeholder kept", () => {
   const keys = Object.keys(texts.en).filter((key) => key === "camera" || key === "dockCamera" || key === "dockCameraHint" || key.startsWith("camera"));
-  assert.equal(keys.length, 48);
+  assert.equal(keys.length, 51);
   for (const [language, strings] of Object.entries(texts)) {
     for (const key of keys) assert.ok(typeof strings[key] === "string" && strings[key].trim() !== "", `${language}.${key}`);
     assert.ok(strings.cameraConnected.includes("{version}"), language);
+    assert.ok(strings.cameraAnswerCloud.includes("{answer}") && strings.cameraAnswerConsole.includes("{answer}"), language);
     assert.ok(strings.cameraConsoleHint.includes("Settings › Control Plane › Integrations"), language);
     assert.ok(strings.cameraCloudHint.includes("unifi.ui.com › Settings › API Keys"), language);
   }
@@ -1884,6 +1885,68 @@ test("camera through ui.com: every failure explains itself in ui.com's terms", a
       const escaped = renderToStaticMarkup(React.createElement("span", null, texts.en[key])).slice(6, -7);
       assert.ok(cameraHtml(view).includes(escaped), code);
       assert.deepEqual(view.calls, [], code);
+    } finally { cleanup(); }
+  }
+});
+
+test("camera through ui.com: a refused key says so, with ui.com's own answer", async () => {
+  const view = fixture("camera", { dockCamera: true, cameraRoute: "cloud" }, undefined, {
+    connectCloud: async () => { throw { code: "unauthorized", status: 403, said: "insufficient permissions" }; },
+  });
+  const cleanup = await view.mount();
+  try {
+    view.input(texts.en.cameraCloudKey, "secret");
+    view.submit();
+    await settle();
+    const html = cameraHtml(view);
+    const escape = (text) => renderToStaticMarkup(React.createElement("span", null, text)).slice(6, -7);
+    assert.ok(html.includes(escape(texts.en.cameraErrorCloudKey)));
+    assert.ok(html.includes(escape(texts.en.cameraAnswerCloud.replace("{answer}", "403 insufficient permissions"))));
+    assert.ok(!html.includes(escape(texts.en.cameraErrorCloudConsoleKey)));
+    assert.deepEqual(view.calls, []);
+    // Typing again clears the message and the answer.
+    view.input(texts.en.cameraCloudKey, "secret2");
+    assert.ok(!cameraHtml(view).includes("insufficient permissions"));
+  } finally { cleanup(); }
+});
+
+test("camera through ui.com: a key accepted but refused at the console blames the console, not the key", async () => {
+  const view = fixture("camera", { dockCamera: true, cameraRoute: "cloud" }, undefined, {
+    connectCloud: async () => cloudConsoles,
+    listCloudCameras: async () => { throw { code: "unauthorized", status: 403, said: "insufficient permissions" }; },
+  });
+  const cleanup = await view.mount();
+  try {
+    view.input(texts.en.cameraCloudKey, "secret");
+    view.submit();
+    await settle();
+    const html = cameraHtml(view);
+    const escape = (text) => renderToStaticMarkup(React.createElement("span", null, text)).slice(6, -7);
+    assert.ok(html.includes(escape(texts.en.cameraErrorCloudConsoleKey)));
+    assert.ok(html.includes(escape(texts.en.cameraAnswerCloud.replace("{answer}", "403 insufficient permissions"))));
+    assert.ok(!html.includes(escape(texts.en.cameraErrorCloudKey)));
+  } finally { cleanup(); }
+});
+
+test("camera: the console's own answer follows its failure, and a code alone adds nothing", async () => {
+  for (const [thrown, answered] of [
+    [{ code: "unexpected", status: 500, said: "Internal error" }, "500 Internal error"],
+    [{ code: "unauthorized", status: 401, said: null }, "401"],
+    [{ code: "offline", status: null, said: null }, null],
+    ["offline", null],
+  ]) {
+    const view = fixture("camera", { dockCamera: true }, undefined, { connectCamera: async () => { throw thrown; } });
+    const cleanup = await view.mount();
+    try {
+      view.input(texts.en.cameraAddress, "192.168.1.1");
+      view.input(texts.en.cameraKey, "secret");
+      view.submit();
+      await settle();
+      const html = cameraHtml(view);
+      const escape = (text) => renderToStaticMarkup(React.createElement("span", null, text)).slice(6, -7);
+      const said = escape(texts.en.cameraAnswerConsole.replace("{answer}", "")).trim();
+      if (answered) assert.ok(html.includes(escape(texts.en.cameraAnswerConsole.replace("{answer}", answered))), answered);
+      else assert.ok(!html.includes(said), JSON.stringify(thrown));
     } finally { cleanup(); }
   }
 });

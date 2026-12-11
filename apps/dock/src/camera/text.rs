@@ -20,6 +20,12 @@ pub struct Text {
     pub settings: &'static str,
     pub remove: &'static str,
     pub on_top: &'static str,
+    /// The window's live video button, and its badge while playing.
+    pub live: &'static str,
+    /// Live video can't be had from here: a snapshot a second instead.
+    pub near_live: &'static str,
+    /// Opens UniFi Protect's own site, to watch there.
+    pub protect: &'static str,
 }
 
 pub fn text(language: Language) -> &'static Text {
@@ -53,6 +59,9 @@ const EN: Text = Text {
     settings: "Camera settings…",
     remove: "Remove from Dock",
     on_top: "Always on top",
+    live: "Live",
+    near_live: "Near-live",
+    protect: "Watch in Protect",
 };
 
 const ES: Text = Text {
@@ -71,6 +80,9 @@ const ES: Text = Text {
     settings: "Ajustes de la cámara…",
     remove: "Quitar del Dock",
     on_top: "Siempre visible",
+    live: "En vivo",
+    near_live: "Casi en vivo",
+    protect: "Ver en Protect",
 };
 
 const FR: Text = Text {
@@ -89,6 +101,9 @@ const FR: Text = Text {
     settings: "Réglages de la caméra…",
     remove: "Retirer du Dock",
     on_top: "Toujours au premier plan",
+    live: "En direct",
+    near_live: "Quasi direct",
+    protect: "Regarder dans Protect",
 };
 
 const PT: Text = Text {
@@ -107,6 +122,9 @@ const PT: Text = Text {
     settings: "Configurações da câmera…",
     remove: "Remover do Dock",
     on_top: "Sempre visível",
+    live: "Ao vivo",
+    near_live: "Quase ao vivo",
+    protect: "Ver no Protect",
 };
 
 const RU: Text = Text {
@@ -125,6 +143,9 @@ const RU: Text = Text {
     settings: "Настройки камеры…",
     remove: "Убрать из Dock",
     on_top: "Поверх всех окон",
+    live: "В эфире",
+    near_live: "Почти в эфире",
+    protect: "Смотреть в Protect",
 };
 
 const ZH: Text = Text {
@@ -143,6 +164,9 @@ const ZH: Text = Text {
     settings: "摄像头设置…",
     remove: "从程序坞中移除",
     on_top: "始终置顶",
+    live: "直播",
+    near_live: "准实时",
+    protect: "在 Protect 中观看",
 };
 
 const HI: Text = Text {
@@ -161,6 +185,9 @@ const HI: Text = Text {
     settings: "कैमरा सेटिंग्स…",
     remove: "डॉक से हटाएँ",
     on_top: "हमेशा सबसे ऊपर",
+    live: "लाइव",
+    near_live: "लगभग लाइव",
+    protect: "Protect में देखें",
 };
 
 const AR: Text = Text {
@@ -179,6 +206,9 @@ const AR: Text = Text {
     settings: "إعدادات الكاميرا…",
     remove: "إزالة من Dock",
     on_top: "دائمًا في المقدمة",
+    live: "مباشر",
+    near_live: "شبه مباشر",
+    protect: "المشاهدة في Protect",
 };
 
 const BN: Text = Text {
@@ -197,6 +227,9 @@ const BN: Text = Text {
     settings: "ক্যামেরা সেটিংস…",
     remove: "ডক থেকে সরান",
     on_top: "সবসময় উপরে",
+    live: "লাইভ",
+    near_live: "প্রায় লাইভ",
+    protect: "Protect-এ দেখুন",
 };
 
 const KO: Text = Text {
@@ -215,6 +248,9 @@ const KO: Text = Text {
     settings: "카메라 설정…",
     remove: "독에서 제거",
     on_top: "항상 위에 표시",
+    live: "라이브",
+    near_live: "준실시간",
+    protect: "Protect에서 보기",
 };
 
 #[cfg(test)]
@@ -252,6 +288,9 @@ mod tests {
                 t.settings,
                 t.remove,
                 t.on_top,
+                t.live,
+                t.near_live,
+                t.protect,
             ] {
                 assert!(!value.trim().is_empty());
                 assert!(!value.contains('&'), "no menu mnemonics: {value}");

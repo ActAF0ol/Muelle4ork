@@ -1,14 +1,17 @@
 //! The camera's lifecycle: one worker at a time fetching snapshots, from
 //! the console on this network or through ui.com, only while the tile or
-//! the window shows and the PC is awake and unlocked; the schedule; and what
-//! the tile, its preview and the window ask for. Drawing never waits on the
-//! network: results arrive by message.
+//! the window shows and the PC is awake and unlocked (through ui.com, only
+//! while someone looks: the preview, or the window); live video in the
+//! window, with a snapshot a second while video can't be had; the schedule;
+//! and what the tile, its preview and the window ask for. Drawing never
+//! waits on the network: results arrive by message.
 use super::{
     App, HIDE_DELAY_MS, HIDE_TIMER, MAIN_WINDOW, MenuItem, MenuRequest, MenuTarget, Outside,
 };
 use crate::{
     camera::{
-        self, Shot, Status, View,
+        self, Live, Shot, Status, View,
+        live::{Feed, News, Player},
         preview::{self, Preview},
         window::{self, Window},
     },
@@ -18,7 +21,7 @@ use crate::{
 };
 use anyhow::Result;
 use muelle_config::CameraRoute;
-use muelle_protect::{Client, Error, Fingerprint, Trust};
+use muelle_protect::{Answer, Client, Error, Fingerprint, Trust};
 use muelle_shell::{
     credentials::{self, PROTECT_KEY, UI_KEY},
     icons::IconImage,
@@ -26,19 +29,28 @@ use muelle_shell::{
 };
 use std::{
     rc::Rc,
-    sync::{Arc, Mutex, PoisonError, atomic::Ordering},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
-use windows::Win32::{
-    Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
-    UI::WindowsAndMessaging::{GetWindowRect, KillTimer, PostMessageW, SetTimer, WM_APP},
+use windows::{
+    UI::Composition::CompositionBrush,
+    Win32::{
+        Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
+        UI::WindowsAndMessaging::{GetWindowRect, KillTimer, PostMessageW, SetTimer, WM_APP},
+    },
+    core::Interface,
 };
 
 /// A snapshot arrived, or failed to.
 pub(super) const READY: u32 = WM_APP + 120;
 /// The camera window told something (`window::action`).
 pub(super) const WINDOW_EVENT: u32 = WM_APP + 121;
+/// Live video told something (`video`): `w` is its run, `l` the news.
+pub(super) const LIVE: u32 = WM_APP + 122;
 /// The next snapshot is due.
 pub(super) const TIMER: usize = super::CAMERA_TIMER;
 /// The pointer left the tile and the preview a moment ago.
@@ -50,6 +62,7 @@ const OPEN_WINDOW: u32 = 1;
 const REFRESH: u32 = 2;
 const SETTINGS: u32 = 3;
 const REMOVE: u32 = 4;
+const WATCH_IN_PROTECT: u32 = 5;
 
 /// How long after the pointer leaves the preview shrinks back, so passing
 /// between the tile and the preview doesn't flicker it.
@@ -68,6 +81,50 @@ const LOST_AFTER: Duration = Duration::from_secs(45);
 /// The longest side a snapshot is kept at, and the most pixels one may have.
 const LONGEST_SIDE: u32 = 1280;
 const MOST_PIXELS: u64 = 64_000_000;
+/// Near-live: while live video can't be had, a snapshot this often.
+const NEAR_LIVE: Duration = Duration::from_secs(1);
+/// The live stream's quality: Protect's medium, 720p on most cameras.
+const QUALITY: &str = "medium";
+
+/// What live video tells the app, in `LIVE`'s `l`: the low byte, and for
+/// `STARTED` the stream's width and height above it.
+mod video {
+    /// The stream is open: the decoder can be made.
+    pub const STARTED: isize = 1;
+    /// The first picture went to the decoder.
+    pub const PLAYING: isize = 2;
+    /// Nothing answered: away from the console's network, most likely.
+    pub const UNREACHABLE: isize = 3;
+    /// Video in a form Windows' decoder isn't given here, such as H.265.
+    pub const UNSUPPORTED: isize = 4;
+    /// Anything else: refused, broken off, or the decoder gave up.
+    pub const FAILED: isize = 5;
+
+    pub fn started(width: u32, height: u32) -> isize {
+        STARTED | ((width.min(0xFFFF) as isize) << 8) | ((height.min(0xFFFF) as isize) << 24)
+    }
+
+    /// The news, and the size `started` packed with it.
+    pub fn read(l: isize) -> (isize, u32, u32) {
+        (
+            l & 0xFF,
+            ((l >> 8) & 0xFFFF) as u32,
+            ((l >> 24) & 0xFFFF) as u32,
+        )
+    }
+}
+
+/// When to try live video again after `failures` failures in a row: soon
+/// after the first, which is most often a stream that broke off, then from
+/// a minute, doubling, up to ten.
+fn video_retry_after(failures: u32) -> Duration {
+    match failures {
+        0 | 1 => Duration::from_secs(5),
+        n => Duration::from_secs(60)
+            .saturating_mul(1 << (n - 2).min(4))
+            .min(Duration::from_secs(600)),
+    }
+}
 
 /// When to ask again after `failures` failed requests in a row: from 10 s,
 /// doubling, up to 5 minutes or the chosen interval if that is longer.
@@ -110,6 +167,25 @@ enum Outcome {
     Failed(Error),
 }
 
+/// Live video while it streams: dropping it stops the stream (its worker
+/// closes the session with the camera) and the decoder.
+struct LiveRun {
+    run: u64,
+    stop: Arc<AtomicBool>,
+    feed: Arc<Feed>,
+    /// The decoder and its picture, once the stream is open.
+    player: Option<(Player, CompositionBrush)>,
+    /// The first picture went to the decoder.
+    playing: bool,
+}
+
+impl Drop for LiveRun {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.feed.end();
+    }
+}
+
 /// Results with the generation each was asked in. A queue, not one slot:
 /// a request from before a settings change or sleep can finish after the
 /// one that replaced it, and must not overwrite that one's result.
@@ -142,6 +218,22 @@ pub(super) struct State {
     preview_hover: bool,
     /// The tile failed to draw: not again before then.
     draw_retry: Option<Instant>,
+    /// A snapshot asked for by hand ("Refresh now", a refresh button):
+    /// fetched even through ui.com while nobody looks.
+    asked: bool,
+    /// The window's Live button is on.
+    live_on: bool,
+    live: Option<LiveRun>,
+    /// How the window's live view shows.
+    live_mode: Live,
+    /// Live video runs, each numbered: news from an older one is dropped.
+    live_runs: u64,
+    video_failures: u32,
+    /// No live video before then.
+    video_retry: Option<Instant>,
+    /// This camera's video can't be played here: snapshots until Live is
+    /// turned on again.
+    video_unsupported: bool,
 }
 
 pub(crate) fn window_signal(source: HWND, action: usize) {
@@ -159,15 +251,33 @@ pub(crate) fn window_signal(source: HWND, action: usize) {
 
 /// One request, on the worker: the snapshot, decoded.
 fn fetch(slot: &Mutex<Option<Connection>>, setup: &Setup) -> Outcome {
+    match ask(slot, setup, |client| client.snapshot(&setup.camera)) {
+        Ok(snapshot) => {
+            decode(&snapshot.bytes).map_or(Outcome::Failed(Error::Payload), Outcome::Picture)
+        }
+        Err(None) => Outcome::NoKey,
+        Err(Some(error)) => Outcome::Failed(error),
+    }
+}
+
+/// Asks the console with the kept client, made again when the setup or the
+/// saved key changed; `Err(None)` when there is no key. The client is held
+/// for the request: one at a time.
+fn ask<T>(
+    slot: &Mutex<Option<Connection>>,
+    setup: &Setup,
+    request: impl FnOnce(&Client) -> Result<T, Error>,
+) -> Result<T, Option<Error>> {
     // Each way has its own key: the console's, or the ui.com account's.
     let target = match setup.place {
         Place::Local { .. } => PROTECT_KEY,
         Place::Cloud { .. } => UI_KEY,
     };
     let Some(key) = credentials::read(target) else {
-        return Outcome::NoKey;
+        return Err(None);
     };
-    let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut slot: MutexGuard<'_, Option<Connection>> =
+        slot.lock().unwrap_or_else(PoisonError::into_inner);
     // The key can change in Settings without any other setting changing.
     if !slot
         .as_ref()
@@ -180,7 +290,7 @@ fn fetch(slot: &Mutex<Option<Connection>>, setup: &Setup) -> Outcome {
                 certificate,
             } => {
                 let Some(pin) = Fingerprint::parse(certificate) else {
-                    return Outcome::Failed(Error::CertificateChanged);
+                    return Err(Some(Error::CertificateChanged));
                 };
                 Client::new(console, &key, Trust::Pinned(pin))
             }
@@ -194,25 +304,74 @@ fn fetch(slot: &Mutex<Option<Connection>>, setup: &Setup) -> Outcome {
                     client,
                 });
             }
-            Err(error) => return Outcome::Failed(error),
+            Err(error) => return Err(Some(error)),
         }
     }
     let Some(connection) = slot.as_ref() else {
-        return Outcome::Failed(Error::Unexpected(0));
+        return Err(Some(Error::Unexpected(Answer::default())));
     };
-    match connection.client.snapshot(&setup.camera) {
-        Ok(snapshot) => {
-            drop(slot);
-            decode(&snapshot.bytes).map_or(Outcome::Failed(Error::Payload), Outcome::Picture)
-        }
+    let answer = request(&connection.client);
+    if let Err(Error::Unauthorized(_) | Error::CertificateChanged) = &answer {
+        // Made again, with whatever key is saved then.
+        *slot = None;
+    }
+    answer.map_err(Some)
+}
+
+/// Live video, on its own worker until `stop`: the stream's address from
+/// Protect, then the stream itself from the camera's console, its pictures
+/// into `feed`. Its news goes to the app by `post`.
+fn stream(
+    slot: &Mutex<Option<Connection>>,
+    setup: &Setup,
+    stop: &AtomicBool,
+    feed: &Feed,
+    post: &dyn Fn(isize),
+) {
+    use muelle_rtsp::{Error as Rtsp, Session};
+    // Asks Protect to switch the camera's secure stream on if it isn't.
+    let address = match ask(slot, setup, |client| client.stream(&setup.camera, QUALITY)) {
+        Ok(address) => address,
         Err(error) => {
-            if matches!(error, Error::Unauthorized | Error::CertificateChanged) {
-                // Made again, with whatever key is saved then.
-                *slot = None;
+            if let Some(error) = &error {
+                muelle_shell::log::line(&format!("vídeo de la cámara: {}", error.code()));
             }
-            Outcome::Failed(error)
+            post(match error {
+                Some(Error::Offline) => video::UNREACHABLE,
+                _ => video::FAILED,
+            });
+            return;
+        }
+    };
+    let failed = |error: &Rtsp| {
+        // Never the address: it is the stream's key.
+        muelle_shell::log::line(&format!("vídeo de la cámara: {error}"));
+        post(match error {
+            Rtsp::Address | Rtsp::Offline => video::UNREACHABLE,
+            Rtsp::Unsupported(_) => video::UNSUPPORTED,
+            Rtsp::Stopped => return,
+            Rtsp::Refused(_) | Rtsp::Protocol => video::FAILED,
+        });
+    };
+    let (mut session, size) = match Session::open(&address, stop) {
+        Ok(opened) => opened,
+        Err(error) => return failed(&error),
+    };
+    post(video::started(size.width, size.height));
+    loop {
+        match session.next(stop) {
+            Ok(unit) => {
+                if !feed.push(unit) {
+                    break;
+                }
+            }
+            Err(error) => {
+                failed(&error);
+                break;
+            }
         }
     }
+    // Dropping the session ends it with the camera.
 }
 
 fn decode(bytes: &[u8]) -> Option<IconImage> {
@@ -231,7 +390,7 @@ fn decode(bytes: &[u8]) -> Option<IconImage> {
 fn status_of(error: &Error) -> Status {
     match error {
         Error::Address => Status::Setup,
-        Error::Key | Error::Unauthorized => Status::Unauthorized,
+        Error::Key | Error::Unauthorized(_) => Status::Unauthorized,
         Error::CertificateChanged => Status::Certificate,
         Error::NotFound => Status::Missing,
         Error::Offline => Status::Offline,
@@ -289,7 +448,36 @@ impl App {
             name: self.config.camera_name.clone().unwrap_or_default(),
             language: crate::strings::language(),
             cloud: self.config.camera_route == CameraRoute::Cloud,
+            live: Live::Off,
         }
+    }
+
+    /// The window's view: the tile's, and how its live view shows.
+    fn camera_window_view(&self) -> View {
+        View {
+            live: if self.camera.live_on {
+                self.camera.live_mode
+            } else {
+                Live::Off
+            },
+            ..self.camera_view()
+        }
+    }
+
+    /// Whether someone looks at the camera now: the preview is out, or the
+    /// window shows snapshots (not live video, which needs none).
+    fn camera_watched(&self) -> bool {
+        self.camera.preview.as_ref().is_some_and(|p| !p.closing)
+            || (self.camera.window.as_ref().is_some_and(Window::showing)
+                && !(self.camera.live_on && self.camera.live_mode == Live::Video))
+    }
+
+    /// Near-live: the window's Live button is on, it shows, and video
+    /// isn't playing in it.
+    fn camera_near_live(&self) -> bool {
+        self.camera.live_on
+            && self.camera.live_mode != Live::Video
+            && self.camera.window.as_ref().is_some_and(Window::showing)
     }
 
     /// A snapshot is on its way, or asked for and about to be.
@@ -324,15 +512,24 @@ impl App {
         self.camera.failures = 0;
         self.camera.last_attempt = None;
         self.camera.asap = true;
-        self.camera.status = Some(if setup.is_some() {
-            if self.camera.shot.is_some() {
-                Status::Fresh
-            } else {
-                Status::Connecting
-            }
-        } else {
-            Status::Setup
+        self.camera.status = Some(match &setup {
+            None => Status::Setup,
+            Some(_) if self.camera.shot.is_some() => Status::Fresh,
+            // Through ui.com nothing is fetched until someone looks.
+            Some(Setup {
+                place: Place::Cloud { .. },
+                ..
+            }) => Status::Waiting,
+            Some(_) => Status::Connecting,
         });
+        // Another camera, or another way to it: its video starts over.
+        self.camera.live = None;
+        self.camera.video_failures = 0;
+        self.camera.video_retry = None;
+        self.camera.video_unsupported = false;
+        if self.camera.live_on {
+            self.camera.live_mode = Live::Starting;
+        }
         self.camera.configured = Some(setup);
     }
 
@@ -351,17 +548,32 @@ impl App {
     }
 
     /// Whether snapshots are wanted now: the camera is set up, something
-    /// shows it, and nobody is away.
+    /// shows it, and nobody is away. Through ui.com, where each one costs
+    /// data, only while someone looks or one was asked for by hand.
     fn camera_wanted(&self) -> bool {
         self.config.camera_ready()
             && !self.weather_paused()
             && (self.camera.card.is_some() || self.camera.window.is_some())
+            && (self.config.camera_route != CameraRoute::Cloud
+                || self.camera.asked
+                || self.camera_watched())
+    }
+
+    /// Whether live video is wanted now: Live is on in the window, which
+    /// shows, and nobody is away.
+    fn camera_video_wanted(&self) -> bool {
+        self.camera.live_on
+            && self.camera.window.as_ref().is_some_and(Window::showing)
+            && !self.weather_paused()
+            && self.config.camera_ready()
+            && !self.camera.status.is_some_and(Status::needs_settings)
     }
 
     /// The tile, the preview and the window, as the Dock now is; called
     /// with the other cards on every Dock frame.
     pub(super) fn sync_camera(&mut self) {
         self.camera_configure();
+        self.sync_camera_live();
         self.sync_camera_card();
         let view = self.camera_view();
         if let Some(preview) = &mut self.camera.preview
@@ -370,11 +582,23 @@ impl App {
             muelle_shell::log::line(&format!("vista previa de la cámara: {error:#}"));
             self.camera.preview = None;
         }
-        if let Some(window) = &mut self.camera.window
-            && let Err(error) = window.update(&self.gfx, &view)
-        {
-            crate::recovery::graphics_error(&error);
-            muelle_shell::log::line(&format!("ventana de la cámara: {error:#}"));
+        let window_view = self.camera_window_view();
+        // The video's picture shows once it plays: the snapshot until then.
+        let video = self
+            .camera
+            .live
+            .as_ref()
+            .filter(|run| run.playing)
+            .and_then(|run| run.player.as_ref())
+            .map(|(_, brush)| brush.clone());
+        if let Some(window) = &mut self.camera.window {
+            let drawn = window.update(&self.gfx, &window_view).and_then(|()| {
+                window.set_live(&self.gfx, &window_view, self.camera.live_on, video)
+            });
+            if let Err(error) = drawn {
+                crate::recovery::graphics_error(&error);
+                muelle_shell::log::line(&format!("ventana de la cámara: {error:#}"));
+            }
         }
         // The refresh symbols turn while a snapshot is on its way; a
         // failure there costs only the turning.
@@ -398,9 +622,152 @@ impl App {
     fn camera_refresh_now(&mut self) {
         if self.camera.pending.is_none() {
             self.camera.asap = true;
+            self.camera.asked = true;
             self.camera.failures = 0;
         }
         self.sync_camera();
+    }
+
+    /// Starts or stops live video as it is wanted now.
+    fn sync_camera_live(&mut self) {
+        if !self.camera_video_wanted() {
+            if self.camera.live.take().is_some() && self.camera.live_mode == Live::Video {
+                // Starts again when the window shows again.
+                self.camera.live_mode = Live::Starting;
+            }
+            return;
+        }
+        if self.camera.live.is_some() {
+            return;
+        }
+        if self.camera.video_unsupported
+            || self
+                .camera
+                .video_retry
+                .is_some_and(|after| Instant::now() < after)
+        {
+            self.camera.live_mode = Live::Stills;
+            return;
+        }
+        // On this network, only once the console itself has answered over
+        // its trusted certificate: the stream's address is then that
+        // console's, not another device's on some other network.
+        if self.config.camera_route == CameraRoute::Local
+            && self.camera.status != Some(Status::Fresh)
+        {
+            return;
+        }
+        let Some(setup) = self.camera_setup() else {
+            return;
+        };
+        self.camera_start_video(setup);
+    }
+
+    fn camera_start_video(&mut self, setup: Setup) {
+        self.camera.live_runs = self.camera.live_runs.wrapping_add(1);
+        let run = self.camera.live_runs;
+        let target = self.input.0 as isize;
+        let post = move |news: isize| {
+            // SAFETY: Posting to our own window.
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(target as *mut _)),
+                    LIVE,
+                    WPARAM(run as usize),
+                    LPARAM(news),
+                );
+            }
+        };
+        let feed = Feed::new(Arc::new(move |news| {
+            post(match news {
+                News::Playing => video::PLAYING,
+                News::Failed => video::FAILED,
+            });
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let connection = self.camera.connection.clone();
+        let (worker_stop, worker_feed) = (stop.clone(), feed.clone());
+        let spawned = thread::Builder::new()
+            .name("muelle-camera-video".into())
+            .spawn(move || {
+                use windows::Win32::System::Com::{
+                    COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
+                };
+                // The decoder's requests are answered from here too.
+                // SAFETY: This worker's own apartment, balanced below.
+                let joined = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+                stream(&connection, &setup, &worker_stop, &worker_feed, &post);
+                worker_feed.end();
+                drop(worker_feed);
+                if joined {
+                    // SAFETY: Balances the successful call above.
+                    unsafe { CoUninitialize() };
+                }
+            });
+        if spawned.is_err() {
+            muelle_shell::log::line("vídeo de la cámara: no se pudo iniciar el trabajador");
+            self.camera.video_failures = self.camera.video_failures.saturating_add(1);
+            self.camera.video_retry =
+                Some(Instant::now() + video_retry_after(self.camera.video_failures));
+            self.camera.live_mode = Live::Stills;
+            return;
+        }
+        self.camera.live = Some(LiveRun {
+            run,
+            stop,
+            feed,
+            player: None,
+            playing: false,
+        });
+    }
+
+    /// Live video told something (`video`).
+    pub(super) fn camera_live_news(&mut self, run: u64, news: isize) -> Result<()> {
+        let Some(live) = self.camera.live.as_mut().filter(|live| live.run == run) else {
+            // From a run already stopped.
+            return Ok(());
+        };
+        let (news, width, height) = video::read(news);
+        match news {
+            video::STARTED if live.player.is_none() => {
+                let made = Player::new(&self.gfx, live.feed.clone(), width, height)
+                    .and_then(|player| Ok((player.brush.cast::<CompositionBrush>()?, player)));
+                match made {
+                    Ok((brush, player)) => live.player = Some((player, brush)),
+                    Err(error) => {
+                        muelle_shell::log::line(&format!("vídeo de la cámara: {error:#}"));
+                        self.camera_video_failed(false);
+                    }
+                }
+            }
+            video::PLAYING => {
+                live.playing = true;
+                self.camera.video_failures = 0;
+                self.camera.live_mode = Live::Video;
+            }
+            video::UNSUPPORTED => {
+                self.camera.video_unsupported = true;
+                self.camera_video_failed(true);
+            }
+            video::UNREACHABLE | video::FAILED => self.camera_video_failed(false),
+            _ => {}
+        }
+        self.sync_camera();
+        Ok(())
+    }
+
+    /// Live video stopped or couldn't start: a snapshot a second until it
+    /// is tried again.
+    fn camera_video_failed(&mut self, for_good: bool) {
+        self.camera.live = None;
+        self.camera.live_mode = Live::Stills;
+        if !for_good {
+            self.camera.video_failures = self.camera.video_failures.saturating_add(1);
+            self.camera.video_retry =
+                Some(Instant::now() + video_retry_after(self.camera.video_failures));
+        }
+        // The picture right away, not a second late.
+        self.camera.asap = true;
     }
 
     fn sync_camera_card(&mut self) {
@@ -487,7 +854,12 @@ impl App {
         if !self.camera_wanted() || (status.needs_settings() && !self.camera.asap) {
             return None;
         }
-        let interval = Duration::from_secs(u64::from(self.config.camera_refresh_seconds));
+        let near_live = self.camera_near_live();
+        let interval = if near_live {
+            NEAR_LIVE
+        } else {
+            Duration::from_secs(u64::from(self.config.camera_refresh_seconds))
+        };
         let mut due = match self.camera.last_attempt {
             _ if self.camera.asap => now,
             None => now,
@@ -495,7 +867,7 @@ impl App {
             Some(at) => at + retry_after(interval, self.camera.failures),
         };
         if let Some(at) = self.camera.last_attempt {
-            due = due.max(at + LEAST_GAP);
+            due = due.max(at + if near_live { NEAR_LIVE } else { LEAST_GAP });
         }
         if let Some(after) = self.camera.not_before {
             due = due.max(after);
@@ -555,7 +927,11 @@ impl App {
 
     fn camera_fetch(&mut self, setup: Setup, now: Instant) {
         self.camera.asap = false;
+        self.camera.asked = false;
         self.camera.not_before = None;
+        if self.camera.status == Some(Status::Waiting) {
+            self.camera.status = Some(Status::Connecting);
+        }
         self.camera.last_attempt = Some(now);
         self.camera.pending = Some(now);
         let generation = self.camera.generation;
@@ -696,6 +1072,7 @@ impl App {
             }
             // Nothing to refresh yet: as a click, on to Settings.
             preview::REFRESH => self.camera_press(event::CLICK),
+            preview::PROTECT => Ok(Some(Outside::Open(camera::PROTECT_PAGE.to_owned()))),
             _ => self.camera_press(event),
         }
     }
@@ -749,11 +1126,17 @@ impl App {
         );
         let view = self.camera_view();
         let animate = muelle_shell::system::animations_enabled();
+        self.camera.preview = Some(Preview::new(
+            &self.gfx, &view, tile, edge, screen, scale, animate, false,
+        )?);
+        // Out now, so through ui.com too a snapshot may be asked for.
         self.camera_refresh_if_older(STALE_ON_HOVER);
         let busy = self.camera_busy();
-        self.camera.preview = Some(Preview::new(
-            &self.gfx, &view, tile, edge, screen, scale, animate, busy,
-        )?);
+        if let Some(preview) = &mut self.camera.preview
+            && let Err(error) = preview.set_busy(busy)
+        {
+            muelle_shell::log::line(&format!("vista previa de la cámara: {error:#}"));
+        }
         Ok(())
     }
 
@@ -769,10 +1152,13 @@ impl App {
         }
         if !muelle_shell::system::animations_enabled() {
             self.camera.preview = None;
+            self.camera_schedule();
             return Ok(());
         }
         if let Some(preview) = self.camera.preview.as_mut().filter(|p| !p.closing) {
             preview.shrink(&self.gfx)?;
+            // Nobody looks anymore: through ui.com, nothing more is asked.
+            self.camera_schedule();
             // SAFETY: Our own window's timer, on its thread.
             unsafe {
                 SetTimer(
@@ -850,6 +1236,7 @@ impl App {
             MenuItem::Separator,
             MenuItem::action(OPEN_WINDOW, t.open_window),
             MenuItem::action(REFRESH, t.refresh),
+            MenuItem::action(WATCH_IN_PROTECT, t.protect),
             MenuItem::Separator,
             MenuItem::action(SETTINGS, t.settings),
             MenuItem::Separator,
@@ -879,6 +1266,7 @@ impl App {
                 card: SettingsCard::Camera,
                 point,
             }),
+            WATCH_IN_PROTECT => Some(Outside::Open(camera::PROTECT_PAGE.to_owned())),
             REMOVE => {
                 muelle_config::update_preferences(
                     &muelle_config::default_path(),
@@ -912,7 +1300,11 @@ impl App {
             return Ok(());
         };
         let (screen, scale) = (stage.key.screen, stage.scale);
-        let view = self.camera_view();
+        // Snapshots first, each time it opens: live video costs data.
+        self.camera.live_on = false;
+        self.camera.live = None;
+        self.camera.live_mode = Live::Off;
+        let view = self.camera_window_view();
         self.camera.window = Some(Window::new(
             &self.gfx,
             &view,
@@ -940,10 +1332,41 @@ impl App {
         match action {
             window::action::CLOSE => {
                 let placement = open.placement();
-                // Closing it stops its requests: the tile asks on its own.
+                // Closing it stops its video and its requests: the tile
+                // asks on its own.
+                self.camera.live = None;
+                self.camera.live_on = false;
+                self.camera.live_mode = Live::Off;
                 self.camera.window = None;
                 self.save_camera_window(placement);
-                self.camera_schedule();
+                self.sync_camera();
+                self.queue_weather_graphics_trim();
+            }
+            window::action::LIVE => {
+                self.camera.live_on = !self.camera.live_on;
+                self.camera.live = None;
+                self.camera.video_failures = 0;
+                self.camera.video_retry = None;
+                self.camera.video_unsupported = false;
+                self.camera.live_mode = if self.camera.live_on {
+                    // A snapshot straight away while the video starts.
+                    self.camera.asap = true;
+                    self.camera.failures = 0;
+                    Live::Starting
+                } else {
+                    Live::Off
+                };
+                self.sync_camera();
+            }
+            window::action::PROTECT => {
+                return Ok(Some(Outside::Open(camera::PROTECT_PAGE.to_owned())));
+            }
+            // Minimized or shown again: video and snapshots follow.
+            window::action::SHOWN => {
+                if open.showing() {
+                    self.camera_refresh_if_older(STALE_ON_HOVER);
+                }
+                self.sync_camera();
             }
             window::action::MOVED => {
                 let placement = open.placement();
@@ -951,7 +1374,7 @@ impl App {
             }
             window::action::PIN => {
                 let on_top = !open.on_top;
-                let view = self.camera_view();
+                let view = self.camera_window_view();
                 if let Some(open) = &mut self.camera.window {
                     open.set_on_top(&self.gfx, &view, on_top)?;
                 }
@@ -981,7 +1404,7 @@ impl App {
             }
             window::action::REFRESH => self.camera_refresh_now(),
             window::action::RESCALED => {
-                let view = self.camera_view();
+                let view = self.camera_window_view();
                 if let Some(open) = &mut self.camera.window {
                     open.update(&self.gfx, &view)?;
                 }
@@ -1030,15 +1453,44 @@ mod tests {
     }
 
     #[test]
+    fn live_video_is_tried_again_soon_then_less_and_less_often() {
+        let waits: Vec<u64> = (1..=8).map(|n| video_retry_after(n).as_secs()).collect();
+        assert_eq!(waits, [5, 60, 120, 240, 480, 600, 600, 600]);
+        assert_eq!(video_retry_after(u32::MAX).as_secs(), 600);
+    }
+
+    #[test]
+    fn a_started_stream_carries_its_size_to_the_app() {
+        assert_eq!(
+            video::read(video::started(1280, 720)),
+            (video::STARTED, 1280, 720)
+        );
+        assert_eq!(
+            video::read(video::started(2688, 1512)),
+            (video::STARTED, 2688, 1512)
+        );
+        assert_eq!(video::read(video::PLAYING), (video::PLAYING, 0, 0));
+        // A size past what fits is clamped, never spilling into the news.
+        assert_eq!(video::read(video::started(70_000, 1)).0, video::STARTED);
+    }
+
+    #[test]
     fn each_failure_shows_as_what_the_user_can_do_about_it() {
         assert_eq!(status_of(&Error::Offline), Status::Offline);
-        assert_eq!(status_of(&Error::Unauthorized), Status::Unauthorized);
+        assert_eq!(
+            status_of(&Error::Unauthorized(Answer::default())),
+            Status::Unauthorized
+        );
         assert_eq!(status_of(&Error::Key), Status::Unauthorized);
         assert_eq!(status_of(&Error::CertificateChanged), Status::Certificate);
         assert_eq!(status_of(&Error::NotFound), Status::Missing);
         assert_eq!(status_of(&Error::Address), Status::Setup);
         // Transient: retried in the background like an offline console.
-        for error in [Error::Payload, Error::Unexpected(418)] {
+        let teapot = Answer {
+            status: 418,
+            reason: String::new(),
+        };
+        for error in [Error::Payload, Error::Unexpected(teapot)] {
             assert!(!status_of(&error).needs_settings());
         }
     }

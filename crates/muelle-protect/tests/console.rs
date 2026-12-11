@@ -72,6 +72,7 @@ fn serve(stream: TcpStream, config: Arc<ServerConfig>, log: &Log) {
             return;
         }
         let mut key = String::new();
+        let mut length = 0usize;
         loop {
             let mut line = String::new();
             if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -81,17 +82,29 @@ fn serve(stream: TcpStream, config: Arc<ServerConfig>, log: &Log) {
             if line.is_empty() {
                 break;
             }
-            if let Some((name, value)) = line.split_once(':')
-                && name.eq_ignore_ascii_case("x-api-key")
-            {
-                key = value.trim().to_owned();
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("x-api-key") {
+                    key = value.trim().to_owned();
+                } else if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
             }
+        }
+        let mut sent = vec![0; length.min(4096)];
+        if std::io::Read::read_exact(&mut reader, &mut sent).is_err() {
+            return;
         }
         let mut words = request.split_whitespace();
         let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
         if let Ok(mut log) = log.lock() {
-            log.push(format!("{method} {path} {key}"));
+            let sent = String::from_utf8_lossy(&sent);
+            log.push(
+                format!("{method} {path} {key} {sent}")
+                    .trim_end()
+                    .to_owned(),
+            );
         }
+        let stream = format!("/proxy/protect/integration/v1/cameras/{CAMERA}/rtsps-stream");
         let (status, kind, body): (&str, &str, Vec<u8>) = if key != API_KEY {
             (
                 "401 Unauthorized",
@@ -100,6 +113,21 @@ fn serve(stream: TcpStream, config: Arc<ServerConfig>, log: &Log) {
             )
         } else {
             match path {
+                p if p == stream && method == "GET" => (
+                    "200 OK",
+                    "application/json",
+                    br#"{"high":null,"medium":null,"low":null}"#.to_vec(),
+                ),
+                p if p == stream && method == "POST" => (
+                    "200 OK",
+                    "application/json",
+                    br#"{"medium":"rtsps://192.168.1.1:7441/Ab12Cd34?enableSrtp"}"#.to_vec(),
+                ),
+                "/proxy/protect/integration/v1/cameras/abc/rtsps-stream" => (
+                    "403 Forbidden",
+                    "application/json",
+                    br#"{"error":"forbidden","message":"insufficient permissions"}"#.to_vec(),
+                ),
                 "/proxy/protect/integration/v1/meta/info" => (
                     "200 OK",
                     "application/json",
@@ -216,8 +244,46 @@ fn a_refused_key_reads_as_unauthorized() -> Result<(), Box<dyn std::error::Error
         "wrong-key",
         Trust::Pinned(console.certificate),
     )?;
-    assert_eq!(client.cameras().err(), Some(Error::Unauthorized));
-    assert!(!Error::Unauthorized.passing());
+    let refused = Error::Unauthorized(muelle_protect::Answer {
+        status: 401,
+        reason: "Unauthorized".to_owned(),
+    });
+    assert_eq!(client.cameras().err(), Some(refused.clone()));
+    assert!(!refused.passing());
+    Ok(())
+}
+
+#[test]
+fn a_live_stream_is_switched_on_when_protect_has_none_yet() -> Result<(), Box<dyn std::error::Error>>
+{
+    let console = console()?;
+    let client = Client::new(
+        &console.address,
+        API_KEY,
+        Trust::Pinned(console.certificate),
+    )?;
+    assert_eq!(
+        client.stream(CAMERA, "medium")?,
+        "rtsps://192.168.1.1:7441/Ab12Cd34"
+    );
+    let asked = requests(&console);
+    assert_eq!(asked.len(), 2);
+    assert!(asked[0].starts_with(&format!(
+        "GET /proxy/protect/integration/v1/cameras/{CAMERA}/rtsps-stream "
+    )));
+    assert!(
+        asked[1].ends_with(r#"{"qualities":["medium"]}"#),
+        "{}",
+        asked[1]
+    );
+    assert_eq!(
+        client.stream("abc", "medium").err(),
+        Some(Error::Unauthorized(muelle_protect::Answer {
+            status: 403,
+            reason: "insufficient permissions".to_owned(),
+        }))
+    );
+    assert_eq!(client.stream("../x", "medium").err(), Some(Error::NotFound));
     Ok(())
 }
 

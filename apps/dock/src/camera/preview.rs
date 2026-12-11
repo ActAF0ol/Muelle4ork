@@ -1,6 +1,7 @@
 //! The larger picture a hover on the camera's tile slides out, 320 by 180,
 //! growing out of the tile and shrinking back into it, in a glass rim, with
-//! a refresh button in its top right corner. Like the tile, its window
+//! a refresh button and a button to watch in UniFi Protect in its top right
+//! corner. Like the tile, its window
 //! never takes focus; what happens to it is decided in `app/camera`.
 use super::{Status, View};
 use crate::{gfx::Gfx, weather};
@@ -45,22 +46,31 @@ const GAP: f32 = 8.0;
 /// Growing out, an ease-out of a quarter second; shrinking back, quicker.
 pub const GROW_MS: u32 = 250;
 pub const SHRINK_MS: u32 = 180;
-/// The refresh button in the top right corner: its side and its margin.
+/// The buttons in the top right corner: their side, their margin and the
+/// gap between them.
 const BUTTON_SIDE: f32 = 28.0;
 const BUTTON_MARGIN: f32 = 10.0;
+const BUTTON_GAP: f32 = 6.0;
 /// The corners' radius.
 const RADIUS: f32 = 12.0;
 
 /// What the preview tells the app besides what the tile does
-/// (`weather::event`): its refresh button was clicked.
+/// (`weather::event`): its refresh button, or its button to watch in UniFi
+/// Protect, was clicked.
 pub const REFRESH: usize = 16;
+pub const PROTECT: usize = 17;
 
-/// Where the refresh button of a preview `width` across at `scale` is, as
-/// its left, top, right and bottom edges: drawn and clicked alike.
-pub fn button_at(width: f32, scale: f32) -> (f32, f32, f32, f32) {
+/// The buttons from the right edge: refresh in the corner, Protect beside it.
+const BUTTONS: [usize; 2] = [REFRESH, PROTECT];
+
+/// Where the button `index` from the right of a preview `width` across at
+/// `scale` is, as its left, top, right and bottom edges: drawn and clicked
+/// alike.
+pub fn button_at(width: f32, scale: f32, index: usize) -> (f32, f32, f32, f32) {
     let side = (BUTTON_SIDE * scale).round();
     let margin = (BUTTON_MARGIN * scale).round();
-    let right = width - margin;
+    let gap = (BUTTON_GAP * scale).round();
+    let right = width - margin - index as f32 * (side + gap);
     (right - side, margin, right, margin + side)
 }
 
@@ -70,8 +80,8 @@ pub struct Preview {
     root: ContainerVisual,
     /// The picture and its labels, replaced when the view changes.
     scene: ContainerVisual,
-    /// The refresh button, hidden while nothing is set up, and its symbol.
-    button: ContainerVisual,
+    /// The buttons, hidden while nothing is set up, and the refresh symbol.
+    buttons: ContainerVisual,
     glyph: SpriteVisual,
     /// A snapshot is on its way: the symbol turns.
     busy: bool,
@@ -150,11 +160,25 @@ impl Preview {
         root.SetCenterPoint(Vector3::new(origin.X, origin.Y, 0.0))?;
         let scene = scene(gfx, view, width, height, scale)?;
         root.Children()?.InsertAtTop(&scene)?;
-        let (left, top, right, _) = button_at(width, scale);
-        let (button, glyph) =
-            super::round_button(gfx, right - left, super::REFRESH_GLYPH, 0.9 * scale)?;
-        button.SetOffset(Vector3::new(left, top, 0.0))?;
-        root.Children()?.InsertAtTop(&button)?;
+        let buttons = gfx.compositor.CreateContainerVisual()?;
+        buttons.SetRelativeSizeAdjustment(Vector2::new(1.0, 1.0))?;
+        let mut glyph = None;
+        for (index, &which) in BUTTONS.iter().enumerate() {
+            let (left, top, right, _) = button_at(width, scale, index);
+            let symbol = if which == REFRESH {
+                super::REFRESH_GLYPH
+            } else {
+                super::PROTECT_GLYPH
+            };
+            let (button, symbol) = super::round_button(gfx, right - left, symbol, 0.9 * scale)?;
+            button.SetOffset(Vector3::new(left, top, 0.0))?;
+            buttons.Children()?.InsertAtTop(&button)?;
+            if which == REFRESH {
+                glyph = Some(symbol);
+            }
+        }
+        let glyph = glyph.ok_or_else(|| anyhow::anyhow!("no refresh button"))?;
+        root.Children()?.InsertAtTop(&buttons)?;
         root.Children()?
             .InsertAtTop(&super::rim(gfx, width, height, radius, scale)?)?;
         // Grows from about the tile's own size.
@@ -183,7 +207,7 @@ impl Preview {
             target,
             root,
             scene,
-            button,
+            buttons,
             glyph,
             busy: false,
             drawn: view.revision(),
@@ -232,7 +256,7 @@ impl Preview {
         let size = self.root.Size()?;
         let fresh = scene(gfx, view, size.X, size.Y, self.scale)?;
         let children = self.root.Children()?;
-        // Under the button and the rim, which stay.
+        // Under the buttons and the rim, which stay.
         children.InsertAtBottom(&fresh)?;
         children.Remove(&self.scene)?;
         weather::close_tree(&std::mem::replace(&mut self.scene, fresh));
@@ -250,10 +274,10 @@ impl Preview {
         super::spin(&self.glyph, busy)
     }
 
-    /// The refresh button, unless there is nothing set up to refresh.
+    /// The buttons, unless there is nothing set up to refresh or watch.
     fn show_button(&self, view: &View) -> Result<()> {
         let shown = view.status != Status::Setup;
-        self.button.SetOpacity(if shown { 1.0 } else { 0.0 })?;
+        self.buttons.SetOpacity(if shown { 1.0 } else { 0.0 })?;
         // SAFETY: Our own window's extra bytes, which its class has.
         unsafe {
             SetWindowLongPtrW(self.hwnd, BUTTON_SLOT, isize::from(shown));
@@ -341,12 +365,12 @@ fn scene(gfx: &Gfx, view: &View, width: f32, height: f32, scale: f32) -> Result<
         ),
         None => None,
     };
-    super::paint_scene(gfx, &scene, view, scale, photo.as_ref(), true, false)?;
+    super::paint_scene(gfx, &scene, view, scale, photo.as_ref(), None, true, false)?;
     Ok(scene)
 }
 
 // The window's extra bytes: the scale it was drawn at, and whether its
-// refresh button shows.
+// buttons show.
 const SCALE_SLOT: WINDOW_LONG_PTR_INDEX = WINDOW_LONG_PTR_INDEX(0);
 const BUTTON_SLOT: WINDOW_LONG_PTR_INDEX = WINDOW_LONG_PTR_INDEX(size_of::<isize>() as i32);
 
@@ -404,26 +428,40 @@ fn create(r: RECT, scale: f32) -> Result<HWND> {
 const TRACKING: isize = 1;
 const LEFT_DOWN: isize = 2;
 const RIGHT_DOWN: isize = 4;
-/// The left button went down on the refresh button.
-const DOWN_ON_BUTTON: isize = 8;
+/// The left button went down on the refresh button, or on the Protect one.
+const DOWN_ON_REFRESH: isize = 8;
+const DOWN_ON_PROTECT: isize = 16;
+const DOWN_ON_BUTTON: isize = DOWN_ON_REFRESH | DOWN_ON_PROTECT;
 
-/// Whether `point`, in client pixels, is on the refresh button, while it
-/// shows.
-fn on_button(hwnd: HWND, point: POINT) -> bool {
+/// Which button `point`, in client pixels, is on, while they show.
+fn on_button(hwnd: HWND, point: POINT) -> Option<usize> {
     let mut client = RECT::default();
     // SAFETY: Our own window's extra bytes and client area.
     let (scale, shown) = unsafe {
         if GetClientRect(hwnd, &mut client).is_err() {
-            return false;
+            return None;
         }
         (
             GetWindowLongPtrW(hwnd, SCALE_SLOT),
             GetWindowLongPtrW(hwnd, BUTTON_SLOT),
         )
     };
-    let (left, top, right, bottom) = button_at(client.right as f32, f32::from_bits(scale as u32));
-    let (x, y) = (point.x as f32, point.y as f32);
-    shown != 0 && x >= left && x < right && y >= top && y < bottom
+    if shown == 0 {
+        return None;
+    }
+    button_under(
+        client.right as f32,
+        f32::from_bits(scale as u32),
+        (point.x as f32, point.y as f32),
+    )
+}
+
+/// Which button of a preview `width` across at `scale` is at `(x, y)`.
+fn button_under(width: f32, scale: f32, (x, y): (f32, f32)) -> Option<usize> {
+    BUTTONS.iter().enumerate().find_map(|(index, &which)| {
+        let (left, top, right, bottom) = button_at(width, scale, index);
+        (x >= left && x < right && y >= top && y < bottom).then_some(which)
+    })
 }
 
 /// The pointer's place in client pixels, from a mouse message's `l`.
@@ -435,8 +473,8 @@ fn point_of(l: LPARAM) -> POINT {
 }
 
 /// Tells the app, as the tile does (`weather::event`): the pointer entered
-/// or left, or it was clicked or right-clicked. And `REFRESH`, for a click
-/// that went down and up on the refresh button.
+/// or left, or it was clicked or right-clicked. And `REFRESH` or `PROTECT`,
+/// for a click that went down and up on that button.
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     use weather::event;
     let flags = || unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
@@ -464,10 +502,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             signal(event::LEAVE);
         }
         WM_LBUTTONDOWN => {
-            let on = if on_button(hwnd, point_of(l)) {
-                DOWN_ON_BUTTON
-            } else {
-                0
+            let on = match on_button(hwnd, point_of(l)) {
+                Some(REFRESH) => DOWN_ON_REFRESH,
+                Some(_) => DOWN_ON_PROTECT,
+                None => 0,
             };
             set((flags() & !DOWN_ON_BUTTON) | LEFT_DOWN | on);
         }
@@ -477,10 +515,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             set(state & !(LEFT_DOWN | DOWN_ON_BUTTON));
             // Only a press that started here: not one that closed a menu.
             if state & LEFT_DOWN != 0 {
-                if state & DOWN_ON_BUTTON == 0 {
-                    signal(event::CLICK);
-                } else if on_button(hwnd, point_of(l)) {
-                    signal(REFRESH);
+                let down_on = if state & DOWN_ON_REFRESH != 0 {
+                    Some(REFRESH)
+                } else if state & DOWN_ON_PROTECT != 0 {
+                    Some(PROTECT)
+                } else {
+                    None
+                };
+                match down_on {
+                    None => signal(event::CLICK),
+                    Some(which) if on_button(hwnd, point_of(l)) == Some(which) => signal(which),
+                    Some(_) => {}
                 }
                 // Down on the button and up off it: nothing, as a button does.
             }
@@ -545,13 +590,24 @@ mod tests {
     }
 
     #[test]
-    fn the_refresh_button_sits_in_the_top_right_corner_at_any_scale() {
-        assert_eq!(button_at(320.0, 1.0), (282.0, 10.0, 310.0, 38.0));
-        let (left, top, right, bottom) = button_at(480.0, 1.5);
+    fn the_buttons_sit_in_the_top_right_corner_at_any_scale() {
+        assert_eq!(button_at(320.0, 1.0, 0), (282.0, 10.0, 310.0, 38.0));
+        assert_eq!(button_at(320.0, 1.0, 1), (248.0, 10.0, 276.0, 38.0));
+        let (left, top, right, bottom) = button_at(480.0, 1.5, 0);
         assert_eq!((right - left, bottom - top), (42.0, 42.0));
         assert_eq!((480.0 - right, top), (15.0, 15.0));
         // Clear of the camera's name, which is at most 220 across from the left.
-        assert!(button_at(320.0, 1.0).0 > 10.0 + 220.0);
+        assert!(button_at(320.0, 1.0, 1).0 > 10.0 + 220.0);
+    }
+
+    #[test]
+    fn each_button_answers_only_over_itself() {
+        assert_eq!(button_under(320.0, 1.0, (290.0, 20.0)), Some(REFRESH));
+        assert_eq!(button_under(320.0, 1.0, (250.0, 20.0)), Some(PROTECT));
+        // The gap between them, and the picture, are neither.
+        assert_eq!(button_under(320.0, 1.0, (279.0, 20.0)), None);
+        assert_eq!(button_under(320.0, 1.0, (100.0, 100.0)), None);
+        assert_eq!(button_under(640.0, 2.0, (590.0, 40.0)), Some(REFRESH));
     }
 
     #[test]

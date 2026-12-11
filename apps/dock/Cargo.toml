@@ -22,6 +22,7 @@ muelle-search.workspace = true
 muelle-shell.workspace = true
 muelle-weather = { path = "../../crates/muelle-weather" }
 muelle-protect.workspace = true
+muelle-rtsp.workspace = true
 png = "0.18"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
 serde.workspace = true
@@ -39,6 +40,9 @@ windows = { workspace = true, features = [
     "Graphics",
     "Graphics_DirectX",
     "Media_Control",
+    "Media_Core",
+    "Media_MediaProperties",
+    "Media_Playback",
     "Storage_Streams",
     "System",
     "UI",
@@ -76,6 +80,7 @@ windows = { workspace = true, features = [
     "Win32_System_Variant",
     "Win32_UI_Shell",
     "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",

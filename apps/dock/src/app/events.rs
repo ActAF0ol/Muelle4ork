@@ -832,6 +832,9 @@ pub(super) unsafe extern "system" fn wndproc(
             app.card_event(HWND(l.0 as *mut _), w.0)
         }),
         super::camera::READY => with_app("imagen de la cámara", App::camera_arrived),
+        super::camera::LIVE => with_app("vídeo de la cámara", |app| {
+            app.camera_live_news(w.0 as u64, l.0)
+        }),
         super::camera::WINDOW_EVENT => with_app_then("ventana de la cámara", |app| {
             app.camera_window_event(HWND(l.0 as *mut _), w.0)
         }),
@@ -856,6 +859,8 @@ pub(super) unsafe extern "system" fn wndproc(
             with_app("pausar mascota", |app| {
                 app.companion_locked(true);
                 app.weather_locked(true);
+                // Live video stops while nobody can see it.
+                app.sync_camera();
                 Ok(())
             });
         }

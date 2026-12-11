@@ -3,6 +3,8 @@
 //! preview its hover slides out (`preview`) and its own window (`window`).
 //! Fetching and its schedule live in `app/camera.rs`: nothing drawn here
 //! waits on the network.
+#[path = "camera/live.rs"]
+pub mod live;
 #[path = "camera/preview.rs"]
 pub mod preview;
 #[path = "camera/text.rs"]
@@ -44,6 +46,10 @@ use windows_numerics::{Vector2, Vector3};
 const CAMERA_GLYPH: char = '\u{E722}';
 const WARNING_GLYPH: char = '\u{E7BA}';
 pub const REFRESH_GLYPH: char = '\u{E72C}';
+/// Opens UniFi Protect's own page in the browser: a window with an arrow.
+pub const PROTECT_GLYPH: char = '\u{E8A7}';
+/// UniFi Protect's own page, for watching the camera in the browser.
+pub const PROTECT_PAGE: &str = "https://unifi.ui.com/physical-security/dashboard";
 /// One turn of the refresh symbol while a snapshot is on its way, and
 /// how long it takes to settle once it is in.
 const TURN_MS: i64 = 900;
@@ -78,6 +84,9 @@ pub enum Status {
     Setup,
     /// Waiting for the first snapshot.
     Connecting,
+    /// Set up, but nothing asked yet: through ui.com, nothing is fetched
+    /// until someone looks (the preview or the window).
+    Waiting,
     /// The latest snapshot arrived when it was due.
     Fresh,
     /// The console or the camera doesn't answer: the last snapshot stays,
@@ -122,6 +131,20 @@ impl Status {
     }
 }
 
+/// The window's live video, as it shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Default)]
+pub enum Live {
+    /// Snapshots, at the chosen interval.
+    #[default]
+    Off,
+    /// Live video asked for, not playing yet.
+    Starting,
+    /// The camera's video, as it comes.
+    Video,
+    /// Video can't be had from here: a snapshot a second instead.
+    Stills,
+}
+
 /// What every view of the camera shows.
 #[derive(Clone)]
 pub struct View {
@@ -132,6 +155,8 @@ pub struct View {
     pub language: Language,
     /// Reached through ui.com rather than on this network.
     pub cloud: bool,
+    /// The window's live video; `Off` for the tile and the preview.
+    pub live: Live,
 }
 
 impl View {
@@ -143,6 +168,7 @@ impl View {
         self.name.hash(&mut hasher);
         std::mem::discriminant(&self.language).hash(&mut hasher);
         self.cloud.hash(&mut hasher);
+        self.live.hash(&mut hasher);
         hasher.finish()
     }
 
@@ -358,23 +384,30 @@ pub type Button = (f32, f32, f32, f32);
 
 /// The preview's and the window's picture: `view` painted into `root`,
 /// which the caller sizes and may resize, as every part keeps its place
-/// from the edges or the center. `photo` covers the whole area; `named`
+/// from the edges or the center. `photo` covers the whole area, and
+/// `video` covers it in turn (clear until its first picture); `named`
 /// adds the camera's name at the top, and `button` an "Open Settings"
 /// button under a message only Settings can answer.
+#[expect(clippy::too_many_arguments)]
 pub fn paint_scene(
     gfx: &Gfx,
     root: &ContainerVisual,
     view: &View,
     scale: f32,
     photo: Option<&CompositionBrush>,
+    video: Option<&CompositionBrush>,
     named: bool,
     button: bool,
 ) -> Result<Option<Button>> {
     let t = view.text();
-    let pictured = view.shot.is_some() && photo.is_some();
+    let playing = video.is_some() && view.live == Live::Video;
+    let pictured = (view.shot.is_some() && photo.is_some()) || playing;
     backdrop(gfx, root)?;
     if let Some(photo) = photo.filter(|_| view.shot.is_some()) {
         fill(gfx, root, photo, 1.0)?;
+    }
+    if let Some(video) = video {
+        fill(gfx, root, video, 1.0)?;
     }
     let message = view.message(pictured);
     let margin = 10.0 * scale;
@@ -382,12 +415,27 @@ pub fn paint_scene(
         let name = gfx.pill_brush(view.title(), 0.92 * scale, false, 220.0 * scale)?;
         label(gfx, root, &name, margin, margin, 1.0)?;
     }
-    if let Some((text, offline)) = view.badge().filter(|_| !view.status.needs_settings()) {
-        let badge = if offline {
-            offline_pill(gfx, &text, 0.92 * scale, 280.0 * scale)?
-        } else {
-            gfx.pill_brush(&text, 0.92 * scale, false, 280.0 * scale)?
-        };
+    // Live video says so where the snapshot's time would be.
+    let badge = match view.live {
+        Live::Video if playing => Some(offline_pill(gfx, t.live, 0.92 * scale, 280.0 * scale)?),
+        Live::Stills if view.shot.is_some() && view.status != Status::Offline => {
+            Some(gfx.tinted_pill_brush(
+                t.near_live,
+                0.92 * scale,
+                [0.80, 0.45, 0.02, 0.94],
+                [1.0, 1.0, 1.0, 0.98],
+                280.0 * scale,
+            )?)
+        }
+        _ => match view.badge().filter(|_| !view.status.needs_settings()) {
+            Some((text, true)) => Some(offline_pill(gfx, &text, 0.92 * scale, 280.0 * scale)?),
+            Some((text, false)) => {
+                Some(gfx.pill_brush(&text, 0.92 * scale, false, 280.0 * scale)?)
+            }
+            None => None,
+        },
+    };
+    if let Some(badge) = badge {
         let sprite = label(gfx, root, &badge, 0.0, 0.0, 1.0)?;
         sprite.SetRelativeOffsetAdjustment(Vector3::new(0.0, 1.0, 0.0))?;
         sprite.SetOffset(Vector3::new(margin, -(margin + badge.height).round(), 0.0))?;
@@ -603,6 +651,7 @@ mod tests {
         }
         for status in [
             Status::Connecting,
+            Status::Waiting,
             Status::Fresh,
             Status::Offline,
             Status::Unexpected,
@@ -614,6 +663,8 @@ mod tests {
         assert_eq!(Status::Offline.message(t, true), None);
         assert_eq!(Status::Offline.message(t, false), Some(t.offline));
         assert_eq!(Status::Fresh.message(t, false), None);
+        // Waiting to be looked at is no problem: the camera, nothing said.
+        assert_eq!(Status::Waiting.message(t, false), None);
     }
 
     #[test]
@@ -624,6 +675,7 @@ mod tests {
             name: "Door".into(),
             language: Language::En,
             cloud: false,
+            live: Live::Off,
         };
         let same = view.clone();
         assert_eq!(view.revision(), same.revision());
@@ -657,6 +709,10 @@ mod tests {
                 cloud: true,
                 ..view.clone()
             },
+            View {
+                live: Live::Video,
+                ..view.clone()
+            },
         ] {
             assert_ne!(changed.revision(), view.revision());
         }
@@ -670,6 +726,7 @@ mod tests {
             name: String::new(),
             language: Language::En,
             cloud: false,
+            live: Live::Off,
         };
         let t = view.text();
         assert_eq!(view.message(false), Some(t.unauthorized));

@@ -270,6 +270,11 @@ export interface CameraConnection {
   version: string;
   cameras: CameraChoice[];
 }
+/** How a camera command fails: a short code ("offline", "unauthorized",
+ * "certificate" and so on), and when the console or ui.com refused, the
+ * status it answered with and its own short reason. Older answers, and the
+ * tests, give the code alone, as a string. */
+export interface CameraFailure { code: string; status: number | null; said: string | null }
 /** Whether the console's API key is saved; the key never comes back here. */
 export const cameraKeySaved = () => invoke<boolean>("camera_key_saved");
 /** Connects with `key`, or with the saved key when `key` is null. Fails

@@ -6,6 +6,63 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.50]
+
+### English
+
+- Live video in the camera window. Turn on **Live** in the window's bar:
+  - At home, or over Teleport, it plays the camera's own video. Muelle asks
+    UniFi Protect to switch on the camera's secure stream (RTSPS) if it
+    isn't on yet, so there's nothing to enable by hand. Windows decodes the
+    video, on the graphics card when it can.
+  - Where video can't be reached, such as through ui.com away from home, it
+    shows a new snapshot every second instead, marked "Near-live".
+  - Live is off each time the window opens. Turning it off, closing or
+    minimizing the window, locking the PC or sleeping stops the stream
+    completely.
+- The camera window has no Windows title bar anymore. Its own bar, with
+  close, always-on-top, refresh, Protect and Live, appears while the
+  pointer is over the window and fades away after it leaves. Drag the
+  picture to move the window.
+- A Protect button in the camera window and the hover preview, and "Watch
+  in Protect" in the tile's menu, open UniFi Protect's own page
+  (unifi.ui.com) in the browser.
+- Through ui.com, a snapshot is only fetched while you look at the camera:
+  while the hover preview is out or the window shows snapshots, or when you
+  ask with a refresh button. Otherwise the tile keeps the last picture,
+  with its time.
+- When Connect fails in Settings, the message says whether ui.com refused
+  the key itself or only the console, and adds ui.com's or the console's
+  own answer, such as "403 insufficient permissions".
+
+### Español
+
+- Video en vivo en la ventana de la cámara. Activa **En vivo** en la barra
+  de la ventana:
+  - En casa, o con Teleport, se ve el video de la propia cámara. Muelle le
+    pide a UniFi Protect que active la transmisión segura de la cámara
+    (RTSPS) si no lo está, así que no hay nada que activar a mano. Windows
+    decodifica el video, en la tarjeta gráfica cuando puede.
+  - Donde no se llega al video, como mediante ui.com fuera de casa, muestra
+    una foto nueva cada segundo, marcada "Casi en vivo".
+  - En vivo empieza apagado cada vez que se abre la ventana. Apagarlo,
+    cerrar o minimizar la ventana, bloquear el PC o suspenderlo detiene la
+    transmisión por completo.
+- La ventana de la cámara ya no tiene la barra de título de Windows. Su
+  propia barra, con cerrar, siempre visible, actualizar, Protect y En vivo,
+  aparece mientras el puntero está sobre la ventana y se desvanece al
+  salir. Arrastra la imagen para mover la ventana.
+- Un botón de Protect en la ventana de la cámara y en la vista previa, y
+  "Ver en Protect" en el menú del mosaico, abren la página de UniFi Protect
+  (unifi.ui.com) en el navegador.
+- Mediante ui.com, solo se pide una foto mientras miras la cámara: con la
+  vista previa abierta o la ventana mostrando fotos, o cuando la pides con
+  un botón de actualizar. Si no, el mosaico conserva la última foto, con su
+  hora.
+- Cuando Conectar falla en Ajustes, el mensaje dice si ui.com rechazó la
+  clave o solo la consola, y añade la respuesta de ui.com o de la consola,
+  como "403 insufficient permissions".
+
 ## [0.1.42]
 
 ### English

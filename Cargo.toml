@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "apps/dock", "apps/settings/src-tauri", "spikes"]
 
 [workspace.package]
-version = "0.1.42"
+version = "0.1.50"
 edition = "2024"
 license = "MIT"
 
@@ -17,6 +17,7 @@ windows-numerics = "0.3"
 muelle-config = { path = "crates/muelle-config" }
 muelle-core = { path = "crates/muelle-core" }
 muelle-protect = { path = "crates/muelle-protect" }
+muelle-rtsp = { path = "crates/muelle-rtsp" }
 muelle-search = { path = "crates/muelle-search" }
 muelle-shell = { path = "crates/muelle-shell" }
 

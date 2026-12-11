@@ -8,6 +8,24 @@ import type { Texts } from "./i18n";
 
 /** What connecting or listing ended with: a code from the native side. */
 type Status = "" | "connecting" | "connected" | string;
+/** What the console or ui.com answered when it refused: its status and its
+ * own short reason. */
+interface Answer { status: number; said: string | null }
+
+/** A failure's code and the answer behind it, from a string (a code alone)
+ * or a `CameraFailure`. Through ui.com, a refusal while reaching a console
+ * the key was already accepted for is that console's, not the key's. */
+function failureOf(reason: unknown, reaching = false): { code: string; answer: Answer | null } {
+  const failure = typeof reason === "string" ? { code: reason, status: null, said: null }
+    : reason && typeof reason === "object" && typeof (reason as { code?: unknown }).code === "string"
+      ? reason as { code: string; status?: unknown; said?: unknown }
+      : { code: "unexpected", status: null, said: null };
+  const code = reaching && failure.code === "unauthorized" ? "consoleRefused" : failure.code;
+  const answer = typeof failure.status === "number" && failure.status > 0
+    ? { status: failure.status, said: typeof failure.said === "string" && failure.said.trim() !== "" ? failure.said.trim() : null }
+    : null;
+  return { code, answer };
+}
 
 /** The camera card in the Dock, from a UniFi Protect console, reached on this
  * network or through ui.com. Each route's API key is typed here and handed to
@@ -22,6 +40,7 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
   const [keySaved, setKeySaved] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const [status, setStatus] = useState<Status>("");
+  const [answer, setAnswer] = useState<Answer | null>(null);
   const [version, setVersion] = useState("");
   const [renewed, setRenewed] = useState(false);
   const [cameras, setCameras] = useState<CameraChoice[]>([]);
@@ -36,6 +55,20 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
   const listedFrom = useRef("");
   const change = useRef(onChange);
   change.current = onChange;
+
+  /** Shows a new state, forgetting the answer behind the last failure. */
+  function show(next: Status) {
+    setStatus(next);
+    setAnswer(null);
+  }
+
+  /** Shows a failure, if it is still the latest thing asked. */
+  function fail(reason: unknown, expected: number, reaching = false) {
+    if (!mounted.current || generation.current !== expected) return;
+    const failure = failureOf(reason, reaching);
+    setStatus(failure.code);
+    setAnswer(failure.answer);
+  }
 
   useEffect(() => {
     mounted.current = true;
@@ -65,9 +98,7 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
       : listCameras(config.cameraConsole ?? "", config.cameraCertificate ?? "");
     void listing.then((list) => {
       if (mounted.current && generation.current === expected) setCameras(list);
-    }).catch((code: unknown) => {
-      if (mounted.current && generation.current === expected) setStatus(typeof code === "string" ? code : "unexpected");
-    });
+    }).catch((reason: unknown) => fail(reason, expected, cloud));
   }, [listFrom]);
 
   /** Switches between this network and ui.com. Answers still on their way
@@ -76,7 +107,7 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
     if (next === (cloud ? "cloud" : "local")) return;
     ++generation.current;
     listedFrom.current = "";
-    setStatus("");
+    show("");
     setVersion("");
     setRenewed(false);
     setCameras([]);
@@ -89,7 +120,7 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
   function connect() {
     if (!ready) return;
     const expected = ++generation.current;
-    setStatus("connecting");
+    show("connecting");
     setRenewed(false);
     connectCamera(address.trim(), typing ? key.trim() : null).then((found) => {
       if (!mounted.current || generation.current !== expected) return;
@@ -97,7 +128,7 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
         && config.cameraCertificate !== found.certificate);
       setCameras(found.cameras);
       setVersion(found.version);
-      setStatus("connected");
+      show("connected");
       setKeySaved(true);
       setReplacing(false);
       setKey("");
@@ -112,9 +143,7 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
         cameraId: kept?.id ?? null,
         cameraName: kept?.name ?? null,
       });
-    }).catch((code: unknown) => {
-      if (mounted.current && generation.current === expected) setStatus(typeof code === "string" ? code : "unexpected");
-    });
+    }).catch((reason: unknown) => fail(reason, expected));
   }
 
   const cloudTyping = !cloudKeySaved || cloudReplacing;
@@ -122,7 +151,7 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
   function connectThroughCloud() {
     if (!cloudReady) return;
     const expected = ++generation.current;
-    setStatus("connecting");
+    show("connecting");
     connectCloud(cloudTyping ? cloudKey.trim() : null).then((found) => {
       if (!mounted.current || generation.current !== expected) return;
       setCloudKeySaved(true);
@@ -130,16 +159,14 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
       setCloudKey("");
       setConsoles(found);
       if (found.length === 0) {
-        setStatus("noConsoles");
+        show("noConsoles");
         return;
       }
       // Keep the console chosen before, or take the first with Protect.
       const kept = found.find((choice) => choice.id === config.cameraHost)
         ?? found.find((choice) => choice.protect === true) ?? found[0];
       pickConsole(kept, expected);
-    }).catch((code: unknown) => {
-      if (mounted.current && generation.current === expected) setStatus(typeof code === "string" ? code : "unexpected");
-    });
+    }).catch((reason: unknown) => fail(reason, expected));
   }
 
   /** Chooses `console` at ui.com and lists its cameras, keeping the camera
@@ -148,7 +175,7 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
     const same = host.id === config.cameraHost;
     const before = same ? config.cameraId : null;
     listedFrom.current = `cloud ${host.id}`;
-    setStatus("connecting");
+    show("connecting");
     setCameras([]);
     change.current({
       cameraHost: host.id,
@@ -159,13 +186,11 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
       if (!mounted.current || generation.current !== expected) return;
       setCameras(found.cameras);
       setVersion(found.version);
-      setStatus("connected");
+      show("connected");
       const kept = found.cameras.find((camera) => camera.id === before)
         ?? found.cameras.find((camera) => camera.online) ?? found.cameras[0];
       change.current({ cameraId: kept?.id ?? null, cameraName: kept?.name ?? null });
-    }).catch((code: unknown) => {
-      if (mounted.current && generation.current === expected) setStatus(typeof code === "string" ? code : "unexpected");
-    });
+    }).catch((reason: unknown) => fail(reason, expected, true));
   }
 
   function forget() {
@@ -175,12 +200,12 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
       setKeySaved(false);
       setReplacing(false);
       setCameras([]);
-      setStatus("");
+      show("");
       setVersion("");
       setRenewed(false);
       listedFrom.current = "";
       change.current({ cameraConsole: null, cameraCertificate: null, cameraId: null, cameraName: null });
-    }).catch(() => { if (mounted.current) setStatus("keyStore"); });
+    }).catch(() => { if (mounted.current) show("keyStore"); });
   }
 
   function forgetThroughCloud() {
@@ -191,16 +216,17 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
       setCloudReplacing(false);
       setConsoles([]);
       setCameras([]);
-      setStatus("");
+      show("");
       setVersion("");
       listedFrom.current = "";
       change.current({ cameraHost: null, cameraHostName: null, cameraId: null, cameraName: null });
-    }).catch(() => { if (mounted.current) setStatus("keyStore"); });
+    }).catch(() => { if (mounted.current) show("keyStore"); });
   }
 
   const errors: Record<string, string> = cloud ? {
     offline: t.cameraErrorCloudOffline,
     unauthorized: t.cameraErrorCloudKey,
+    consoleRefused: t.cameraErrorCloudConsoleKey,
     key: t.cameraErrorCloudKeyFormat,
     keyNeeded: t.cameraErrorCloudKeyNeeded,
     notFound: t.cameraErrorCloudNotFound,
@@ -216,10 +242,16 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
     address: t.cameraErrorAddress,
     keyStore: t.cameraErrorKeyStore,
   };
+  // A refusal says, after what it means, what was answered: ui.com's or the
+  // console's own words.
+  const answered = answer
+    ? (cloud ? t.cameraAnswerCloud : t.cameraAnswerConsole)
+      .replace("{answer}", answer.said ? `${answer.status} ${answer.said}` : `${answer.status}`)
+    : "";
   const message = status === "connecting" ? t.cameraConnecting
     : status === "connected" ? [t.cameraConnected.replace("{version}", version), renewed ? t.cameraCertificateRenewed : ""].filter(Boolean).join(" ")
       : status === "" ? ""
-        : errors[status] ?? t.cameraErrorUnexpected;
+        : [errors[status] ?? t.cameraErrorUnexpected, answered].filter(Boolean).join(" ");
   const saved = cloud ? cloudKeySaved && !cloudReplacing : keySaved && !replacing;
 
   // The camera and console chosen before stay listed while the lists load.
@@ -249,7 +281,7 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
           {cloudTyping
             ? <input className="text-input" type="password" dir="ltr" spellCheck={false} autoComplete="off" maxLength={512}
               aria-label={t.cameraCloudKey} placeholder={t.cameraCloudKey} value={cloudKey}
-              onChange={(event) => { setCloudKey(event.target.value); setStatus(""); }} />
+              onChange={(event) => { setCloudKey(event.target.value); show(""); }} />
             : <button type="button" className="push" onClick={() => setCloudReplacing(true)}>{t.cameraKeyReplace}</button>}
           <button type="submit" className="push" disabled={!cloudReady}>
             {status === "connecting" ? t.cameraConnecting : t.cameraConnect}
@@ -263,11 +295,11 @@ export function CameraSettings({ config, texts: t, locale, onChange }: {
         <form className="camera-connect" onSubmit={(event) => { event.preventDefault(); connect(); }}>
           <input className="text-input" dir="ltr" spellCheck={false} autoComplete="off" maxLength={260}
             aria-label={t.cameraAddress} placeholder="192.168.1.1" value={address}
-            onChange={(event) => { setAddress(event.target.value); setStatus(""); }} />
+            onChange={(event) => { setAddress(event.target.value); show(""); }} />
           {typing
             ? <input className="text-input" type="password" dir="ltr" spellCheck={false} autoComplete="off" maxLength={512}
               aria-label={t.cameraKey} placeholder={t.cameraKey} value={key}
-              onChange={(event) => { setKey(event.target.value); setStatus(""); }} />
+              onChange={(event) => { setKey(event.target.value); show(""); }} />
             : <button type="button" className="push" onClick={() => setReplacing(true)}>{t.cameraKeyReplace}</button>}
           <button type="submit" className="push" disabled={!ready}>
             {status === "connecting" ? t.cameraConnecting : t.cameraConnect}
