@@ -76,24 +76,26 @@ impl Style {
 }
 
 /// How long a ring takes to spread out and fade.
-const RIPPLE_LASTS: Duration = Duration::from_millis(1300);
+const RIPPLE_LASTS: Duration = Duration::from_millis(1400);
 /// The least time between two rings.
 const RIPPLE_GAP: Duration = Duration::from_millis(80);
 /// A ring's widest, and the pointer's way between two rings, in Dock
-/// thicknesses.
-const RIPPLE_SIZE: f32 = 1.7;
+/// thicknesses. Wide enough to spread out past the magnified icons over
+/// the pointer, which hide the glass under them.
+const RIPPLE_SIZE: f32 = 2.6;
 const RIPPLE_SPACING: f32 = 0.3;
 /// How small a ring starts, against its widest.
 const RIPPLE_START: f32 = 0.12;
 
 const WAKE_LASTS: Duration = Duration::from_millis(600);
 const WAKE_GAP: Duration = Duration::from_millis(18);
-const WAKE_SIZE: f32 = 0.55;
-const WAKE_SPACING: f32 = 0.06;
+/// Wider than an icon, so the trail shows around the icon under the pointer.
+const WAKE_SIZE: f32 = 1.2;
+const WAKE_SPACING: f32 = 0.12;
 /// How small a light of the trail ends, against how it starts.
 const WAKE_END: f32 = 0.55;
 
-const GLOW_SIZE: f32 = 2.4;
+const GLOW_SIZE: f32 = 3.0;
 /// How long the pool of light takes to catch up with the pointer.
 const GLOW_FOLLOW: f32 = 0.25;
 const GLOW_IN: f32 = 0.3;

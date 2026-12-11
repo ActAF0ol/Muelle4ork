@@ -342,20 +342,20 @@ const GLASS_LIGHTS = {
   },
   wake: (c: Rgb, level: number): GlassStop[] => {
     const peak = 0.7 * level;
-    return [[0, lighter(c, 0.6), peak], [0.35, c, peak * 0.55], [1, c, 0]];
+    return [[0, lighter(c, 0.6), peak], [0.45, lighter(c, 0.2), peak * 0.8], [0.75, c, peak * 0.35], [1, c, 0]];
   },
   glow: (c: Rgb, level: number): GlassStop[] => {
-    const peak = 0.6 * level;
-    return [[0, lighter(c, 0.5), peak], [0.45, c, peak * 0.45], [1, c, 0]];
+    const peak = 0.7 * level;
+    return [[0, lighter(c, 0.5), peak], [0.4, lighter(c, 0.15), peak * 0.75], [0.7, c, peak * 0.3], [1, c, 0]];
   },
   aurora: (c: Rgb, level: number): GlassStop[] => {
-    const peak = 0.5 * level;
-    return [[0, c, peak], [0.5, c, peak * 0.5], [1, c, 0]];
+    const peak = 0.6 * level;
+    return [[0, c, peak], [0.45, c, peak * 0.75], [0.75, c, peak * 0.3], [1, c, 0]];
   },
 } as const;
 
 function shimmerStops(colors: readonly Rgb[], level: number): GlassStop[] {
-  const peak = 0.55 * level;
+  const peak = 0.7 * level;
   const at = (along: number) => lighter(colorAt(colors, along), 0.35);
   return [[0, at(0), 0], [0.3, at(0.25), peak * 0.45], [0.5, at(0.5), peak], [0.7, at(0.75), peak * 0.45], [1, at(1), 0]];
 }
@@ -396,7 +396,8 @@ export function GlassEffectPreview({ effect, color, strength, transparency }: {
     lights = [0.1, 0.3, 0.5, 0.7, 0.9].map((at, index) =>
       along(at, index, "var(--ripple)", GLASS_LIGHTS.ripple(colorAt(colors, at), level), "glass-ring"));
   } else if (effect === "wake") {
-    lights = Array.from({ length: 12 }, (_, index) => POINTER_FROM + (index * (POINTER_TO - POINTER_FROM)) / 11).map((at, index) =>
+    // Close together, as the Dock leaves them: a streak, not dots.
+    lights = Array.from({ length: 24 }, (_, index) => POINTER_FROM + (index * (POINTER_TO - POINTER_FROM)) / 23).map((at, index) =>
       along(at, index, "var(--wake)", GLASS_LIGHTS.wake(colorAt(colors, at), level), "glass-dot"));
   } else if (effect === "glow") {
     lights = <span className="glass-follow"><i className="glass-pool" data-rainbow={colors.length > 1 ? "" : undefined}

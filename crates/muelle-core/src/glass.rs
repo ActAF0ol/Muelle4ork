@@ -117,12 +117,12 @@ pub const RIPPLE_PEAK: f32 = 0.85;
 /// The most opacity a trail's light reaches at full strength.
 pub const WAKE_PEAK: f32 = 0.7;
 /// The most opacity the pool of light reaches at full strength.
-pub const GLOW_PEAK: f32 = 0.6;
+pub const GLOW_PEAK: f32 = 0.7;
 /// The most opacity the gleam reaches at full strength.
-pub const SHIMMER_PEAK: f32 = 0.55;
+pub const SHIMMER_PEAK: f32 = 0.7;
 /// The most opacity a cloud of color reaches at full strength: it colors the
 /// glass without hiding what is behind it.
-pub const AURORA_PEAK: f32 = 0.5;
+pub const AURORA_PEAK: f32 = 0.6;
 
 /// A ring of water from its middle (0) to its edge (1): clear inside, then a
 /// bright crest with a faint shadow just outside it, as a ripple bends the
@@ -143,24 +143,29 @@ pub fn ripple_stops(color: [u8; 3], level: f32) -> Vec<Stop> {
 }
 
 /// One light of a trail, from its middle (0) to its edge (1): hot in the
-/// middle, soft at the edge.
+/// middle, soft at the edge. It stays bright out to about half its width,
+/// where it shows around the icon under the pointer.
 #[must_use]
 pub fn wake_stops(color: [u8; 3], level: f32) -> Vec<Stop> {
     let peak = WAKE_PEAK * level.clamp(0.0, 1.0);
     vec![
         stop(0.0, lighter(color, 0.6), peak),
-        stop(0.35, color, peak * 0.55),
+        stop(0.45, lighter(color, 0.2), peak * 0.8),
+        stop(0.75, color, peak * 0.35),
         stop(1.0, color, 0.0),
     ]
 }
 
 /// The pool of light under the pointer, from its middle (0) to its edge (1).
+/// Its middle is under the icons the pointer magnifies, so it keeps much of
+/// its light out past them.
 #[must_use]
 pub fn glow_stops(color: [u8; 3], level: f32) -> Vec<Stop> {
     let peak = GLOW_PEAK * level.clamp(0.0, 1.0);
     vec![
         stop(0.0, lighter(color, 0.5), peak),
-        stop(0.45, color, peak * 0.45),
+        stop(0.4, lighter(color, 0.15), peak * 0.75),
+        stop(0.7, color, peak * 0.3),
         stop(1.0, color, 0.0),
     ]
 }
@@ -186,7 +191,8 @@ pub fn aurora_stops(color: [u8; 3], level: f32) -> Vec<Stop> {
     let peak = AURORA_PEAK * level.clamp(0.0, 1.0);
     vec![
         stop(0.0, color, peak),
-        stop(0.5, color, peak * 0.5),
+        stop(0.45, color, peak * 0.75),
+        stop(0.75, color, peak * 0.3),
         stop(1.0, color, 0.0),
     ]
 }
