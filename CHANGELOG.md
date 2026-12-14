@@ -6,6 +6,28 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.54]
+
+### English
+
+- The menu bar's notification icons now show each app's current icon. They
+  used to show the copy Windows saves, which can keep an app's first icon:
+  OneDrive kept looking offline after it connected. Muelle now asks Explorer
+  for each icon's live picture and follows its changes; where Explorer does
+  not offer it, the saved copy is used as before.
+- An app that animates its icon redraws the menu bar at most once a second.
+
+### Español
+
+- Los íconos de notificación de la barra superior ahora muestran el ícono
+  actual de cada app. Antes mostraban la copia que guarda Windows, que puede
+  quedarse con el primer ícono de una app: OneDrive seguía viéndose sin
+  conexión después de conectarse. Muelle ahora le pide a Explorer la imagen
+  en vivo de cada ícono y sigue sus cambios; si Explorer no la ofrece, se usa
+  la copia guardada como antes.
+- Una app que anima su ícono vuelve a dibujar la barra superior como mucho
+  una vez por segundo.
+
 ## [0.1.53]
 
 ### English

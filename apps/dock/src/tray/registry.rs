@@ -259,10 +259,12 @@ pub(super) fn owners(records: &[Record]) -> HashMap<PathBuf, Vec<isize>> {
     found
 }
 
+/// Where Shell draws `record`'s icon, and for an icon without a GUID the
+/// window it belongs to (with its UID, the icon's exact identity).
 pub(super) fn location(
     record: &Record,
     owners: &HashMap<PathBuf, Vec<isize>>,
-) -> Option<windows::Win32::Foundation::RECT> {
+) -> Option<(windows::Win32::Foundation::RECT, Option<isize>)> {
     let mut identifier = NOTIFYICONIDENTIFIER {
         cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
         ..Default::default()
@@ -270,7 +272,7 @@ pub(super) fn location(
     if let Some(guid) = record.guid {
         identifier.guidItem = guid;
         // SAFETY: Shell validates a documented GUID identity without invoking the app.
-        return unsafe { Shell_NotifyIconGetRect(&identifier).ok() };
+        return unsafe { Shell_NotifyIconGetRect(&identifier).ok() }.map(|rect| (rect, None));
     }
     identifier.uID = record.uid?;
     let path = path_key(record.executable.as_ref()?);
@@ -278,7 +280,7 @@ pub(super) fn location(
         identifier.hWnd = HWND(*window as _);
         // SAFETY: Exact executable + HWND + UID, not tooltip or basename guessing.
         if let Ok(rect) = unsafe { Shell_NotifyIconGetRect(&identifier) } {
-            return Some(rect);
+            return Some((rect, Some(*window)));
         }
     }
     None
