@@ -943,6 +943,13 @@ export function App() {
                     onChange={(menuBarDimInactive) => update({ menuBarDimInactive })}
                   />
                 </SubRow>
+                <SubRow label={t.menuBarLiveTrayIcons} hint={t.menuBarLiveTrayIconsHint} open={config.menuBar}>
+                  <Toggle
+                    label={t.menuBarLiveTrayIcons}
+                    checked={config.menuBarLiveTrayIcons ?? true}
+                    onChange={(menuBarLiveTrayIcons) => update({ menuBarLiveTrayIcons })}
+                  />
+                </SubRow>
                 <SubRow
                   label={t.islandStyle}
                   stacked

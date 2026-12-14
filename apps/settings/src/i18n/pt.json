@@ -82,6 +82,8 @@
   "menuBarAllDisplaysHint": "Mostra a barra em cada tela.",
   "menuBarDimInactive": "Atenuar nas outras telas",
   "menuBarDimInactiveHint": "Como no macOS, a barra de uma tela em que você não está trabalhando fica atenuada.",
+  "menuBarLiveTrayIcons": "Ícones de notificação ao vivo",
+  "menuBarLiveTrayIconsHint": "Mostra o ícone atual de cada app, como o status de sincronização do OneDrive. O Muelle repassa ao Windows as atualizações de ícones dos apps. Desative se um ícone de notificação apresentar problemas.",
   "menuBarContent": "Na barra",
   "menuBarMusic": "Reprodutor de mídia",
   "menuBarMusicHint": "Mostra o conteúdo e seus controles na ilha.",

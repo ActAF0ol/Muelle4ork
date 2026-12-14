@@ -6,6 +6,39 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.55]
+
+### English
+
+- The menu bar's notification icons now really show each app's current
+  icon, such as OneDrive's sync status instead of the "offline" cloud it
+  started with. 0.1.54 asked Explorer for live pictures, but Windows 11
+  never sends them. Muelle now sees the icon updates apps send to the
+  taskbar and passes each one on to Windows unchanged, as RetroBar does.
+  When it starts, it asks the apps on show to send their icons again.
+- New switch: Settings → Menu bar → **Live notification icons** (on). Turned
+  off, the menu bar shows the copies Windows saves, as before.
+- Costs: a check once a second that apps still reach Muelle first, and a
+  copy of a picture when an app changes its icon. Explorer still keeps
+  every icon, so nothing is lost when Muelle closes or the switch is off.
+
+### Español
+
+- Los íconos de notificación de la barra superior ahora sí muestran el ícono
+  actual de cada app, como el estado de sincronización de OneDrive en vez de
+  la nube "sin conexión" con la que empezó. La 0.1.54 le pedía a Explorer las
+  imágenes en vivo, pero Windows 11 nunca las envía. Ahora Muelle ve las
+  actualizaciones de íconos que las apps envían a la barra de tareas y le
+  pasa cada una a Windows sin cambios, como hace RetroBar. Al iniciar, pide
+  a las apps visibles que vuelvan a enviar sus íconos.
+- Nuevo interruptor: Configuración → Barra superior → **Iconos de
+  notificación en vivo** (activado). Desactivado, la barra muestra las copias
+  que guarda Windows, como antes.
+- Costo: una comprobación por segundo de que las apps siguen llegando
+  primero a Muelle, y una copia de la imagen cuando una app cambia su ícono.
+  Explorer sigue guardando todos los íconos, así que no se pierde nada al
+  cerrar Muelle o con el interruptor apagado.
+
 ## [0.1.54]
 
 ### English

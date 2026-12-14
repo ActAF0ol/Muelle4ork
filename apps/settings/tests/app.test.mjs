@@ -476,7 +476,8 @@ test("retired Windows status-item overrides expose no controls and create no sav
         texts[language].menuBarMusic,
         texts[language].accessoryBattery, texts[language].menuBarSystemMonitor,
         texts[language].menuBarNotifications, texts[language].menuBarAllDisplays,
-        texts[language].menuBarDimInactive, texts[language].islandHoverExpand, texts[language].musicVisualizer,
+        texts[language].menuBarDimInactive, texts[language].menuBarLiveTrayIcons,
+        texts[language].islandHoverExpand, texts[language].musicVisualizer,
         texts[language].menuBarCircle, texts[language].menuBarIconAnimation,
         texts[language].menuBarCircleMenu, texts[language].menuBarAccent]);
       view.fire(32);
@@ -493,7 +494,7 @@ test("menu bar extras start on and each saves only its own choice", async () => 
   try {
     const checked = (label) => [...elements(view.body())].find((node) =>
       node.props.label === label && "checked" in node.props).props.checked;
-    for (const key of ["menuBarCircle", "menuBarIconAnimation", "menuBarCircleMenu"]) {
+    for (const key of ["menuBarCircle", "menuBarIconAnimation", "menuBarCircleMenu", "menuBarLiveTrayIcons"]) {
       const text = texts.en[key];
       assert.equal(checked(text), true, key);
       view.change(text, false);

@@ -82,6 +82,8 @@
   "menuBarAllDisplaysHint": "연결된 각 디스플레이에 메뉴 막대를 표시합니다.",
   "menuBarDimInactive": "비활성 디스플레이 어둡게",
   "menuBarDimInactiveHint": "macOS처럼 현재 작업 중이 아닌 디스플레이의 메뉴 막대를 흐리게 표시합니다.",
+  "menuBarLiveTrayIcons": "실시간 알림 아이콘",
+  "menuBarLiveTrayIconsHint": "OneDrive 동기화 상태처럼 각 앱의 현재 아이콘을 표시합니다. Muelle가 앱의 아이콘 업데이트를 Windows에 전달합니다. 알림 아이콘이 이상하게 동작하면 끄세요.",
   "menuBarContent": "메뉴 막대 항목",
   "menuBarMusic": "미디어 플레이어",
   "menuBarMusicHint": "아일랜드 영역에 재생 중인 미디어와 조작 버튼을 표시합니다.",

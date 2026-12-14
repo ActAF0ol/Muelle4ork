@@ -385,6 +385,7 @@ impl App {
                 speed: self.config.menu_bar_accent_speed,
                 brightness: self.config.menu_bar_accent_brightness,
             }),
+            live_tray_icons: self.config.menu_bar_live_tray_icons,
         };
         if !self.config.menu_bar {
             self.menubar = None;

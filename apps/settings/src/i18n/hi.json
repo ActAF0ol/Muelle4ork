@@ -82,6 +82,8 @@
   "menuBarAllDisplaysHint": "हर स्क्रीन पर बार दिखाता है।",
   "menuBarDimInactive": "अन्य डिस्प्ले पर मंद करें",
   "menuBarDimInactiveHint": "macOS की तरह, जिस डिस्प्ले पर आप काम नहीं कर रहे उसका बार मंद हो जाता है।",
+  "menuBarLiveTrayIcons": "लाइव सूचना आइकन",
+  "menuBarLiveTrayIconsHint": "हर ऐप का मौजूदा आइकन दिखाता है, जैसे OneDrive की सिंक स्थिति। Muelle ऐप्स के आइकन अपडेट Windows तक पहुँचाता है। अगर कोई सूचना आइकन ठीक से काम न करे तो इसे बंद करें।",
   "menuBarContent": "बार में",
   "menuBarMusic": "मीडिया प्लेयर",
   "menuBarMusicHint": "आइलैंड में मीडिया और उसके नियंत्रण दिखाता है।",

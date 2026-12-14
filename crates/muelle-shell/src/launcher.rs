@@ -268,19 +268,17 @@ fn tap(keys: &[VIRTUAL_KEY]) {
 /// did nothing after a click on the dock with no window open, only the
 /// desktop (issue #118). The key remains for when the taskbar is missing.
 pub fn open_start_menu() {
-    // SAFETY: A lookup and a queued system command to Explorer's taskbar,
-    // which opens Start for it; nothing is read back.
-    let asked = unsafe {
-        FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|taskbar| {
-            PostMessageW(
-                Some(taskbar),
-                WM_SYSCOMMAND,
-                WPARAM(SC_TASKLIST as usize),
-                LPARAM(0),
-            )
-            .is_ok()
-        })
-    };
+    // SAFETY: A queued system command to Explorer's taskbar, which opens
+    // Start for it; nothing is read back.
+    let asked = crate::taskbar::explorer_tray().is_some_and(|taskbar| unsafe {
+        PostMessageW(
+            Some(taskbar),
+            WM_SYSCOMMAND,
+            WPARAM(SC_TASKLIST as usize),
+            LPARAM(0),
+        )
+        .is_ok()
+    });
     if !asked {
         tap(&[VK_LWIN]);
     }

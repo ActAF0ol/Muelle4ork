@@ -1,7 +1,7 @@
-//! Promoted Windows notification icons. No taskbar reveal, injection or polling.
+//! Promoted Windows notification icons. No taskbar reveal or injection.
 //! Windows remains the visibility authority. UIA and registry access run off UI.
-//! Images come live from Explorer where it offers them (`live`), else from its
-//! saved copy in the registry.
+//! Pictures come from what apps send their icons, seen by the relay (`relay`)
+//! while that is on, else from Explorer's saved copy in the registry.
 #[cfg(test)]
 #[path = "tray/fixture.rs"]
 mod fixture;
@@ -11,6 +11,8 @@ mod live;
 mod native;
 #[path = "tray/registry.rs"]
 mod registry;
+#[path = "tray/relay.rs"]
+mod relay;
 pub fn registry_path() -> windows::core::PCWSTR {
     registry::PATH
 }
@@ -27,7 +29,7 @@ use std::{
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
-    UI::WindowsAndMessaging::PostMessageW,
+    UI::WindowsAndMessaging::{IsWindow, PostMessageW},
 };
 
 /// Least time between two redraws for icon pictures alone, so an app that
@@ -144,9 +146,13 @@ pub struct Watch {
     snapshot: Arc<Mutex<Snapshot>>,
     target: Arc<AtomicIsize>,
     stopped: Arc<AtomicBool>,
+    store: Arc<live::Store>,
+    shared: Arc<relay::Shared>,
+    relay: Option<relay::Relay>,
 }
 impl Watch {
-    pub fn new(hwnd: isize, message: u32) -> Option<Self> {
+    /// `live`: relay apps' icon messages for their current pictures.
+    pub fn new(hwnd: isize, message: u32, live: bool) -> Option<Self> {
         let (sender, receiver) = mpsc::sync_channel(16);
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
         let target = Arc::new(AtomicIsize::new(hwnd));
@@ -162,6 +168,10 @@ impl Watch {
         let events = signal.clone();
         let pending = signal.pending.clone();
         let images_pending = signal.images.clone();
+        let store = Arc::new(live::Store::default());
+        let shared = Arc::new(relay::Shared::default());
+        let pictures = store.clone();
+        let relay_state = shared.clone();
         std::thread::Builder::new()
             .name("tray-icons".into())
             .spawn(move || {
@@ -171,11 +181,7 @@ impl Watch {
                     return;
                 }
                 if let Ok(mut client) = native::Client::new(events.clone()) {
-                    let store = Arc::new(live::Store::default());
-                    let mut feed: Option<live::Feed> = None;
-                    // The Explorer that refused a feed; asked again only once
-                    // it is replaced, so a refusal costs one call.
-                    let mut refused = None;
+                    let store = pictures;
                     // Each icon on show and its Shell identity, from the last scan.
                     let mut bound: Vec<(u64, live::Identity)> = Vec::new();
                     let mut last_scan = Instant::now()
@@ -191,7 +197,9 @@ impl Watch {
                         let wake = retry_at.into_iter().chain(images_due).min();
                         let received = match wake {
                             Some(at) => {
-                                match receiver.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                                match receiver
+                                    .recv_timeout(at.saturating_duration_since(Instant::now()))
+                                {
                                     Ok(command) => Some(command),
                                     Err(RecvTimeoutError::Timeout) => None,
                                     Err(RecvTimeoutError::Disconnected) => break,
@@ -275,27 +283,10 @@ impl Watch {
                             None
                         };
                         retry_at = retry.map(|delay| Instant::now() + delay);
-                        // Live pictures, once Explorer's tray answers: then its
-                        // notification-area manager is surely running.
-                        let taskbar = live::taskbar();
-                        if feed.as_ref().is_some_and(|f| !f.serves(taskbar)) {
-                            feed = None;
-                            store.clear();
-                        }
-                        if feed.is_none()
-                            && client.connected()
-                            && taskbar != 0
-                            && refused != Some(taskbar)
-                        {
-                            feed = live::Feed::start(&store, events.clone(), taskbar);
-                            if feed.is_none() {
-                                refused = Some(taskbar);
-                                store.clear();
-                                muelle_shell::log::line(
-                                    "bandeja: Explorer no da imágenes en vivo; se usan las guardadas",
-                                );
-                            }
-                        }
+                        // SAFETY: Window handle checks only.
+                        store.retain_windows(|hwnd| unsafe {
+                            IsWindow(Some(HWND(hwnd as _))).as_bool()
+                        });
                         let old = output.lock().map(|s| s.clone()).unwrap_or_default();
                         let locations: Vec<_> = records
                             .iter()
@@ -303,10 +294,9 @@ impl Watch {
                                 let (rect, owner) = registry::location(r, &owners)?;
                                 let identity = match (r.guid, owner) {
                                     (Some(guid), _) => live::Identity::Guid(guid),
-                                    (None, Some(hwnd)) => live::Identity::Window {
-                                        hwnd,
-                                        id: r.uid?,
-                                    },
+                                    (None, Some(hwnd)) => {
+                                        live::Identity::Window { hwnd, id: r.uid? }
+                                    }
                                     (None, None) => return None,
                                 };
                                 Some((r.id, rect, identity))
@@ -381,6 +371,18 @@ impl Watch {
                         icons.sort_by_key(|(left, _)| *left);
                         let icons: Vec<_> = icons.into_iter().map(|(_, i)| i).collect();
                         bound = identities;
+                        // Once the relay is first, the apps on show are asked
+                        // for their icons, so their pictures need no change.
+                        let mut targets: Vec<isize> = bound
+                            .iter()
+                            .filter_map(|(_, identity)| match identity {
+                                live::Identity::Window { hwnd, .. } => Some(*hwnd),
+                                live::Identity::Guid(_) => None,
+                            })
+                            .collect();
+                        targets.sort_unstable();
+                        targets.dedup();
+                        relay_state.nudge(&targets);
                         publish(&output, &window, message, icons);
                         // This scan drew the latest pictures.
                         images_due = None;
@@ -389,22 +391,39 @@ impl Watch {
                         // Refresh signals are interchangeable; leave action commands
                         // ordered rather than draining and losing a click.
                     }
-                    // Unregistered on the MTA that registered it.
-                    drop(feed);
                 }
                 unsafe {
                     CoUninitialize();
                 }
             })
             .ok()?;
-        let watch = Self {
+        let mut watch = Self {
             signal,
             snapshot,
             target,
             stopped,
+            store,
+            shared,
+            relay: None,
         };
+        watch.set_live(live);
         watch.refresh();
         Some(watch)
+    }
+    /// Starts or stops relaying icon messages. Stopped, the saved copies
+    /// come back at the next scan.
+    pub fn set_live(&mut self, live: bool) {
+        if live == self.relay.is_some() {
+            return;
+        }
+        if live {
+            self.relay =
+                relay::Relay::start(self.store.clone(), self.signal.clone(), self.shared.clone());
+        } else {
+            self.relay = None;
+            self.store.clear();
+            self.signal.images();
+        }
     }
     pub fn snapshot(&self) -> Snapshot {
         self.snapshot.lock().map(|s| s.clone()).unwrap_or_default()
@@ -495,7 +514,8 @@ mod tests {
     #[test]
     #[ignore = "read-only probe against the signed-in Windows desktop"]
     fn live_hidden_taskbar_icons() -> anyhow::Result<()> {
-        let watch = Watch::new(0, 0).ok_or_else(|| anyhow::anyhow!("worker could not start"))?;
+        let watch =
+            Watch::new(0, 0, false).ok_or_else(|| anyhow::anyhow!("worker could not start"))?;
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(8) {
             let snapshot = watch.snapshot();

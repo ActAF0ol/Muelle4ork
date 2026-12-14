@@ -1,64 +1,12 @@
-//! Live notification-icon images, straight from Explorer's notification-area
-//! manager (`ITrayNotify`, the interface behind Windows' "Notification Area
-//! Icons" control panel, which Chromium also uses). Explorer answers a new
-//! callback at once with every icon it holds and then reports each change, so
-//! an icon's image follows the app. The registry's `IconSnapshot` is only
-//! Explorer's saved copy and can keep an app's first image for good: OneDrive
-//! starts out offline and stayed drawn that way (issue #121).
-//!
-//! Read-only: Muelle registers a callback and never sets a preference. When
-//! Explorer does not offer the interface, the registry copy is used as before.
-#![allow(non_snake_case, reason = "COM methods keep Windows' names")]
-use muelle_shell::icons::{IconImage, icon_image};
-use std::{
-    ffi::c_void,
-    sync::{Arc, Mutex},
-};
-use windows::{
-    Win32::{
-        Foundation::{HWND, S_OK},
-        System::Com::{CLSCTX_ALL, CoCreateInstance},
-        UI::WindowsAndMessaging::{FindWindowW, HICON},
-    },
-    core::{GUID, HRESULT, IUnknown, Interface, PWSTR, w},
-};
-use windows_core::{IUnknown_Vtbl, implement, interface};
+//! The latest picture each notification icon was given, as the relay
+//! (`relay`) saw apps send them. Looked up by the identity Shell gives the
+//! icon: its GUID, else its window and id.
+use muelle_shell::icons::IconImage;
+use std::sync::{Arc, Mutex};
+use windows::core::GUID;
 
-use super::Signal;
-
-/// Explorer's notification-area manager.
-const CLSID_TRAY_NOTIFY: GUID = GUID::from_u128(0x25DEAD04_1EAC_4911_9E3A_AD0A4AB560FD);
-/// Explorer keeps one entry per icon it has seen; bounded all the same.
+/// Bounded all the same: an entry per icon the relay saw.
 const MOST: usize = 256;
-/// Notification icons are small; anything larger is not one.
-const LARGEST: u32 = 256;
-
-/// One icon as Explorer describes it. The layout belongs to the interface
-/// below: it cannot change without the interface's identifier changing.
-#[repr(C)]
-struct NotifyItem {
-    exe_name: PWSTR,
-    tip: PWSTR,
-    icon: HICON,
-    hwnd: HWND,
-    preference: u32,
-    id: u32,
-    guid: GUID,
-}
-
-#[interface("D782CCBA-AFB0-43F1-94DB-FDA3779EACCB")]
-unsafe trait INotificationCB: IUnknown {
-    fn Notify(&self, event: u32, item: *const NotifyItem) -> HRESULT;
-}
-
-/// Windows 8 and later. Only the first two methods are declared: Muelle never
-/// calls the others (SetPreference, EnableAutoTray, DoAction), which change
-/// what Windows shows.
-#[interface("D133CE13-3537-48BA-93A7-AFCD5D2053B4")]
-unsafe trait ITrayNotify: IUnknown {
-    fn RegisterCallback(&self, callback: *mut c_void, cookie: *mut u32) -> HRESULT;
-    fn UnregisterCallback(&self, cookie: *mut u32) -> HRESULT;
-}
 
 /// Which notification icon an image belongs to, as Shell identifies it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,7 +39,7 @@ impl Entry {
     }
 }
 
-/// The latest image Explorer reported for each icon.
+/// The latest picture each icon was given.
 #[derive(Default)]
 pub(super) struct Store(Mutex<Vec<Entry>>);
 
@@ -110,10 +58,18 @@ impl Store {
         }
     }
 
+    /// Forgets icons whose window is gone: their app exited without
+    /// removing them, and a new window could reuse the handle.
+    pub fn retain_windows(&self, alive: impl Fn(isize) -> bool) {
+        if let Ok(mut entries) = self.0.lock() {
+            entries.retain(|entry| alive(entry.hwnd));
+        }
+    }
+
     /// Records an icon's image (`None`: it has none to show). True when what
     /// would be drawn changed; an app setting the same picture again is not a
     /// change, so it costs no redraw.
-    fn put(&self, guid: GUID, hwnd: isize, id: u32, image: Option<IconImage>) -> bool {
+    pub fn put(&self, guid: GUID, hwnd: isize, id: u32, image: Option<IconImage>) -> bool {
         let Ok(mut entries) = self.0.lock() else {
             return false;
         };
@@ -146,96 +102,6 @@ impl Store {
                 });
                 true
             }
-        }
-    }
-}
-
-#[implement(INotificationCB)]
-struct Callback {
-    store: Arc<Store>,
-    signal: Signal,
-}
-
-impl INotificationCB_Impl for Callback_Impl {
-    unsafe fn Notify(&self, _event: u32, item: *const NotifyItem) -> HRESULT {
-        // SAFETY: Explorer passes the item for the duration of this call.
-        let Some(item) = (unsafe { item.as_ref() }) else {
-            return S_OK;
-        };
-        // Copied now: Explorer may replace this icon as soon as the call ends.
-        let image = (!item.icon.is_invalid())
-            .then(|| icon_image(item.icon))
-            .flatten()
-            .filter(|image| {
-                (1..=LARGEST).contains(&image.width) && (1..=LARGEST).contains(&image.height)
-            });
-        if self
-            .store
-            .put(item.guid, item.hwnd.0 as isize, item.id, image)
-        {
-            self.signal.images();
-        }
-        S_OK
-    }
-}
-
-/// The taskbar window Explorer runs now (0: none). A new one means Explorer
-/// restarted and its notification area with it.
-pub(super) fn taskbar() -> isize {
-    // SAFETY: Class lookup only.
-    unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.map_or(0, |window| window.0 as isize)
-}
-
-/// A callback registered with one Explorer; unregistered when dropped.
-pub(super) struct Feed {
-    tray: ITrayNotify,
-    cookie: u32,
-    taskbar: isize,
-    _callback: INotificationCB,
-}
-
-impl Feed {
-    /// Registers with the Explorer that runs `taskbar`. Before this returns,
-    /// Explorer has reported every icon it holds into `store`. Called on the
-    /// tray worker's MTA, only once Explorer's tray answers.
-    pub fn start(store: &Arc<Store>, signal: Signal, taskbar: isize) -> Option<Self> {
-        store.clear();
-        // SAFETY: Explorer's own class, as Chromium creates it. The callback
-        // and its store outlive the registration (dropped after unregistering).
-        let feed = unsafe {
-            let unknown: IUnknown = CoCreateInstance(&CLSID_TRAY_NOTIFY, None, CLSCTX_ALL).ok()?;
-            let tray: ITrayNotify = unknown.cast().ok()?;
-            let callback: INotificationCB = Callback {
-                store: store.clone(),
-                signal,
-            }
-            .into();
-            let mut cookie = 0;
-            tray.RegisterCallback(callback.as_raw(), &mut cookie)
-                .ok()
-                .ok()?;
-            Self {
-                tray,
-                cookie,
-                taskbar,
-                _callback: callback,
-            }
-        };
-        Some(feed)
-    }
-
-    pub fn serves(&self, taskbar: isize) -> bool {
-        self.taskbar == taskbar
-    }
-}
-
-impl Drop for Feed {
-    fn drop(&mut self) {
-        // SAFETY: Our own registration on the MTA that made it. A pointer to
-        // the cookie, as the interface takes it. Fails quickly, harmlessly,
-        // when that Explorer is gone.
-        unsafe {
-            let _ = self.tray.UnregisterCallback(&mut self.cookie);
         }
     }
 }
@@ -302,6 +168,16 @@ mod tests {
         assert!(store.put(APP, 10, 1, Some(picture(1))));
         assert!(!store.put(APP, 99, 1, Some(picture(1))));
         assert!(store.image(Identity::Guid(APP)).is_some());
+    }
+
+    #[test]
+    fn icons_of_closed_windows_are_forgotten() {
+        let store = Store::default();
+        assert!(store.put(APP, 10, 1, Some(picture(1))));
+        assert!(store.put(GUID::zeroed(), 20, 7, Some(picture(2))));
+        store.retain_windows(|hwnd| hwnd == 20);
+        assert!(store.image(Identity::Guid(APP)).is_none());
+        assert!(store.image(Identity::Window { hwnd: 20, id: 7 }).is_some());
     }
 
     #[test]

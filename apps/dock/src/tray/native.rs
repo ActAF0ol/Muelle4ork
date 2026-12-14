@@ -10,16 +10,16 @@
 use super::Signal;
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, RECT},
+        Foundation::{E_FAIL, HWND, LPARAM, RECT},
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, SAFEARRAY},
         UI::{
             Accessibility::*,
             WindowsAndMessaging::{
-                ASFW_ANY, AllowSetForegroundWindow, EnumChildWindows, FindWindowW, GetClassNameW,
+                ASFW_ANY, AllowSetForegroundWindow, EnumChildWindows, GetClassNameW,
             },
         },
     },
-    core::{BOOL, Interface, Ref, implement, w},
+    core::{BOOL, Interface, Ref, implement},
 };
 
 #[implement(IUIAutomationStructureChangedEventHandler)]
@@ -87,7 +87,8 @@ impl Client {
         // SAFETY: Read-only traversal. The bridge exposes the real tray buttons even
         // when Shell_TrayWnd itself exposes only its legacy, empty accessibility tree.
         unsafe {
-            let taskbar = FindWindowW(w!("Shell_TrayWnd"), None)?;
+            let taskbar = muelle_shell::taskbar::explorer_tray()
+                .ok_or_else(|| windows::core::Error::from(E_FAIL))?;
             let mut bridges = Vec::<isize>::new();
             let _ = EnumChildWindows(
                 Some(taskbar),
@@ -116,9 +117,7 @@ impl Client {
                     root.FindFirst(TreeScope_Descendants, &condition).ok()?;
                     Some(root)
                 })
-                .ok_or_else(|| {
-                    windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)
-                })?;
+                .ok_or_else(|| windows::core::Error::from(E_FAIL))?;
             // The XAML bridge is a query fragment, not the event tree's owner.
             // Subscribe through Shell's HWND root so removal events are in scope.
             let event_root = self.automation.ElementFromHandle(taskbar)?;

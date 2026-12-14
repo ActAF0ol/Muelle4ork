@@ -229,7 +229,7 @@ impl MenuBar {
                 .then(|| status::watch_privacy(hwnd.0 as isize, REGISTRY_CHANGED))
                 .flatten(),
             tray: primary
-                .then(|| tray::Watch::new(hwnd.0 as isize, TRAY_CHANGED))
+                .then(|| tray::Watch::new(hwnd.0 as isize, TRAY_CHANGED, widgets.live_tray_icons))
                 .flatten(),
             tray_registry: primary
                 .then(|| {
@@ -695,6 +695,11 @@ impl MenuBar {
         }
         if !widgets.island_hover_expand {
             self.cancel_island_hover();
+        }
+        if widgets.live_tray_icons != self.widgets.live_tray_icons
+            && let Some(tray) = &mut self.tray
+        {
+            tray.set_live(widgets.live_tray_icons);
         }
         self.widgets = widgets;
         self.refresh(gfx)

@@ -22,11 +22,11 @@ use windows::{
             Controls::TTM_POP,
             Shell::{ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage},
             WindowsAndMessaging::{
-                FindWindowExW, FindWindowW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor,
-                GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW, GetWindowRect,
-                GetWindowThreadProcessId, IsWindow, LWA_ALPHA, PostMessageW, SW_HIDE,
-                SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindowAsync, WS_EX_LAYERED,
-                WS_EX_TRANSPARENT,
+                FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor,
+                GetLayeredWindowAttributes, GetPropW, GetShellWindow, GetWindow, GetWindowLongPtrW,
+                GetWindowRect, GetWindowThreadProcessId, IsWindow, LWA_ALPHA, PostMessageW,
+                SW_HIDE, SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindowAsync,
+                WS_EX_LAYERED, WS_EX_TRANSPARENT,
             },
         },
     },
@@ -34,6 +34,10 @@ use windows::{
 };
 
 const PRIMARY: PCWSTR = w!("Shell_TrayWnd");
+/// Carried by the dock's notification-icon relay, a hidden window of
+/// Explorer's taskbar class that apps reach first (by design); lookups for
+/// Explorer's own taskbar pass over it.
+pub const RELAY_PROPERTY: PCWSTR = w!("Muelle.TrayRelay");
 const SECONDARY: PCWSTR = w!("Shell_SecondaryTrayWnd");
 const GHOST_STYLES: isize = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
 
@@ -59,8 +63,8 @@ pub fn needs_visibility_repair() -> bool {
 fn take_over_taskbars(bars: &[HWND], file: &std::path::Path) -> bool {
     // A logon task can run before Explorer creates Shell_TrayWnd. Saving
     // an absent shell's state would lose the user's original preference.
-    // SAFETY: Read-only lookup; a secondary bar alone cannot supply GETSTATE.
-    if bars.is_empty() || unsafe { FindWindowW(PRIMARY, None) }.is_err() {
+    // A secondary bar alone cannot supply GETSTATE.
+    if bars.is_empty() || explorer_tray().is_none() {
         return false;
     }
     let Some(autohide) = autohide_enabled() else {
@@ -128,8 +132,7 @@ pub fn give_back_on_exit() {
 pub fn give_back() -> bool {
     restore_saved(&state_file(), |original| {
         let bars = taskbars();
-        // SAFETY: Read-only lookup of Explorer's primary taskbar.
-        if bars.is_empty() || unsafe { FindWindowW(PRIMARY, None) }.is_err() {
+        if bars.is_empty() || explorer_tray().is_none() {
             return original.is_none();
         }
         let mut restored = true;
@@ -304,13 +307,50 @@ fn in_lower_half(screen: RECT, point: POINT) -> bool {
     point.y >= screen.top + (screen.bottom - screen.top) / 2
 }
 
+/// Explorer's primary taskbar window: never the dock's relay window, and the
+/// one in the shell's own process when another tool also made a window of
+/// this class, so that forwarding to it can never bounce back.
+#[must_use]
+pub fn explorer_tray() -> Option<HWND> {
+    // SAFETY: Read-only lookups with a static class name; a window's
+    // property and owning process are readable from any process.
+    unsafe {
+        let shell = GetShellWindow();
+        let mut shell_process = 0;
+        if !shell.is_invalid() {
+            GetWindowThreadProcessId(shell, Some(&mut shell_process));
+        }
+        let mut previous = None;
+        let mut fallback = None;
+        for _ in 0..16 {
+            let Ok(hwnd) = FindWindowExW(None, previous, PRIMARY, None) else {
+                break;
+            };
+            previous = Some(hwnd);
+            if !GetPropW(hwnd, RELAY_PROPERTY).is_invalid() {
+                continue;
+            }
+            if shell_process == 0 {
+                return Some(hwnd);
+            }
+            let mut process = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut process));
+            if process == shell_process {
+                return Some(hwnd);
+            }
+            fallback.get_or_insert(hwnd);
+        }
+        fallback
+    }
+}
+
 fn taskbars() -> Vec<HWND> {
     let mut found = Vec::new();
+    if let Some(hwnd) = explorer_tray() {
+        found.push(hwnd);
+    }
     // SAFETY: Read-only calls with valid static strings.
     unsafe {
-        if let Ok(hwnd) = FindWindowW(PRIMARY, None) {
-            found.push(hwnd);
-        }
         let mut previous = None;
         while let Ok(hwnd) = FindWindowExW(None, previous, SECONDARY, None) {
             found.push(hwnd);
@@ -336,7 +376,7 @@ fn autohide_enabled() -> Option<bool> {
     let present = unsafe {
         !data.hWnd.is_invalid()
             && IsWindow(Some(data.hWnd)).as_bool()
-            && FindWindowW(PRIMARY, None).ok() == Some(data.hWnd)
+            && explorer_tray() == Some(data.hWnd)
     };
     present.then_some(state as u32 & ABS_AUTOHIDE != 0)
 }

@@ -82,6 +82,8 @@
   "menuBarAllDisplaysHint": "প্রতিটি স্ক্রিনে বার দেখায়।",
   "menuBarDimInactive": "অন্য ডিসপ্লেতে ম্লান করুন",
   "menuBarDimInactiveHint": "macOS-এর মতো, যে ডিসপ্লেতে আপনি কাজ করছেন না তার বার ম্লান হয়ে যায়।",
+  "menuBarLiveTrayIcons": "লাইভ বিজ্ঞপ্তি আইকন",
+  "menuBarLiveTrayIconsHint": "প্রতিটি অ্যাপের বর্তমান আইকন দেখায়, যেমন OneDrive-এর সিঙ্ক অবস্থা। Muelle অ্যাপগুলোর আইকন আপডেট Windows-এ পৌঁছে দেয়। কোনো বিজ্ঞপ্তি আইকন ঠিকমতো কাজ না করলে এটি বন্ধ করুন।",
   "menuBarContent": "বারে",
   "menuBarMusic": "মিডিয়া প্লেয়ার",
   "menuBarMusicHint": "আইল্যান্ডে মিডিয়া ও এর নিয়ন্ত্রণ দেখায়।",

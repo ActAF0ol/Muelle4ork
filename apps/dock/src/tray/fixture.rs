@@ -277,7 +277,7 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
         });
         return Ok(());
     }
-    let watch = Watch::new(0, 0).ok_or_else(|| anyhow::anyhow!("worker could not start"))?;
+    let watch = Watch::new(0, 0, false).ok_or_else(|| anyhow::anyhow!("worker could not start"))?;
     REGISTRY_DIRTY.store(false, Ordering::Release);
     let mut registry_watch = muelle_shell::watch::RegistryWatch::new(
         registry::PATH,
@@ -405,7 +405,8 @@ fn native_cross_process_context_menu() -> anyhow::Result<()> {
             .ok_or_else(|| anyhow::anyhow!("missing owner"))?
             .parse::<isize>()? as _,
     );
-    let watch = Watch::new(0, 0).ok_or_else(|| anyhow::anyhow!("tray worker unavailable"))?;
+    let watch =
+        Watch::new(0, 0, false).ok_or_else(|| anyhow::anyhow!("tray worker unavailable"))?;
     assert!(
         pump_until(|| watch.snapshot().icons().iter().any(|i| i.id == id)),
         "tray helper not bound"

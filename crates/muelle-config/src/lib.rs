@@ -189,6 +189,12 @@ pub struct Config {
     /// With the bar on every display, the bars of the displays other than
     /// the one of the focused window dim, as on macOS. Off by default.
     pub menu_bar_dim_inactive: bool,
+    /// The bar's notification icons follow each app's current icon. Windows
+    /// 11 keeps only a saved copy of each, from when the app first showed it
+    /// (OneDrive stayed drawn offline), so the dock relays the apps' icon
+    /// messages to Explorer and keeps their pictures on the way. On by
+    /// default; off, the saved copies are drawn and nothing is relayed.
+    pub menu_bar_live_tray_icons: bool,
     /// A soft glow of color across the menu bar, over its glass ("RGB"
     /// lighting). Off by default. The compositor moves it, so the dock does
     /// no work for it frame by frame; it holds still while Windows'
@@ -830,6 +836,7 @@ impl Default for Config {
             menu_bar_system_monitor: false,
             menu_bar_all_displays: true,
             menu_bar_dim_inactive: false,
+            menu_bar_live_tray_icons: true,
             menu_bar_accent: false,
             menu_bar_accent_color: MenuBarAccentColor::Rainbow,
             menu_bar_accent_animation: MenuBarAccentAnimation::Sweep,
@@ -1881,6 +1888,16 @@ mod tests {
         let newer: Config = serde_json::from_str(r#"{"mascotCharacter":"owl"}"#)?;
         assert_eq!(newer.mascot_character, MascotCharacter::Santa);
         assert_eq!(serde_json::to_value(MascotCharacter::Cat)?, "cat");
+        Ok(())
+    }
+
+    #[test]
+    fn live_notification_icons_are_on_unless_turned_off() -> Result<(), serde_json::Error> {
+        assert!(Config::default().menu_bar_live_tray_icons);
+        let older: Config = serde_json::from_str("{}")?;
+        assert!(older.menu_bar_live_tray_icons);
+        let chosen: Config = serde_json::from_str(r#"{"menuBarLiveTrayIcons":false}"#)?;
+        assert!(!chosen.menu_bar_live_tray_icons);
         Ok(())
     }
 

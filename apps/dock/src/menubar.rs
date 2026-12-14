@@ -258,6 +258,9 @@ pub struct MenuBarWidgets {
     pub icon_animation: bool,
     /// The glow of color across the bar, while on (`Config::menu_bar_accent`).
     pub accent: Option<MenuBarAccent>,
+    /// Notification icons follow each app's current icon
+    /// (`Config::menu_bar_live_tray_icons`).
+    pub live_tray_icons: bool,
 }
 
 /// The glow of color across the bar, as chosen in Settings.
@@ -283,6 +286,9 @@ impl Default for MenuBarWidgets {
             icon: MenuBarIcon::Ring,
             icon_animation: true,
             accent: None,
+            // Tests build bars with these: they must not take the desktop's
+            // tray messages. Settings start it on (`Config`).
+            live_tray_icons: false,
         }
     }
 }

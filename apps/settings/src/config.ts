@@ -224,6 +224,8 @@ export interface Config {
   menuBarAllDisplays?: boolean;
   /** As on macOS, the bar of a display not in use dims. */
   menuBarDimInactive?: boolean;
+  /** Each notification icon's current picture, relayed from what apps send. */
+  menuBarLiveTrayIcons?: boolean;
   showIndicators: boolean;
   showRecents: boolean;
   /** A divider between pinned apps and running apps that are not pinned. */

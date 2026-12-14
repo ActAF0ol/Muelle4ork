@@ -82,6 +82,8 @@
   "menuBarAllDisplaysHint": "يعرض الشريط على كل شاشة.",
   "menuBarDimInactive": "تعتيم على الشاشات الأخرى",
   "menuBarDimInactiveHint": "كما في macOS، يُعتَّم شريط الشاشة التي لا تعمل عليها.",
+  "menuBarLiveTrayIcons": "أيقونات إشعارات مباشرة",
+  "menuBarLiveTrayIconsHint": "يعرض الأيقونة الحالية لكل تطبيق، مثل حالة مزامنة OneDrive. ينقل Muelle تحديثات أيقونات التطبيقات إلى Windows. أوقِفه إذا تصرّفت إحدى أيقونات الإشعارات بشكل غير صحيح.",
   "menuBarContent": "في الشريط",
   "menuBarMusic": "مشغل الوسائط",
   "menuBarMusicHint": "يعرض المحتوى وعناصر التحكم في الجزيرة.",
