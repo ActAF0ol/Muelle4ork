@@ -346,6 +346,12 @@ fn icon_at(path: &str, index: i32, size: u32) -> Option<IconImage> {
 /// caller keeps the icon and destroys it.
 #[must_use]
 pub fn icon_image(icon: HICON) -> Option<IconImage> {
+    icon_image_within(icon, u32::MAX)
+}
+
+/// [`icon_image`] for an icon another app handed over: one wider or taller
+/// than `largest` pixels is not read at all, so its size costs nothing.
+pub fn icon_image_within(icon: HICON, largest: u32) -> Option<IconImage> {
     let mut info = ICONINFO::default();
     // SAFETY: The caller passes a valid icon; GetIconInfo creates two
     // bitmaps, owned below.
@@ -355,12 +361,12 @@ pub fn icon_image(icon: HICON) -> Option<IconImage> {
     if color.0.is_invalid() {
         return None;
     }
-    let (width, height, mut bgra) = read_bits(&color)?;
+    let (width, height, mut bgra) = read_bits(&color, largest)?;
     if bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0) {
         premultiply(&mut bgra);
     } else {
         // An icon without alpha: its mask tells which pixels are transparent.
-        let (_, _, mask) = read_bits(&mask)?;
+        let (_, _, mask) = read_bits(&mask, largest)?;
         if mask.len() != bgra.len() {
             return None;
         }
@@ -395,7 +401,7 @@ fn premultiply(bgra: &mut [u8]) {
 }
 
 fn read_pixels(bitmap: &OwnedBitmap) -> Option<IconImage> {
-    let (width, height, mut bgra) = read_bits(bitmap)?;
+    let (width, height, mut bgra) = read_bits(bitmap, u32::MAX)?;
     // Legacy icons without an alpha channel have an alpha value of 0 for every pixel.
     if bgra.as_chunks::<4>().0.iter().all(|px| px[3] == 0) {
         bgra.as_chunks_mut::<4>()
@@ -411,7 +417,8 @@ fn read_pixels(bitmap: &OwnedBitmap) -> Option<IconImage> {
 }
 
 /// The bitmap's pixels as 32-bit BGRA, rows from top to bottom.
-fn read_bits(bitmap: &OwnedBitmap) -> Option<(u32, u32, Vec<u8>)> {
+/// The bitmap's pixels, when neither side exceeds `largest`.
+fn read_bits(bitmap: &OwnedBitmap, largest: u32) -> Option<(u32, u32, Vec<u8>)> {
     let mut desc = BITMAP::default();
     // SAFETY: `desc` has the size specified in its size field.
     let written = unsafe {
@@ -425,6 +432,12 @@ fn read_bits(bitmap: &OwnedBitmap) -> Option<(u32, u32, Vec<u8>)> {
         return None;
     }
     let (width, height) = (desc.bmWidth as u32, desc.bmHeight as u32);
+    if width > largest || height > largest {
+        return None;
+    }
+    let bytes = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
 
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -439,7 +452,7 @@ fn read_bits(bitmap: &OwnedBitmap) -> Option<(u32, u32, Vec<u8>)> {
         },
         ..Default::default()
     };
-    let mut bgra = vec![0u8; (width * height * 4) as usize];
+    let mut bgra = vec![0u8; bytes];
     // SAFETY: The buffer has `width * height * 4` bytes, the amount GetDIBits writes at 32 bpp.
     let lines = unsafe {
         let dc = GetDC(None);

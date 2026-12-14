@@ -26,11 +26,12 @@ use windows::{
             WaitForMultipleObjects, WaitForSingleObject,
         },
         UI::WindowsAndMessaging::{
-            FindWindowW, GetSystemMetrics, GetWindowThreadProcessId, PostMessageW, SM_SHUTTINGDOWN,
-            SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT, SendMessageTimeoutW, WM_CLOSE,
+            FindWindowExW, FindWindowW, GetPropW, GetSystemMetrics, GetWindowThreadProcessId,
+            PostMessageW, SM_SHUTTINGDOWN, SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_ERRORONEXIT,
+            SendMessageTimeoutW, WM_CLOSE, WM_NULL,
         },
     },
-    core::{BOOL, HSTRING, Owned},
+    core::{BOOL, HSTRING, Owned, w},
 };
 
 pub const FLAG: &str = "--guard";
@@ -41,6 +42,9 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 const HEALTH_INTERVAL_MS: u32 = 5_000;
 const PING_TIMEOUT_MS: u32 = 250;
+/// The icon relay may be passing on an app's call when asked; it answers
+/// inside that wait, but Explorer can be slow.
+const RELAY_PING_MS: u32 = 2000;
 const MISSES_BEFORE_RESTORE: u8 = 4;
 /// About a minute in which its window exists but doesn't answer: the dock is
 /// replaced, not just covered for. A hung dock keeps its topmost windows, its
@@ -344,7 +348,15 @@ fn watch(pid: u32, process: HANDLE, recovery: HANDLE, recovered: bool) -> Result
                 );
                 // Keep monitoring this process. An unrelated hung app must not
                 // hold the guard in window enumeration while it repairs the shell.
-                taskbar::give_back_on_exit();
+                if relay_answers(pid) {
+                    taskbar::give_back_on_exit();
+                } else {
+                    // Restoring talks to "the taskbar", which is then the
+                    // frozen dock's relay: it waits for the replacement.
+                    muelle_shell::log::line(
+                        "el relevo de iconos no responde; la barra se restaura al reemplazar el dock",
+                    );
+                }
                 // Apps must not wait on a hung window for their overlay calls.
                 muelle_shell::taskband::restore_after_exit();
             }
@@ -436,6 +448,45 @@ fn probe(pid: u32) -> Probe {
             Probe::Hung
         }
     }
+}
+
+/// The dock's notification-icon relay stands in for Explorer's taskbar, and
+/// restoring the taskbar goes through it (`SHAppBarMessage`). A dock frozen
+/// whole would hold the guard there for good; only replacing it helps then.
+fn relay_answers(pid: u32) -> bool {
+    let mut previous = None;
+    // SAFETY: Class and property lookups, and a scalar message to the dock's
+    // own window with a deadline; nothing waits on a frozen thread for long.
+    unsafe {
+        for _ in 0..16 {
+            let Ok(window) = FindWindowExW(None, previous, w!("Shell_TrayWnd"), None) else {
+                break;
+            };
+            previous = Some(window);
+            if GetPropW(window, taskbar::RELAY_PROPERTY).is_invalid() {
+                continue;
+            }
+            let mut owner = 0u32;
+            GetWindowThreadProcessId(window, Some(&mut owner));
+            if owner != pid {
+                continue;
+            }
+            let answered = SendMessageTimeoutW(
+                window,
+                WM_NULL,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                RELAY_PING_MS,
+                None,
+            )
+            .0 != 0;
+            if !answered {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn restore_desktop() {

@@ -44,6 +44,12 @@ impl Entry {
 pub(super) struct Store(Mutex<Vec<Entry>>);
 
 impl Store {
+    /// The pictures of this run, shared by every menu bar the dock builds.
+    pub fn process() -> Arc<Self> {
+        static STORE: std::sync::OnceLock<Arc<Store>> = std::sync::OnceLock::new();
+        STORE.get_or_init(|| Arc::new(Self::default())).clone()
+    }
+
     pub fn image(&self, identity: Identity) -> Option<Arc<IconImage>> {
         let entries = self.0.lock().ok()?;
         entries

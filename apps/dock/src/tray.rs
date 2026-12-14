@@ -168,7 +168,8 @@ impl Watch {
         let events = signal.clone();
         let pending = signal.pending.clone();
         let images_pending = signal.images.clone();
-        let store = Arc::new(live::Store::default());
+        // Kept for the whole run: a menu bar built again keeps the pictures.
+        let store = live::Store::process();
         let shared = Arc::new(relay::Shared::default());
         let pictures = store.clone();
         let relay_state = shared.clone();
@@ -413,15 +414,15 @@ impl Watch {
     /// Starts or stops relaying icon messages. Stopped, the saved copies
     /// come back at the next scan.
     pub fn set_live(&mut self, live: bool) {
-        if live == self.relay.is_some() {
-            return;
-        }
-        if live {
+        let running = self.relay.as_ref().is_some_and(relay::Relay::running);
+        if live && !running {
             self.relay =
                 relay::Relay::start(self.store.clone(), self.signal.clone(), self.shared.clone());
-        } else {
+        } else if !live {
+            // Pictures from a relay of an earlier menu bar go too.
             self.relay = None;
             self.store.clear();
+            relay::forget_nudge();
             self.signal.images();
         }
     }

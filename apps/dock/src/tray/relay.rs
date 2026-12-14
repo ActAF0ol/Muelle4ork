@@ -8,11 +8,12 @@
 //! every icon: when the relay stops, or Muelle exits or crashes, apps reach
 //! Explorer directly again and nothing is lost.
 //!
-//! Costs: a check once a second that the relay is still first, and a copy of
-//! a picture each time an app changes its icon.
+//! Costs: a check once a second (and when the foreground window changes)
+//! that the relay is still first, and a copy of a picture each time an app
+//! changes its icon.
 use super::{Signal, live::Store};
 use muelle_shell::{
-    icons::{IconImage, icon_image},
+    icons::{IconImage, icon_image_within},
     taskbar::{RELAY_PROPERTY, explorer_tray},
 };
 use std::{
@@ -35,22 +36,30 @@ use windows::{
                 THREAD_PRIORITY_ABOVE_NORMAL,
             },
         },
-        UI::WindowsAndMessaging::{
-            ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-            DispatchMessageW, EnumThreadWindows, FindWindowExW, FindWindowW, GetMessageW,
-            GetWindowRect, GetWindowThreadProcessId, HICON, HWND_TOPMOST, InSendMessage, KillTimer,
-            MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassExW,
-            RegisterWindowMessageW, RemovePropW, SMTO_ABORTIFHUNG, SMTO_NORMAL, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW,
-            SendNotifyMessageW, SetPropW, SetTimer, SetWindowPos, TranslateMessage, WINDOWPOS,
-            WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_SYSCOMMAND, WM_TIMER,
-            WM_USER, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        UI::{
+            Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
+            WindowsAndMessaging::{
+                ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
+                DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EnumThreadWindows, FindWindowExW,
+                FindWindowW, GetClassNameW, GetMessageW, GetShellWindow, GetWindowRect,
+                GetWindowThreadProcessId, HICON, HWND_TOPMOST, InSendMessage, KillTimer, MSG,
+                MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassExW,
+                RegisterWindowMessageW, RemovePropW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_NORMAL,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+                SendMessageTimeoutW, SendMessageW, SendNotifyMessageW, SetPropW, SetTimer,
+                SetWindowPos, TranslateMessage, WINDOWPOS, WINEVENT_OUTOFCONTEXT,
+                WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_DESTROY,
+                WM_NCCREATE, WM_NCDESTROY, WM_SYSCOMMAND, WM_TIMER, WM_USER, WM_WINDOWPOSCHANGING,
+                WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            },
         },
     },
     core::{BOOL, GUID, w},
 };
 
+/// `COPYDATASTRUCT::dwData` of a `SHAppBarMessage` call.
+const APPBAR_DATA: usize = 0;
 /// `COPYDATASTRUCT::dwData` of a `Shell_NotifyIcon` call.
 const TRAY_DATA: usize = 1;
 /// Shell's tray message: an 8-byte header, then `NOTIFYICONDATAW` in its
@@ -78,14 +87,28 @@ const CHECK_MS: u32 = 1000;
 const FORWARD_MS: u32 = 4000;
 /// How long after a nudge an app's re-add counts as an answer to it.
 const NUDGE_ANSWER: Duration = Duration::from_secs(10);
-/// Nested forwards beyond this mean a loop, never real traffic.
-const DEEPEST: u32 = 16;
-/// Notification icons are small; anything larger is not one.
+/// While the relay waits on Explorer, other apps' calls arrive and are
+/// forwarded inside that wait. Past this many, they wait their turn instead
+/// (never dropped), so a burst cannot grow the stack without bound.
+const DEEPEST: u32 = 64;
+/// Notification icons are small; anything larger is not one, and is not
+/// even read.
 const LARGEST: u32 = 256;
 /// Windows asked to send their icons again, at most, per nudge.
 const MOST_RECIPIENTS: usize = 256;
 const CLASS: windows::core::PCWSTR = w!("Shell_TrayWnd");
 const NOTIFY_CLASS: windows::core::PCWSTR = w!("TrayNotifyWnd");
+
+/// The Explorer taskbar the apps on show were last asked for their icons
+/// (0: none). Asked once per Explorer: every ask makes apps add their icons
+/// again, and Explorer still has them all.
+static NUDGED_FOR: AtomicIsize = AtomicIsize::new(0);
+
+/// Lets the next relay ask again; for when live pictures are turned off and
+/// the pictures it had are forgotten.
+pub(super) fn forget_nudge() {
+    NUDGED_FOR.store(0, Ordering::Release);
+}
 
 /// What the relay thread and the tray worker share.
 #[derive(Default)]
@@ -101,8 +124,8 @@ pub(super) struct Shared {
 }
 
 impl Shared {
-    /// Asks the apps behind `targets` for their icons, once per relay start
-    /// and only once the relay is first. True when asked.
+    /// Asks the apps behind `targets` for their icons, once the relay is
+    /// first. True when asked.
     pub fn nudge(&self, targets: &[isize]) -> bool {
         let window = self.window.load(Ordering::Acquire);
         if targets.is_empty() || window == 0 || !self.ready.swap(false, Ordering::AcqRel) {
@@ -189,12 +212,12 @@ fn as_modify(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(copy)
 }
 
-/// Which messages go on to Explorer. Registered messages are left out: they
-/// are broadcasts Explorer already receives itself (TaskbarCreated among
-/// them), and the relay's own. A close never closes the relay nor Explorer.
+/// Which messages go on to Explorer, as RetroBar forwards them: data,
+/// commands, and every message from `WM_USER` up. The relay's own messages
+/// and TaskbarCreated (Explorer's own broadcast) are handled before this.
+/// A close never closes the relay nor Explorer.
 fn forwarded(message: u32) -> bool {
-    matches!(message, WM_COPYDATA | WM_COMMAND | WM_SYSCOMMAND)
-        || (WM_USER..WM_APP).contains(&message)
+    matches!(message, WM_COPYDATA | WM_COMMAND | WM_SYSCOMMAND) || message >= WM_USER
 }
 
 struct Context {
@@ -205,18 +228,28 @@ struct Context {
     taskbar_created: u32,
     close: u32,
     nudge: u32,
+    relay: Cell<Option<HWND>>,
     notify: Cell<Option<HWND>>,
     first: Cell<bool>,
     started: Cell<bool>,
+    destroyed: Cell<bool>,
     depth: Cell<u32>,
-    rect: Cell<RECT>,
-    notify_rect: Cell<RECT>,
+    warned_depth: Cell<bool>,
     /// When the apps were last asked for their icons, and which.
     nudged: RefCell<Option<(Instant, Vec<isize>)>>,
 }
 
 thread_local! {
     static CONTEXT: RefCell<Option<Rc<Context>>> = const { RefCell::new(None) };
+}
+
+/// The relay's context, cloned out at once: forwarding can bring a nested
+/// call here. `None` before creation and once the thread is ending.
+fn context() -> Option<Rc<Context>> {
+    CONTEXT
+        .try_with(|context| context.try_borrow().ok().and_then(|c| c.clone()))
+        .ok()
+        .flatten()
 }
 
 impl Context {
@@ -256,20 +289,24 @@ impl Context {
         self.mirror(relay);
     }
 
-    /// Apps that place popups by the taskbar read its rectangle, and that of
-    /// its notification area, through this window: they get Explorer's.
+    /// What apps read from "the taskbar" through this window is Explorer's:
+    /// its rectangle and its notification area's, for popups placed by the
+    /// taskbar, and the property that routes apps' progress bars and badges.
     fn mirror(&self, relay: HWND) {
+        muelle_shell::taskband::copy_to(relay);
         let Some(explorer) = explorer_tray() else {
             return;
         };
-        let mut rect = RECT::default();
-        // SAFETY: Reads of Explorer's window rectangles; moves of our own
-        // hidden windows only.
+        // SAFETY: Reads of window rectangles; moves of our own hidden windows.
         unsafe {
+            let mut rect = RECT::default();
             if GetWindowRect(explorer, &mut rect).is_err() {
                 return;
             }
-            if self.rect.replace(rect) != rect {
+            let mut current = RECT::default();
+            // Compared with where the relay is, not where it was put: anyone
+            // moving "the taskbar" moves this window.
+            if GetWindowRect(relay, &mut current).is_ok() && current != rect {
                 let _ = SetWindowPos(
                     relay,
                     None,
@@ -290,20 +327,16 @@ impl Context {
                     area = found;
                 }
             }
-            let local = RECT {
-                left: area.left - rect.left,
-                top: area.top - rect.top,
-                right: area.right - rect.left,
-                bottom: area.bottom - rect.top,
-            };
-            if self.notify_rect.replace(local) != local {
+            let mut current = RECT::default();
+            if GetWindowRect(notify, &mut current).is_ok() && current != area {
+                // A borderless popup: its client area starts at its corner.
                 let _ = SetWindowPos(
                     notify,
                     None,
-                    local.left,
-                    local.top,
-                    local.right - local.left,
-                    local.bottom - local.top,
+                    area.left - rect.left,
+                    area.top - rect.top,
+                    area.right - area.left,
+                    area.bottom - area.top,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
@@ -313,6 +346,11 @@ impl Context {
     /// Keeps the picture an app just gave its icon. Read before Explorer
     /// sees the call: the app may destroy its icon as soon as it returns.
     fn capture(&self, message: &TrayMessage) {
+        // Live pictures were turned off: they would outlive the store's
+        // clearing and show while off.
+        if self.stop.load(Ordering::SeqCst) {
+            return;
+        }
         let picture = match message.message {
             NIM_ADD | NIM_MODIFY if message.flags & NIF_ICON != 0 => picture(message.icon),
             NIM_DELETE => None,
@@ -334,7 +372,7 @@ impl Context {
     }
 
     /// Asks each app the worker named to send its icons again, with the
-    /// message Explorer itself sends when it starts.
+    /// message Explorer itself sends when it starts. Once per Explorer.
     fn nudge(&self, relay: HWND) {
         let targets = self
             .shared
@@ -344,6 +382,13 @@ impl Context {
             .unwrap_or_default();
         self.keep_first(relay);
         if targets.is_empty() || !self.first.get() || self.taskbar_created == 0 {
+            return;
+        }
+        let Some(explorer) = explorer_tray() else {
+            return;
+        };
+        let explorer = explorer.0 as isize;
+        if NUDGED_FOR.swap(explorer, Ordering::AcqRel) == explorer {
             return;
         }
         let windows = recipients(&targets);
@@ -362,38 +407,84 @@ impl Context {
     }
 
     /// Hands a message to Explorer as it came: a sent one is sent and
-    /// Explorer's answer returned, a posted one is posted.
-    fn forward(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    /// Explorer's answer returned, a posted one is posted. `patient`: wait
+    /// for Explorer however long it takes, as the caller would have.
+    fn forward(&self, message: u32, wparam: WPARAM, lparam: LPARAM, patient: bool) -> LRESULT {
         let Some(explorer) = explorer_tray() else {
             return LRESULT(0);
         };
-        // SAFETY: Same arguments as the caller gave the taskbar; for
-        // WM_COPYDATA Windows copies the data again for Explorer.
+        // SAFETY: Same arguments as the caller gave the taskbar.
         unsafe {
             if message == POSTED || (message != WM_COPYDATA && !InSendMessage().as_bool()) {
                 let _ = PostMessageW(Some(explorer), message, wparam, lparam);
                 return LRESULT(0);
             }
-            if self.depth.get() >= DEEPEST {
-                return LRESULT(0);
-            }
-            self.depth.set(self.depth.get() + 1);
-            let result = send(explorer, message, wparam, lparam);
-            self.depth.set(self.depth.get().saturating_sub(1));
-            result
+            self.send(explorer, message, wparam, lparam, patient)
         }
+    }
+
+    /// # Safety
+    /// The arguments must be valid for `message`, as a direct send needs;
+    /// for WM_COPYDATA Windows copies the data again for Explorer.
+    unsafe fn send(
+        &self,
+        target: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        patient: bool,
+    ) -> LRESULT {
+        let depth = self.depth.get();
+        if depth >= DEEPEST && !self.warned_depth.replace(true) {
+            muelle_shell::log::line("bandeja: ráfaga de mensajes; el relevo los atiende en orden");
+        }
+        self.depth.set(depth + 1);
+        // SAFETY: Per the caller. A normal wait still takes incoming sends,
+        // as SendMessage does, so Explorer can reach the relay meanwhile.
+        let result = unsafe {
+            if patient {
+                // Appbar calls: their callers block until Explorer answers and
+                // trust the answer, so a timeout must not stand in for one.
+                SendMessageW(target, message, Some(wparam), Some(lparam))
+            } else {
+                let flags = if depth >= DEEPEST {
+                    SMTO_BLOCK | SMTO_ABORTIFHUNG
+                } else {
+                    SMTO_NORMAL | SMTO_ABORTIFHUNG
+                };
+                let mut answer = 0usize;
+                let delivered = SendMessageTimeoutW(
+                    target,
+                    message,
+                    wparam,
+                    lparam,
+                    flags,
+                    FORWARD_MS,
+                    Some(&mut answer),
+                );
+                if delivered.0 == 0 {
+                    LRESULT(0)
+                } else {
+                    LRESULT(answer as isize)
+                }
+            }
+        };
+        self.depth.set(depth);
+        result
     }
 
     fn copy_data(&self, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         // SAFETY: For WM_COPYDATA, Windows passes a structure and data valid
         // for this call; both are only read.
         let data = unsafe { (lparam.0 as *const COPYDATASTRUCT).as_ref() };
+        let patient = data.is_some_and(|data| data.dwData == APPBAR_DATA);
         let bytes = data
             .filter(|data| {
                 data.dwData == TRAY_DATA
                     && data.cbData as usize >= TRAY_DATA_SIZE
                     && !data.lpData.is_null()
             })
+            // SAFETY: Windows copied `cbData` bytes for this call.
             .map(|data| unsafe {
                 std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize)
             });
@@ -401,7 +492,7 @@ impl Context {
         if let Some(message) = &message {
             self.capture(message);
         }
-        let result = self.forward(WM_COPYDATA, wparam, lparam);
+        let result = self.forward(WM_COPYDATA, wparam, lparam, patient);
         // An app answering the nudge adds an icon Explorer already has, which
         // Explorer refuses; it gets the update it meant instead.
         if result.0 == 0
@@ -418,11 +509,12 @@ impl Context {
             };
             // SAFETY: `again` and `copy` outlive the synchronous send.
             return unsafe {
-                send(
+                self.send(
                     explorer,
                     WM_COPYDATA,
                     wparam,
                     LPARAM(&raw const again as isize),
+                    false,
                 )
             };
         }
@@ -432,7 +524,8 @@ impl Context {
 
 /// Who hears the nudge: each icon's window and the other top-level windows
 /// of its thread, as when Explorer restarts (an app may listen on another
-/// window than its icon's). Never Muelle's own windows.
+/// window than its icon's). Never Muelle's own windows, Explorer's, or a
+/// taskbar.
 fn recipients(targets: &[isize]) -> Vec<isize> {
     unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
         // SAFETY: `data` is the vector passed below, borrowed for the call.
@@ -440,15 +533,20 @@ fn recipients(targets: &[isize]) -> Vec<isize> {
         list.push(window.0 as isize);
         (list.len() < MOST_RECIPIENTS).into()
     }
-    // SAFETY: Process and thread queries, and a synchronous enumeration
-    // that borrows our vector only while it runs.
+    // SAFETY: Process, thread and class queries, and a synchronous
+    // enumeration that borrows our vector only while it runs.
     unsafe {
         let own = GetCurrentProcessId();
+        let mut shell = 0;
+        let desktop = GetShellWindow();
+        if !desktop.is_invalid() {
+            GetWindowThreadProcessId(desktop, Some(&mut shell));
+        }
         let mut windows = Vec::new();
         for &target in targets {
             let mut process = 0;
             let thread = GetWindowThreadProcessId(HWND(target as _), Some(&mut process));
-            if thread == 0 || process == 0 || process == own {
+            if thread == 0 || process == 0 || process == own || process == shell {
                 continue;
             }
             windows.push(target);
@@ -459,9 +557,19 @@ fn recipients(targets: &[isize]) -> Vec<isize> {
         }
         windows.sort_unstable();
         windows.dedup();
+        windows.retain(|&window| {
+            let mut class = [0u16; 32];
+            let len = GetClassNameW(HWND(window as _), &mut class);
+            !is_taskbar_class(&class[..len.max(0) as usize])
+        });
         windows.truncate(MOST_RECIPIENTS);
         windows
     }
+}
+
+fn is_taskbar_class(class: &[u16]) -> bool {
+    let class = String::from_utf16_lossy(class);
+    class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd"
 }
 
 /// A notification icon's picture, when it is a readable icon of icon size.
@@ -469,33 +577,8 @@ fn picture(icon: isize) -> Option<IconImage> {
     if icon == 0 {
         return None;
     }
-    icon_image(HICON(icon as _)).filter(|image| {
-        (1..=LARGEST).contains(&image.width) && (1..=LARGEST).contains(&image.height)
-    })
-}
-
-/// # Safety
-/// The arguments must be valid for `message`, as a direct send would need.
-unsafe fn send(target: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let mut answer = 0usize;
-    // SAFETY: Per the caller. Incoming sends are still handled while waiting,
-    // as with SendMessage, so Explorer can reach the relay meanwhile.
-    let delivered = unsafe {
-        SendMessageTimeoutW(
-            target,
-            message,
-            wparam,
-            lparam,
-            SMTO_NORMAL | SMTO_ABORTIFHUNG,
-            FORWARD_MS,
-            Some(&mut answer),
-        )
-    };
-    if delivered.0 == 0 {
-        LRESULT(0)
-    } else {
-        LRESULT(answer as isize)
-    }
+    icon_image_within(HICON(icon as _), LARGEST)
+        .filter(|image| image.width >= 1 && image.height >= 1)
 }
 
 /// The mirrored notification area answers nothing itself.
@@ -509,15 +592,51 @@ unsafe extern "system" fn notify_proc(
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
+/// The foreground changing is when Explorer brings its taskbar forward
+/// (Start, the taskbar itself): the relay goes back in front at once.
+unsafe extern "system" fn foreground_changed(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _window: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if let Some(context) = context()
+        && let Some(relay) = context.relay.get()
+        && !context.destroyed.get()
+    {
+        context.keep_first(relay);
+    }
+}
+
 unsafe extern "system" fn relay_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // Cloned out at once: forwarding can bring a nested call here.
-    let context = CONTEXT.with(|context| context.borrow().clone());
-    let Some(context) = context else {
+    match message {
+        // Marked from its first message to its last, so that Muelle's own
+        // lookups of Explorer's taskbar never take the relay for it.
+        WM_NCCREATE => {
+            // SAFETY: A property on our own window, then default handling.
+            unsafe {
+                let _ = SetPropW(hwnd, RELAY_PROPERTY, Some(HANDLE(1 as _)));
+                return DefWindowProcW(hwnd, message, wparam, lparam);
+            }
+        }
+        WM_NCDESTROY => {
+            // SAFETY: Our own window's property, then default handling.
+            unsafe {
+                let _ = RemovePropW(hwnd, RELAY_PROPERTY);
+                return DefWindowProcW(hwnd, message, wparam, lparam);
+            }
+        }
+        _ => {}
+    }
+    let Some(context) = context() else {
         // SAFETY: Default handling for the window's own creation messages.
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     };
@@ -547,10 +666,10 @@ unsafe extern "system" fn relay_proc(
         }
         WM_CLOSE => LRESULT(0),
         WM_DESTROY => {
+            context.destroyed.set(true);
             // SAFETY: Our own window and message loop.
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER);
-                let _ = RemovePropW(hwnd, RELAY_PROPERTY);
                 PostQuitMessage(0);
             }
             LRESULT(0)
@@ -567,11 +686,14 @@ unsafe extern "system" fn relay_proc(
             LRESULT(0)
         }
         _ if message == context.taskbar_created && message != 0 => {
-            // Explorer restarted: its new taskbar went in front.
+            // Explorer restarted: its new taskbar went in front, and the apps
+            // re-adding their icons may have reached it first. Asked again
+            // (`NUDGED_FOR` keeps that to once per Explorer).
+            context.started.set(false);
             context.keep_first(hwnd);
             LRESULT(0)
         }
-        _ if forwarded(message) => context.forward(message, wparam, lparam),
+        _ if forwarded(message) => context.forward(message, wparam, lparam, false),
         // SAFETY: Default handling of everything else.
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
@@ -582,19 +704,41 @@ unsafe extern "system" fn relay_proc(
 pub(super) struct Relay {
     window: Arc<AtomicIsize>,
     stop: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
 }
 
 impl Relay {
     pub fn start(store: Arc<Store>, signal: Signal, shared: Arc<Shared>) -> Option<Self> {
+        // Elevated, the relay would stand between ordinary apps and Explorer
+        // and Windows would drop their messages to it.
+        // SAFETY: Our own process id.
+        if muelle_shell::launcher::process_is_elevated(unsafe { GetCurrentProcessId() }) {
+            muelle_shell::log::line(
+                "bandeja: Muelle corre como administrador; sin relevo de iconos",
+            );
+            return None;
+        }
         let window = Arc::new(AtomicIsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
-        let own_window = window.clone();
-        let own_stop = stop.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let (own_window, own_stop, own_finished) = (window.clone(), stop.clone(), finished.clone());
         std::thread::Builder::new()
             .name("tray-relay".into())
-            .spawn(move || run(store, signal, shared, own_window, own_stop))
+            .spawn(move || {
+                run(store, signal, shared, own_window, own_stop);
+                own_finished.store(true, Ordering::Release);
+            })
             .ok()?;
-        Some(Self { window, stop })
+        Some(Self {
+            window,
+            stop,
+            finished,
+        })
+    }
+
+    /// False once its thread gave up (its window could not be made).
+    pub fn running(&self) -> bool {
+        !self.finished.load(Ordering::Acquire)
     }
 }
 
@@ -679,26 +823,28 @@ fn serve(
     stop: &Arc<AtomicBool>,
     instance: windows::Win32::Foundation::HMODULE,
 ) -> bool {
+    let context = Rc::new(Context {
+        store: store.clone(),
+        signal: signal.clone(),
+        shared: shared.clone(),
+        stop: stop.clone(),
+        // SAFETY: Registrations of message names.
+        taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+        close: unsafe { RegisterWindowMessageW(w!("Muelle.TrayRelay.Close")) },
+        nudge: unsafe { RegisterWindowMessageW(w!("Muelle.TrayRelay.Nudge")) },
+        relay: Cell::new(None),
+        notify: Cell::new(None),
+        first: Cell::new(false),
+        started: Cell::new(false),
+        destroyed: Cell::new(false),
+        depth: Cell::new(0),
+        warned_depth: Cell::new(false),
+        nudged: RefCell::new(None),
+    });
+    let _ = CONTEXT.try_with(|slot| *slot.borrow_mut() = Some(context.clone()));
     // SAFETY: Creation of our own hidden windows on this thread, which then
     // runs their message loop until they close.
     unsafe {
-        let context = Rc::new(Context {
-            store: store.clone(),
-            signal: signal.clone(),
-            shared: shared.clone(),
-            stop: stop.clone(),
-            taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
-            close: RegisterWindowMessageW(w!("Muelle.TrayRelay.Close")),
-            nudge: RegisterWindowMessageW(w!("Muelle.TrayRelay.Nudge")),
-            notify: Cell::new(None),
-            first: Cell::new(false),
-            started: Cell::new(false),
-            depth: Cell::new(0),
-            rect: Cell::new(RECT::default()),
-            notify_rect: Cell::new(RECT::default()),
-            nudged: RefCell::new(None),
-        });
-        CONTEXT.with(|slot| *slot.borrow_mut() = Some(context.clone()));
         let relay = match CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             CLASS,
@@ -719,12 +865,11 @@ fn serve(
                     "bandeja: no se pudo crear el relevo de iconos ({:?})",
                     error.code()
                 ));
-                CONTEXT.with(|slot| slot.borrow_mut().take());
+                let _ = CONTEXT.try_with(|slot| slot.borrow_mut().take());
                 return false;
             }
         };
-        // Marks the relay so Muelle's own lookups pass over it.
-        let _ = SetPropW(relay, RELAY_PROPERTY, Some(HANDLE(1 as _)));
+        context.relay.set(Some(relay));
         // Apps of lower integrity reach Explorer's taskbar; they must reach
         // the relay too, or their icons would not be added at all.
         let _ = ChangeWindowMessageFilterEx(relay, WM_COPYDATA, MSGFLT_ALLOW, None);
@@ -745,20 +890,48 @@ fn serve(
             )
             .ok(),
         );
+        // Before apps can reach it: the property that routes their progress
+        // bars and badges.
+        muelle_shell::taskband::copy_to(relay);
         // Stored before `stop` is read, as `Relay::drop` sets `stop` before
         // reading the window: one of the two closes it.
         window.store(relay.0 as isize, Ordering::SeqCst);
         shared.window.store(relay.0 as isize, Ordering::Release);
+        let mut hook = HWINEVENTHOOK::default();
         if stop.load(Ordering::SeqCst) {
             let _ = DestroyWindow(relay);
         } else {
             SetTimer(Some(relay), TIMER, CHECK_MS, None);
+            hook = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(foreground_changed),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
             context.keep_first(relay);
         }
+        // Only the relay's own end stops the loop: a quit message someone
+        // else posts to "the taskbar" is ignored.
         let mut message = MSG::default();
-        while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&message);
-            DispatchMessageW(&message);
+        loop {
+            match GetMessageW(&mut message, None, 0, 0).0 {
+                -1 => {
+                    let _ = DestroyWindow(relay);
+                    break;
+                }
+                0 if context.destroyed.get() => break,
+                0 => {}
+                _ => {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+        }
+        if !hook.is_invalid() {
+            let _ = UnhookWinEvent(hook);
         }
         let _ = shared.window.compare_exchange(
             relay.0 as isize,
@@ -767,7 +940,7 @@ fn serve(
             Ordering::Acquire,
         );
         window.store(0, Ordering::SeqCst);
-        CONTEXT.with(|slot| slot.borrow_mut().take());
+        let _ = CONTEXT.try_with(|slot| slot.borrow_mut().take());
         true
     }
 }
@@ -848,9 +1021,19 @@ mod tests {
     fn only_messages_meant_for_explorer_go_on() {
         assert!(forwarded(WM_COPYDATA));
         assert!(forwarded(WM_COMMAND));
+        assert!(forwarded(WM_SYSCOMMAND));
         assert!(forwarded(POSTED));
+        assert!(forwarded(0xC123));
         assert!(!forwarded(WM_CLOSE));
-        assert!(!forwarded(0xC123));
         assert!(!forwarded(WM_TIMER));
+        assert!(!forwarded(WM_DESTROY));
+    }
+
+    #[test]
+    fn taskbars_never_hear_the_nudge() {
+        let class = |name: &str| name.encode_utf16().collect::<Vec<u16>>();
+        assert!(is_taskbar_class(&class("Shell_TrayWnd")));
+        assert!(is_taskbar_class(&class("Shell_SecondaryTrayWnd")));
+        assert!(!is_taskbar_class(&class("OneDrive_Tray")));
     }
 }

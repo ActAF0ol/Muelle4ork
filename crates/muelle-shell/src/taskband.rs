@@ -20,7 +20,8 @@ use windows::{
     Win32::{
         Foundation::{HANDLE, HWND, LPARAM},
         UI::WindowsAndMessaging::{
-            EnumChildWindows, GetClassNameW, GetPropW, IsWindow, SetPropW, WM_USER,
+            EnumChildWindows, FindWindowExW, GetClassNameW, GetPropW, IsWindow, RemovePropW,
+            SetPropW, WM_USER,
         },
     },
     core::{BOOL, PCWSTR, w},
@@ -133,7 +134,46 @@ pub fn claim(window: HWND) -> bool {
         return false;
     };
     // SAFETY: A property on Explorer's window, holding a window handle.
-    unsafe { SetPropW(tray, PROPERTY, Some(HANDLE(window.0))) }.is_ok()
+    let claimed = unsafe { SetPropW(tray, PROPERTY, Some(HANDLE(window.0))) }.is_ok();
+    copy_to_stand_ins(tray);
+    claimed
+}
+
+/// The dock's notification-icon relay stands in for Explorer's taskbar:
+/// apps find it first and read this property from it. It must hold what
+/// Explorer's window holds, or apps' progress bars and badges go nowhere.
+pub fn copy_to(stand_in: HWND) {
+    let Some(tray) = tray() else {
+        return;
+    };
+    // SAFETY: Property reads and writes holding a window handle.
+    unsafe {
+        let held = GetPropW(tray, PROPERTY);
+        if GetPropW(stand_in, PROPERTY) != held {
+            if held.is_invalid() {
+                let _ = RemovePropW(stand_in, PROPERTY);
+            } else {
+                let _ = SetPropW(stand_in, PROPERTY, Some(held));
+            }
+        }
+    }
+}
+
+/// Every window of the taskbar class marked as the dock's relay.
+fn copy_to_stand_ins(tray: HWND) {
+    let mut previous = None;
+    // SAFETY: Class lookups and property reads.
+    unsafe {
+        for _ in 0..16 {
+            let Ok(window) = FindWindowExW(None, previous, w!("Shell_TrayWnd"), None) else {
+                break;
+            };
+            previous = Some(window);
+            if window != tray && !GetPropW(window, crate::taskbar::RELAY_PROPERTY).is_invalid() {
+                copy_to(window);
+            }
+        }
+    }
 }
 
 /// Gives the property back to Explorer if `window` still holds it.
@@ -174,6 +214,7 @@ fn give_back(tray: HWND) {
     if let Some(band) = explorer_band(tray) {
         // SAFETY: Explorer's own task band, as Windows set it.
         let _ = unsafe { SetPropW(tray, PROPERTY, Some(HANDLE(band.0))) };
+        copy_to_stand_ins(tray);
     }
 }
 

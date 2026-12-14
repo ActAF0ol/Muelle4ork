@@ -21,6 +21,9 @@ copia la sección de la versión que se publica a la release de GitHub.
 - Costs: a check once a second that apps still reach Muelle first, and a
   copy of a picture when an app changes its icon. Explorer still keeps
   every icon, so nothing is lost when Muelle closes or the switch is off.
+- Apps' taskbar progress bars and badges keep reaching the Dock, and the
+  relay never drops a message: a slow app only waits longer. Muelle skips
+  the relay when it runs as administrator.
 
 ### Español
 
@@ -38,6 +41,10 @@ copia la sección de la versión que se publica a la release de GitHub.
   primero a Muelle, y una copia de la imagen cuando una app cambia su ícono.
   Explorer sigue guardando todos los íconos, así que no se pierde nada al
   cerrar Muelle o con el interruptor apagado.
+- Las barras de progreso y las insignias que las apps muestran en la barra
+  de tareas siguen llegando al Dock, y el relevo nunca descarta un mensaje:
+  una app lenta solo espera más. Muelle no usa el relevo cuando se ejecuta
+  como administrador.
 
 ## [0.1.54]
 
