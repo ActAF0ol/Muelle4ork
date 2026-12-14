@@ -38,6 +38,7 @@ use windows::{
         },
         UI::{
             Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
+            Shell::{SHAllocShared, SHFreeShared, SHLockShared, SHUnlockShared},
             WindowsAndMessaging::{
                 ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
                 DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EnumThreadWindows, FindWindowExW,
@@ -60,6 +61,14 @@ use windows::{
 
 /// `COPYDATASTRUCT::dwData` of a `SHAppBarMessage` call.
 const APPBAR_DATA: usize = 0;
+/// Shell's appbar message: `APPBARDATA` in a 40-byte layout (the window
+/// as a 32-bit value), the call, the memory shared for its rectangle and
+/// the process that memory is opened from, 64 bytes in all.
+const APPBAR_MESSAGE_SIZE: usize = 64;
+/// The shared rectangle's block: the 40-byte `APPBARDATA`.
+const APPBAR_SIZE: usize = 40;
+const AT_SHARED: usize = 48;
+const AT_SHARED_PROCESS: usize = 56;
 /// `COPYDATASTRUCT::dwData` of a `Shell_NotifyIcon` call.
 const TRAY_DATA: usize = 1;
 /// Shell's tray message: an 8-byte header, then `NOTIFYICONDATAW` in its
@@ -202,6 +211,27 @@ fn parse(bytes: &[u8]) -> Option<TrayMessage> {
 
 /// The same call as an update of an icon Explorer already has. A balloon is
 /// left out: the app asked for one only if Explorer had lost its icon.
+/// The memory an appbar call shares for its rectangle and the process it
+/// is opened from; `None` when the call shares none or is not one Shell
+/// sends.
+fn appbar_shared(call: &[u8]) -> Option<(isize, u32)> {
+    if call.len() != APPBAR_MESSAGE_SIZE || read_u32(call, 0)? as usize != APPBAR_SIZE {
+        return None;
+    }
+    let shared = i64::from_le_bytes(call.get(AT_SHARED..AT_SHARED + 8)?.try_into().ok()?);
+    let owner = read_u32(call, AT_SHARED_PROCESS)?;
+    (shared != 0 && owner != 0).then_some((shared as isize, owner))
+}
+
+/// The same appbar call with its rectangle in `shared`, opened from
+/// process `owner`.
+fn with_shared(call: &[u8], shared: isize, owner: u32) -> Vec<u8> {
+    let mut copy = call.to_vec();
+    copy[AT_SHARED..AT_SHARED + 8].copy_from_slice(&(shared as i64).to_le_bytes());
+    copy[AT_SHARED_PROCESS..AT_SHARED_PROCESS + 4].copy_from_slice(&owner.to_le_bytes());
+    copy
+}
+
 fn as_modify(bytes: &[u8]) -> Option<Vec<u8>> {
     let flags = read_u32(bytes, AT_FLAGS)?;
     let mut copy = bytes.to_vec();
@@ -235,6 +265,7 @@ struct Context {
     destroyed: Cell<bool>,
     depth: Cell<u32>,
     warned_depth: Cell<bool>,
+    warned_appbar: Cell<bool>,
     /// When the apps were last asked for their icons, and which.
     nudged: RefCell<Option<(Instant, Vec<isize>)>>,
 }
@@ -473,6 +504,70 @@ impl Context {
         result
     }
 
+    /// Appbar calls that answer with a rectangle (reserving a strip of the
+    /// screen, asking where the taskbar is) hand it over in memory shared
+    /// with the window they reach, which Explorer cannot open once the call
+    /// came through the relay: the menu bar and the Dock kept no strip, so
+    /// maximized windows went under them. As ManagedShell does, Explorer
+    /// gets its own copy and its answer is copied back. `None`: the call
+    /// shares nothing, or the copy could not be made; it goes on unchanged.
+    fn forward_appbar(&self, call: &[u8], wparam: WPARAM) -> Option<LRESULT> {
+        let (shared, owner) = appbar_shared(call)?;
+        let explorer = explorer_tray()?;
+        let mut explorer_process = 0;
+        // SAFETY: A process query of a window.
+        unsafe { GetWindowThreadProcessId(explorer, Some(&mut explorer_process)) };
+        if explorer_process == 0 {
+            return None;
+        }
+        // SAFETY: The caller's block is opened from the process the call
+        // names and stays valid until it returns; ours is made for Explorer,
+        // read back after the synchronous send and freed. Both hold
+        // `APPBAR_SIZE` bytes.
+        unsafe {
+            let theirs = SHLockShared(HANDLE(shared as *mut _), owner);
+            if theirs.is_null() {
+                self.warn_appbar();
+                return None;
+            }
+            let copy = SHAllocShared(Some(theirs), APPBAR_SIZE as u32, explorer_process);
+            if copy.0.is_null() {
+                let _ = SHUnlockShared(theirs);
+                self.warn_appbar();
+                return None;
+            }
+            let message = with_shared(call, copy.0 as isize, explorer_process);
+            let again = COPYDATASTRUCT {
+                dwData: APPBAR_DATA,
+                cbData: message.len() as u32,
+                lpData: message.as_ptr() as *mut _,
+            };
+            let result = self.send(
+                explorer,
+                WM_COPYDATA,
+                wparam,
+                LPARAM(&raw const again as isize),
+                true,
+            );
+            let answer = SHLockShared(copy, explorer_process);
+            if !answer.is_null() {
+                std::ptr::copy_nonoverlapping(answer as *const u8, theirs as *mut u8, APPBAR_SIZE);
+                let _ = SHUnlockShared(answer);
+            }
+            let _ = SHUnlockShared(theirs);
+            let _ = SHFreeShared(copy, explorer_process);
+            Some(result)
+        }
+    }
+
+    fn warn_appbar(&self) {
+        if !self.warned_appbar.replace(true) {
+            muelle_shell::log::line(
+                "bandeja: no se pudo copiar la memoria de una barra de aplicaciones; se reenvía sin cambios",
+            );
+        }
+    }
+
     fn copy_data(&self, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         // SAFETY: For WM_COPYDATA, Windows passes a structure and data valid
         // for this call; both are only read.
@@ -491,6 +586,19 @@ impl Context {
         let message = bytes.and_then(parse);
         if let Some(message) = &message {
             self.capture(message);
+        }
+        if let Some(data) = data.filter(|data| {
+            data.dwData == APPBAR_DATA
+                && data.cbData as usize == APPBAR_MESSAGE_SIZE
+                && !data.lpData.is_null()
+        }) {
+            // SAFETY: Windows copied `cbData` bytes for this call.
+            let call = unsafe {
+                std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize)
+            };
+            if let Some(result) = self.forward_appbar(call, wparam) {
+                return result;
+            }
         }
         let result = self.forward(WM_COPYDATA, wparam, lparam, patient);
         // An app answering the nudge adds an icon Explorer already has, which
@@ -839,6 +947,7 @@ fn serve(
         destroyed: Cell::new(false),
         depth: Cell::new(0),
         warned_depth: Cell::new(false),
+        warned_appbar: Cell::new(false),
         nudged: RefCell::new(None),
     });
     let _ = CONTEXT.try_with(|slot| *slot.borrow_mut() = Some(context.clone()));
@@ -1035,5 +1144,42 @@ mod tests {
         assert!(is_taskbar_class(&class("Shell_TrayWnd")));
         assert!(is_taskbar_class(&class("Shell_SecondaryTrayWnd")));
         assert!(!is_taskbar_class(&class("OneDrive_Tray")));
+    }
+
+    fn appbar_call(shared: i64, owner: u32) -> Vec<u8> {
+        let mut call = vec![0u8; APPBAR_MESSAGE_SIZE];
+        call[0..4].copy_from_slice(&(APPBAR_SIZE as u32).to_le_bytes());
+        call[40..44].copy_from_slice(&3u32.to_le_bytes()); // ABM_SETPOS
+        call[AT_SHARED..AT_SHARED + 8].copy_from_slice(&shared.to_le_bytes());
+        call[AT_SHARED_PROCESS..AT_SHARED_PROCESS + 4].copy_from_slice(&owner.to_le_bytes());
+        call
+    }
+
+    #[test]
+    fn reads_the_memory_an_appbar_call_shares() {
+        assert_eq!(
+            appbar_shared(&appbar_call(0x1a4, 4242)),
+            Some((0x1a4, 4242))
+        );
+        // Calls without a rectangle share nothing and go on unchanged.
+        assert_eq!(appbar_shared(&appbar_call(0, 4242)), None);
+        // Another layout is never rewritten.
+        assert_eq!(appbar_shared(&appbar_call(0x1a4, 4242)[..60]), None);
+        let mut wrong = appbar_call(0x1a4, 4242);
+        wrong[0..4].copy_from_slice(&48u32.to_le_bytes());
+        assert_eq!(appbar_shared(&wrong), None);
+    }
+
+    #[test]
+    fn explorer_gets_the_same_call_with_its_own_memory() {
+        let call = appbar_call(0x1a4, 4242);
+        let again = with_shared(&call, 0x2b8, 77);
+        assert_eq!(appbar_shared(&again), Some((0x2b8, 77)));
+        assert_eq!(again.len(), call.len());
+        assert_eq!(again[..AT_SHARED], call[..AT_SHARED]);
+        assert_eq!(
+            again[AT_SHARED_PROCESS + 4..],
+            call[AT_SHARED_PROCESS + 4..]
+        );
     }
 }

@@ -6,6 +6,27 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.56]
+
+### English
+
+- Fixed: with the menu bar or the Dock set to always visible, maximized
+  windows went under them in 0.1.55. The live-icon relay passed on their
+  request to keep a strip of the screen, but Windows could not read the
+  rectangle it carries. The relay now gives Windows its own copy of that
+  rectangle and passes the answer back, as RetroBar's code does. Apps that
+  ask where the taskbar is get the right answer again too.
+
+### Español
+
+- Corregido: con la barra superior o el Dock siempre visibles, las ventanas
+  maximizadas quedaban debajo de ellos en la 0.1.55. El relevo de íconos en
+  vivo pasaba su pedido de reservar una franja de la pantalla, pero Windows
+  no podía leer el rectángulo que lleva. Ahora el relevo le da a Windows su
+  propia copia de ese rectángulo y devuelve la respuesta, como hace el
+  código de RetroBar. Las apps que preguntan dónde está la barra de tareas
+  también vuelven a recibir la respuesta correcta.
+
 ## [0.1.55]
 
 ### English
