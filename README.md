@@ -19,6 +19,11 @@ original creator, [Cristian Olivera](https://github.com/CristianOlivera1), to
 Muelle is MIT-licensed, and their license and copyright notice are kept in
 [LICENSE](LICENSE).
 
+<p align="center">
+  <img src="assets/screenshots/fork-aura.gif" width="960" alt="The menu bar and the Dock breathing through rainbow colors with the Aura animation">
+  <br><sub>Rainbow Aura on the menu bar and the Dock (Fast speed). A preview rendered from Muelle's own color and timing code.</sub>
+</p>
+
 What this fork adds or changes:
 
 - It only goes online for the weather. Automatic updates, the AI usage display
