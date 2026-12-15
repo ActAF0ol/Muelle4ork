@@ -9,6 +9,33 @@
 
 </div>
 
+## About this fork
+
+This is a personal fork of [Muelle](https://github.com/crafter-station/Muelle)
+that adds features and changes I wanted. All credit for Muelle goes to its
+original creator, [Cristian Olivera](https://github.com/CristianOlivera1), to
+[Crafter Station](https://github.com/crafter-station), and to the
+[Muelle contributors](https://github.com/crafter-station/Muelle/graphs/contributors).
+Muelle is MIT-licensed, and their license and copyright notice are kept in
+[LICENSE](LICENSE).
+
+What this fork adds or changes:
+
+- It only goes online for the weather. Automatic updates, the AI usage display
+  and wallpaper downloads are off for good.
+- A color glow for the menu bar, and glass effects and a transparency slider
+  for the Dock.
+- A UniFi Protect camera tile in the Dock, with a hover preview, its own window,
+  live video, and access away from home through ui.com.
+- Quit Muelle from the menu bar's circle menu, live notification icons (such as
+  OneDrive's sync status), and fixes for full-screen video on multiple
+  monitors.
+
+Get this fork's installer from its
+[Releases](https://github.com/derekdraiz-svg/Muelle4ork/releases) page. The
+Install section below is the original's and installs the original Muelle.
+Every change is listed in [CHANGELOG.md](CHANGELOG.md).
+
 <img width="1500" height="436" alt="Frame 1116606780" src="https://github.com/user-attachments/assets/3c91b488-214d-453d-a8c2-a9e0dc7f245e" />
 
 <img width="1000" height="259" alt="ezgif-6345057d171e16ef" src="https://github.com/user-attachments/assets/e5b2ce63-cec1-4d1d-8ef1-a4fa1c668c40" />
