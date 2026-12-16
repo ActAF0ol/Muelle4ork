@@ -78,8 +78,11 @@ const toScreen = (e: MouseEvent): Point => ({
 });
 
 addEventListener("pointerdown", (e) => {
+  // The menu opens on "contextmenu", after the right button comes up, so the
+  // release cannot pick its first item.
+  if (e.button !== 0) return;
   const p = toScreen(e);
-  if (e.button === 0 && !brain.hits(p)) return;
+  if (!brain.hits(p)) return;
   try {
     document.body.setPointerCapture(e.pointerId);
   } catch {
@@ -90,7 +93,11 @@ addEventListener("pointerdown", (e) => {
 addEventListener("pointerup", (e) => {
   if (e.button === 0) brain.pointerUp(toScreen(e));
 });
-addEventListener("contextmenu", (e) => e.preventDefault());
+addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  const p = toScreen(e);
+  if (brain.hits(p)) brain.pointerDown(p, 2);
+});
 // Over the window but not the character, nothing is caught: a stale state
 // would block clicks to the app below.
 addEventListener("pointerleave", () => {
