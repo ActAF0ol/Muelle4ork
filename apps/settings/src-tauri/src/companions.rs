@@ -119,14 +119,14 @@ impl From<VrmInfo> for Model {
 
 /// The file's size and modification time when it was read.
 type Stamp = (u64, Option<SystemTime>);
+/// Parsed models by path; a file that failed to read is kept as `None` too.
+type Models = HashMap<PathBuf, (Stamp, Option<Model>)>;
 
-/// Parsed models by path. Reading one means decoding its thumbnail, which
-/// VRoid Studio makes 2048 pixels wide, so coming back to the page reuses
-/// what is here. A file that failed to read is kept as `None` too.
-static MODELS: LazyLock<Mutex<HashMap<PathBuf, (Stamp, Option<Model>)>>> =
-    LazyLock::new(Mutex::default);
+/// Reading a model means decoding its thumbnail, which VRoid Studio makes
+/// 2048 pixels wide, so coming back to the page reuses what is here.
+static MODELS: LazyLock<Mutex<Models>> = LazyLock::new(Mutex::default);
 
-fn models() -> std::sync::MutexGuard<'static, HashMap<PathBuf, (Stamp, Option<Model>)>> {
+fn models() -> std::sync::MutexGuard<'static, Models> {
     MODELS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -142,9 +142,10 @@ fn model(path: &Path) -> Option<Model> {
     let model = match muelle_vrm::read_vrm_file(path) {
         Ok(info) => Some(Model::from(info)),
         Err(error) => {
+            // The file's name only: the folder would name the user.
             muelle_shell::log::line(&format!(
                 "acompañantes: no se pudo leer `{}`: {error}",
-                path.display()
+                path.file_name().unwrap_or_default().to_string_lossy()
             ));
             None
         }
@@ -348,7 +349,7 @@ pub async fn companions_add(
         add(&picked, &user_folder()).map(Some).map_err(|problem| {
             muelle_shell::log::line(&format!(
                 "acompañantes: no se pudo añadir `{}`: {}",
-                picked.display(),
+                picked.file_name().unwrap_or_default().to_string_lossy(),
                 problem.code()
             ));
             problem.code().to_owned()

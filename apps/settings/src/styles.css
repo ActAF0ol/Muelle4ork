@@ -1168,11 +1168,11 @@ input:focus-visible {
 .companion-badge { position: absolute; top: 13px; inset-inline-start: 13px; padding: 1px 6px; border-radius: 4px; background: rgba(0, 0, 0, .55); color: #fff; font-size: 10px; font-weight: 600; pointer-events: none; }
 .companion-remove { align-self: flex-start; margin-top: 4px; font-size: 12px; }
 .companion-notice { padding: 0 14px 12px; font-size: 12px; }
-.companion-alarm { flex-wrap: wrap; justify-content: flex-start; }
+.companion-alarm { flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
 .companion-time { flex: 0 0 auto; width: auto; }
-.companion-label { flex: 1 1 140px; }
+.companion-label { flex: 1 1 96px; }
 .day-chips { display: flex; flex-wrap: wrap; gap: 3px; }
-.day-chip { min-width: 30px; padding: 2px 6px; border-radius: 5px; background: var(--hover); color: var(--text-dim); font-size: 11px; }
+.day-chip { min-width: 28px; padding: 2px 5px; border-radius: 5px; background: var(--hover); color: var(--text-dim); font-size: 11px; }
 .day-chip[aria-pressed="true"] { background: var(--accent); color: #fff; }
 .companion-list { margin: 0; padding: 12px 14px 12px 32px; padding-inline: 32px 14px; font-size: 12px; line-height: 1.6; }
 .companion-credits { list-style: none; padding-inline-start: 14px; color: var(--text-dim); }
