@@ -67,6 +67,8 @@ interface Measure {
   /** Ankle and toe bones above the ground at rest, in metres. */
   sole: number;
   toeSole: number;
+  /** Ankle to the toes bone. */
+  toe: number;
   /** Thigh thickness: the seat lies this far below the hip joints. */
   seatDrop: number;
   /** Bone lengths, in metres. */
@@ -235,6 +237,7 @@ export class VrmBody implements Body {
   /** Window moves not yet felt by the springs, and the push they feel (world units per second). */
   private readonly push = new THREE.Vector2();
   private readonly pushVel = new THREE.Vector2();
+  private readonly cruise = new THREE.Vector2();
   /** After a pick-up or a drop the brain moves the window right after the frame: the settle that keeps her still, before that move. */
   private readonly expect = new THREE.Vector2();
   private expecting = false;
@@ -321,6 +324,7 @@ export class VrmBody implements Body {
       sole: this.measure.sole / h,
       seatDrop: this.measure.seatDrop / h,
       head: this.measure.head / h,
+      toe: this.measure.toe / h,
     };
   }
 
@@ -351,6 +355,7 @@ export class VrmBody implements Body {
       hipJoint: (hipJoint ?? height * 0.5) - ground,
       sole: Math.max(0, foot - ground),
       toeSole: Math.max(0, toes - ground),
+      toe: span("leftFoot", "leftToes", 0.07),
       seatDrop: height * 0.05,
       thigh: span("leftUpperLeg", "leftLowerLeg", 0.23),
       shin: span("leftLowerLeg", "leftFoot", 0.23),
@@ -397,9 +402,12 @@ export class VrmBody implements Body {
     this.push.y += my;
   }
 
-  /** Moves the world by the window's recent moves, smoothed and capped so a
-   *  jump of the window (a fast throw, a ledge snapping into place) swings
-   *  hair and clothes without flinging them. */
+  /** Moves the world by the window's recent moves so hair and clothes swing
+   *  when she is carried, thrown or starts and stops walking. Spring bones
+   *  trail in a steady move as if in a strong wind, so mostly changes of
+   *  speed are passed on; jumps of the window (a fast throw, a ledge
+   *  snapping into place) are smoothed and capped so they swing without
+   *  flinging. */
   private swing(dt: number): void {
     const limit = 4 * this.measure.height;
     let vx = this.push.x / dt;
@@ -410,6 +418,11 @@ export class VrmBody implements Body {
       vy *= limit / speed;
     }
     this.push.set(0, 0);
+    const kc = 1 - Math.exp(-dt / 0.4);
+    this.cruise.x += (vx - this.cruise.x) * kc;
+    this.cruise.y += (vy - this.cruise.y) * kc;
+    vx -= 0.85 * this.cruise.x;
+    vy -= 0.85 * this.cruise.y;
     const k = 1 - Math.exp(-dt / 0.05);
     this.pushVel.x += (vx - this.pushVel.x) * k;
     this.pushVel.y += (vy - this.pushVel.y) * k;
@@ -428,6 +441,7 @@ export class VrmBody implements Body {
       this.cameraAt.y -= this.root.position.y;
       this.root.position.set(0, 0, 0);
       this.pushVel.set(0, 0);
+      this.cruise.set(0, 0);
       this.vrm.springBoneManager?.reset();
     }
   }

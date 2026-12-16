@@ -49,9 +49,11 @@ export interface Proportions {
   seatDrop: number;
   /** Head bone (base of the skull) to the top of the head. */
   head: number;
+  /** Ankle to the ball of the foot (the toes bone). */
+  toe: number;
 }
 
-export const DEFAULT_PROPORTIONS: Proportions = { thigh: 0.23, shin: 0.23, sole: 0.045, seatDrop: 0.05, head: 0.15 };
+export const DEFAULT_PROPORTIONS: Proportions = { thigh: 0.23, shin: 0.23, sole: 0.045, seatDrop: 0.05, head: 0.15, toe: 0.07 };
 
 /** Distance walked per walk cycle, in heights. Must match the brain's STRIDE. */
 const STRIDE = 0.95;
@@ -246,23 +248,78 @@ function stand(p: PoseTarget, m: Motion): void {
   breathe(p, t);
 }
 
+/** Share of a walk cycle each foot spends on the ground. */
+const STANCE = 0.54;
+
+/** Leg angles that put the ankle `z` forward of and `y` below the hip joint (heights). */
+function legTo(P: Proportions, z: number, y: number, out: Float64Array, i: number): void {
+  const T = P.thigh;
+  const S = P.shin;
+  const d = Math.min(Math.hypot(z, y), (T + S) * 0.9995);
+  const knee = Math.acos(clamp((d * d - T * T - S * S) / (2 * T * S), -1, 1));
+  const lean = Math.acos(clamp((T * T + d * d - S * S) / (2 * T * d), -1, 1));
+  out[i] = -(Math.atan2(z, y) + lean);
+  out[i + 1] = knee;
+}
+
+/** Per leg: ankle forward (z), lift and toe pitch; then thigh and knee angles. */
+const GAIT = new Float64Array(6);
+const LEG = new Float64Array(4);
+
+/** One foot's place in the walk cycle: `u` is 0 at heel strike, STANCE at toe-off. */
+function step(u: number, half: number, leg: number, P: Proportions, out: Float64Array, i: number): void {
+  let z: number;
+  let lift = 0;
+  let toe: number;
+  if (u < STANCE) {
+    // Planted: it slides back under her at her walking speed.
+    const k = u / STANCE;
+    z = half * (1 - 2 * k);
+    // Heel rises over the toes before it pushes off; toes up as it lands.
+    toe = 0.5 * smooth((k - 0.6) / 0.4) - 0.16 * (1 - smooth(k / 0.15));
+  } else {
+    // Swing: a cubic that leaves and lands at the planted foot's speed.
+    const v = (u - STANCE) / (1 - STANCE);
+    const g = -(1 - STANCE) / STANCE;
+    const h = (v * v * v - 2 * v * v + v) * g + (-2 * v * v * v + 3 * v * v) + (v * v * v - v * v) * g;
+    z = half * (2 * h - 1);
+    lift = 0.11 * leg * Math.sin(Math.PI * Math.min(1, v * 1.15)) ** 0.8;
+    toe = 0.5 * (1 - smooth(v / 0.45)) - 0.16 * smooth((v - 0.7) / 0.3);
+  }
+  // Rising onto the toes lifts the ankle.
+  out[i] = z;
+  out[i + 1] = lift + Math.max(0, toe) * P.toe * 0.9;
+  out[i + 2] = toe;
+}
+
 function walk(p: PoseTarget, m: Motion, P: Proportions): void {
   const φ = m.walkPhase;
   const s = Math.sin(φ);
   const c = Math.cos(φ);
-  // Thigh swing sized so the planted foot keeps pace with the body (seen
-  // three-quarters on, as she walks), within what still looks like a walk.
+  // Each foot stays put on the ground while planted, as far as her legs
+  // reach (seen three-quarters on, her stride across the screen is shorter
+  // than along her path). The hips ride over the planted leg like a
+  // pendulum, a little lower between steps.
   const leg = P.thigh + P.shin;
-  const A = clamp(Math.asin(clamp(STRIDE / 2 / (2 * leg * 0.92), 0, 1)), 0.34, 0.56);
-  const thL = -A * s - 0.03;
-  const thR = A * s - 0.03;
-  // The knee folds while the leg swings through and is straight at heel strike.
-  const kneeL = 0.08 + 0.78 * Math.max(0, Math.cos(φ - 0.05)) ** 1.5;
-  const kneeR = 0.08 + 0.78 * Math.max(0, Math.cos(φ + Math.PI - 0.05)) ** 1.5;
-  legs(p, thL, thR, kneeL, kneeR, 0.025);
-  // Toes push off behind and lift at heel strike in front.
-  add(p, "leftFoot", 0.5 * Math.max(0, -s) ** 3 - 0.18 * Math.max(0, s) ** 4, 0, 0);
-  add(p, "rightFoot", 0.5 * Math.max(0, s) ** 3 - 0.18 * Math.max(0, -s) ** 4, 0, 0);
+  const stand = 0.98 * leg;
+  // Turned toward the viewer (turning round) she takes small steps: the
+  // stride would not show, and long ones look like marching.
+  const across = Math.abs(Math.sin(m.facing));
+  const half = Math.min(0.44 * leg * (0.4 + 0.6 * across), (STANCE * STRIDE) / Math.max(0.5, across) / 2);
+  // Left heel strikes at φ = π/2 (left thigh forward, right arm forward).
+  const uL = (((φ - Math.PI / 2) / TAU) % 1 + 1) % 1;
+  const uR = (uL + 0.5) % 1;
+  step(uL, half, leg, P, GAIT, 0);
+  step(uR, half, leg, P, GAIT, 3);
+  let y = stand;
+  if (uL < STANCE) y = Math.min(y, Math.sqrt(stand * stand - GAIT[0] * GAIT[0]));
+  if (uR < STANCE) y = Math.min(y, Math.sqrt(stand * stand - GAIT[3] * GAIT[3]));
+  y = stand - 0.7 * (stand - y);
+  legTo(P, GAIT[0], y - GAIT[1], LEG, 0);
+  legTo(P, GAIT[3], y - GAIT[4], LEG, 2);
+  legs(p, LEG[0], LEG[2], LEG[1], LEG[3], 0.025);
+  add(p, "leftFoot", GAIT[2], 0, 0);
+  add(p, "rightFoot", GAIT[5], 0, 0);
   // Pelvis turns with the swinging leg and dips on its side; the chest
   // counters, the head stays steady.
   set(p, "hips", 0, -0.11 * s, -0.035 * c);
@@ -277,9 +334,9 @@ function walk(p: PoseTarget, m: Motion, P: Proportions): void {
   add(p, "rightUpperArm", -0.36 * s, 0, 0);
   add(p, "leftLowerArm", 0, -0.3 * Math.max(0, -s), 0);
   add(p, "rightLowerArm", 0, 0.3 * Math.max(0, s), 0);
-  p.hips[1] = 0.006 * Math.cos(2 * φ);
   breathe(p, m.time, 0.5);
-  p.follow = 14;
+  // Brisk, so smoothing does not shorten her steps.
+  p.follow = 24;
 }
 
 function sit(p: PoseTarget, m: Motion, P: Proportions): void {
@@ -575,10 +632,11 @@ function gesture(p: PoseTarget, m: Motion, look: { side: number; height: number 
       add(p, "rightFoot", -b * 0.5, 0, 0);
     }
   } else if (g === "talk") {
-    // One hand up, palm up, as if pointing something out; small nods.
-    aimArm(p, 0, 0.32, -0.9, 0.3, 0.05, 0.25, 0.97, -0.9);
-    p.curl[0] = 0.2;
-    add(p, "leftHand", 0, 0, 0.1 * Math.sin(t * 2.2));
+    // One hand out in front, palm up, beating gently with the words; small nods.
+    const beat = Math.sin(t * 4.4);
+    aimArm(p, 0, 0.22, -0.96, 0.16, 0.42, -0.08 + 0.07 * beat, 0.9, -1.35);
+    p.curl[0] = 0.18;
+    add(p, "leftHand", 0, 0, 0.12 + 0.06 * beat);
     add(p, "head", 0.03 * Math.sin(t * 4.4), 0, 0.05 * Math.sin(t * 2.2));
   }
 }
