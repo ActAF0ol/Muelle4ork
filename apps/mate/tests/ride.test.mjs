@@ -64,6 +64,36 @@ test("a window covering part of the ledge does not drag her", async () => {
   w.assertClean();
 });
 
+for (const side of ["left", "right"]) {
+  test(`rides a window partly covered on the ${side} by one in front`, async () => {
+    // The surfaces list only the uncovered piece; the window's own reports carry its whole edge.
+    const cover = side === "left" ? { id: 9, x: 0, y: 400, w: 600, h: 400 } : { id: 9, x: 1000, y: 380, w: 700, h: 420 };
+    const w = new World({ screens: ONE(), windows: [cover, { id: 5, x: 300, y: 600, w: 900, h: 380 }] });
+    await w.start({ screen: 0, across: 0.8 });
+    await w.settle();
+    await w.carryTo(800, 600, 0.1);
+    await w.settle();
+    assert.equal(w.desktop.following, 5);
+    w.brain.suggest("sit");
+    await w.tick();
+    const start = { ...w.pos };
+    const step = side === "left" ? 30 : -30;
+    for (let i = 1; i <= 8; i++) {
+      w.moveWindow(5, step, -5);
+      await w.tick();
+      assert.ok(Math.abs(w.pos.x - (start.x + step * i)) < 1, `move ${i}: x ${w.pos.x.toFixed(1)}, expected ${start.x + step * i}`);
+      assert.equal(w.pos.y, start.y - 5 * i);
+    }
+    // Resizing from the far edge does not carry her.
+    const x = w.pos.x;
+    const win = w.window(5);
+    w.resizeWindow(5, win.x - 100, win.x + win.w);
+    await w.tick();
+    assert.ok(Math.abs(w.pos.x - x) < 1);
+    w.assertClean();
+  });
+}
+
 test("a window narrowed to a sliver drops her", async () => {
   const w = await onWindow();
   w.resizeWindow(5, w.pos.x - 10, w.pos.x + 10);

@@ -257,8 +257,8 @@ function walk(p: PoseTarget, m: Motion, P: Proportions): void {
   const thL = -A * s - 0.03;
   const thR = A * s - 0.03;
   // The knee folds while the leg swings through and is straight at heel strike.
-  const kneeL = 0.08 + 0.9 * Math.max(0, Math.cos(φ + 0.35)) ** 1.6;
-  const kneeR = 0.08 + 0.9 * Math.max(0, Math.cos(φ + Math.PI + 0.35)) ** 1.6;
+  const kneeL = 0.08 + 0.78 * Math.max(0, Math.cos(φ - 0.05)) ** 1.5;
+  const kneeR = 0.08 + 0.78 * Math.max(0, Math.cos(φ + Math.PI - 0.05)) ** 1.5;
   legs(p, thL, thR, kneeL, kneeR, 0.025);
   // Toes push off behind and lift at heel strike in front.
   add(p, "leftFoot", 0.5 * Math.max(0, -s) ** 3 - 0.18 * Math.max(0, s) ** 4, 0, 0);
@@ -298,8 +298,8 @@ function sit(p: PoseTarget, m: Motion, P: Proportions): void {
   set(p, "leftFoot", 0.3 + 0.3 * kickL, 0, 0.05);
   set(p, "rightFoot", 0.3 + 0.3 * kickR, 0, -0.05);
   // Hands resting on the lap, palms down, elbows soft.
-  reachArm(p, 0, "leftUpperLeg", -0.018, -0.55 * P.thigh, 0.05, 0.9, -0.1, -0.5, 1.25);
-  reachArm(p, 1, "leftUpperLeg", -0.018, -0.55 * P.thigh, 0.05, 0.9, -0.1, -0.5, 1.25);
+  reachArm(p, 0, "leftUpperLeg", 0.004, -0.68 * P.thigh, 0.05, 0.9, -0.1, -0.5, 1.3);
+  reachArm(p, 1, "leftUpperLeg", 0.004, -0.68 * P.thigh, 0.05, 0.9, -0.1, -0.5, 1.3);
   set(p, "leftHand", 0, 0, -0.1);
   set(p, "rightHand", 0, 0, 0.1);
   p.curl.fill(0.3);
@@ -367,8 +367,8 @@ function air(p: PoseTarget, m: Motion): void {
   const flap = 0.12 * f * Math.sin(t * 13);
   aimArms(
     p,
-    0.55 * n + 0.38 * r + 0.86 * f, -0.55 * n + 0.62 * r + 0.32 * f + flap, 0.62 * n + 0.6 * r + 0.32 * f,
-    0.3 * n + 0.12 * r + 0.5 * f, -0.2 * n + 0.92 * r + 0.78 * f + flap, 0.9 * n + 0.38 * r + 0.3 * f,
+    0.55 * n + 0.42 * r + 0.86 * f, -0.55 * n + 0.55 * r + 0.32 * f + flap, 0.62 * n + 0.62 * r + 0.32 * f,
+    0.3 * n + 0.3 * r + 0.5 * f, -0.2 * n + 0.8 * r + 0.78 * f + flap, 0.9 * n + 0.55 * r + 0.3 * f,
   );
   p.curl.fill(0.15);
   set(p, "spine", 0.1 * r - 0.06 * f + 0.04 * n, 0, 0);
@@ -421,10 +421,8 @@ function dangle(p: PoseTarget, m: Motion): void {
 
 function peek(p: PoseTarget, m: Motion): void {
   stand(p, m);
-  // Lean out toward the screen she faces from behind its edge, holding on to
-  // the edge with the trailing hand.
+  // Lean out toward the screen she faces, from behind its edge.
   const lean = Math.sign(m.facing) || 1;
-  const ψ = m.facing;
   set(p, "hips", 0, 0, -0.06 * lean);
   set(p, "spine", 0.04, 0, -0.14 * lean);
   set(p, "chest", 0.02, 0, -0.08 * lean);
@@ -432,18 +430,10 @@ function peek(p: PoseTarget, m: Motion): void {
   set(p, "head", 0.05, 0, -0.16 * lean);
   add(p, "leftUpperLeg", 0, 0, 0.06 * lean);
   add(p, "rightUpperLeg", 0, 0, 0.06 * lean);
-  // The trailing arm reaches toward the edge (screen side opposite the lean),
-  // at shoulder height: body-space direction of that screen side.
-  const edge: 0 | 1 = lean > 0 ? 1 : 0;
-  const sx = -lean;
-  const bx = sx * Math.cos(ψ);
-  const bz = sx * Math.sin(ψ);
-  const ex = edge === 0 ? 1 : -1; // to left-arm terms
-  aimArm(p, edge, ex * bx * 0.9, -0.05, bz * 0.6 + 0.25, ex * bx, 0.25, bz * 0.6 + 0.45, -0.3);
-  // The leading hand rests near the chest.
-  reachArm(p, edge === 0 ? 1 : 0, "upperChest", 0.03, -0.05, 0.1, 0.7, -1, -0.1, 0.3);
-  p.curl[edge] = 0.55;
-  p.curl[1 - edge] = 0.4;
+  // Hands held together in front, a little shy.
+  reachArm(p, 0, "upperChest", 0.01, -0.07, 0.11, 0.6, -1, -0.2, 0.2);
+  reachArm(p, 1, "upperChest", 0.01, -0.07, 0.11, 0.6, -1, -0.2, 0.2);
+  p.curl.fill(0.45);
   p.follow = 6;
 }
 
@@ -532,8 +522,8 @@ function gesture(p: PoseTarget, m: Motion, look: { side: number; height: number 
     // Hands to the cheeks, head down, knees in.
     const sway = Math.sin(t * 2.4);
     const h = P.head;
-    reachArm(p, 0, "head", 0.6 * h, 0.12 * h, 0.42 * h, 0.4, -1, 0.2, -0.6);
-    reachArm(p, 1, "head", 0.6 * h, 0.12 * h, 0.42 * h, 0.4, -1, 0.2, -0.6);
+    reachArm(p, 0, "head", 0.55 * h, -0.05 * h, 0.5 * h, 0.4, -1, 0.2, -0.6);
+    reachArm(p, 1, "head", 0.55 * h, -0.05 * h, 0.5 * h, 0.4, -1, 0.2, -0.6);
     p.curl.fill(0.25);
     add(p, "head", 0.22, 0.08 * sway, 0.06 * sway);
     add(p, "spine", 0.06, 0.06 * sway, 0);

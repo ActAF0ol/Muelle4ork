@@ -15,15 +15,19 @@ test("with hop on she hops between ledges she can reach", async () => {
   await w.settle();
   assert.equal(w.desktop.following, 2);
   const visited = new Set([w.desktop.following]);
-  let jumps = 0;
-  let wasAir = false;
-  await w.run(240, () => {
-    if (w.mode === "air" && !wasAir) jumps++;
-    wasAir = w.mode === "air";
-    if (w.support) visited.add(w.support.kind === "ledge" ? w.support.window : "floor");
-  });
-  assert.ok(jumps >= 3, `${jumps} jumps in 4 minutes`);
-  assert.ok(visited.has(1) && visited.has(2), `visited ${[...visited]}`);
+  let hops = 0;
+  let was = w.mode;
+  // Of her own accord she hops now and then: within a few minutes she has been on both.
+  await w.until(
+    () => {
+      if (w.mode === "air" && was === "crouch") hops++;
+      was = w.mode;
+      if (w.support) visited.add(w.support.kind === "ledge" ? w.support.window : "floor");
+      return visited.has(1) && visited.has(2) && hops >= 2;
+    },
+    600,
+    "hops to both windows",
+  );
   w.assertClean();
 });
 

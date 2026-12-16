@@ -265,12 +265,23 @@ test("a size change relayouts her; the frame rate is not the brain's business", 
 test("the place is saved now and then, and only when it changed", async () => {
   const w = await standing();
   w.brain.suggest("sit");
-  await w.run(40);
-  const saves = w.desktop.saves.length;
-  assert.ok(saves >= 1, "saved once");
-  assert.ok(saves <= 2, `${saves} saves while sitting still`);
-  const s = w.desktop.saves[saves - 1];
-  assert.equal(s.screen, 0);
-  assert.ok(s.across > 0 && s.across < 1);
+  await w.run(25);
+  assert.ok(w.desktop.saves.length <= 1, `${w.desktop.saves.length} saves while sitting still where she started`);
+  // Carried somewhere else, the new place is saved within a few seconds.
+  await w.carryTo(400, 1032, -0.4);
+  await w.settle();
+  w.brain.suggest("sit");
+  await w.run(17);
+  const last = w.desktop.saves[w.desktop.saves.length - 1];
+  assert.ok(last, "saved");
+  assert.equal(last.screen, 0);
+  assert.ok(Math.abs(last.across - w.pos.x / 1920) < 0.02, `across ${last.across}`);
+  // Later saves only when she has moved (she gets up and walks now and then).
+  await w.run(120);
+  const saves = w.desktop.saves;
+  for (let i = 1; i < saves.length; i++) {
+    assert.ok(saves[i].screen !== saves[i - 1].screen || Math.abs(saves[i].across - saves[i - 1].across) >= 0.01, "a save that changed nothing");
+  }
+  assert.ok(saves.length <= 1 + 160 / 15, `${saves.length} saves`);
   w.assertClean();
 });

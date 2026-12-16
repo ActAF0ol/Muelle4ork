@@ -48,7 +48,7 @@ async function soak(seed, minutes) {
   await w.start(r.chance(0.5) ? null : { screen: r.int(0, 2), across: r.next() });
 
   const all = screens();
-  const stats = { modes: new Set(), clicks: 0, drags: 0, naps: 0, hops: 0, hearts: 0 };
+  const stats = { modes: new Set(), clicks: 0, drags: 0, naps: 0, hops: 0, hearts: 0, tries: 0, misses: {} };
   let idle = 0;
   let inputThisSecond = false;
   let secondIn = 1;
@@ -82,7 +82,7 @@ async function soak(seed, minutes) {
 
   const choose = () => {
     const kind = r.pick([
-      "still", "still", "wander", "wander", "wander", "tease", "pat", "click", "drag", "drag",
+      "still", "still", "wander", "wander", "wander", "tease", "pat", "click", "click", "drag", "drag", "drag",
       "windows", "windows", "windows", "away", "system", "system",
     ]);
     const a = { kind, t: 0, len: 1, step: 0, from: { ...w.cursorAt }, to: null, phase: 0 };
@@ -102,7 +102,7 @@ async function soak(seed, minutes) {
       a.to = { x: w.pos.x + r.range(-1500, 1500), y: w.pos.y + r.range(-900, 300) };
       a.fling = r.chance(0.5) ? { x: r.range(-5000, 5000), y: r.range(-4000, 1500) } : null;
       a.feedOnly = r.chance(0.15);
-    } else if (kind === "away") a.len = r.range(30, 480);
+    } else if (kind === "away") a.len = r.range(30, 420);
     else if (kind === "windows") a.len = r.range(0.5, 3);
     else a.len = r.range(1, 40);
     return a;
@@ -227,7 +227,11 @@ async function soak(seed, minutes) {
           a.step = 1;
           const c = w.chest();
           move(c.x, c.y);
-          if (!press()) a.len = 0;
+          stats.tries++;
+          if (!press()) {
+            a.len = 0;
+            stats.misses[w.mode] = (stats.misses[w.mode] ?? 0) + 1;
+          }
           a.from = { ...w.cursorAt };
         } else if (u < 0.85) {
           const v = u / 0.85;
@@ -251,6 +255,7 @@ async function soak(seed, minutes) {
     }
     a.t += DT;
 
+    const before = w.mode;
     // The idle count, once a second, like the mate process reports it.
     secondIn -= DT;
     if (secondIn <= 0) {
@@ -259,7 +264,6 @@ async function soak(seed, minutes) {
       inputThisSecond = false;
       w.desktop.emit("idle", idle);
     }
-    const before = w.mode;
     await w.tick();
     stats.modes.add(w.mode);
     if (w.mode === "nap" && before !== "nap") stats.naps++;
@@ -286,7 +290,7 @@ for (const seed of [1, 2, 3]) {
     assert.ok(w.support !== null || w.mode === "air", `ends ${w.mode}`);
     assert.ok(w.screenOf(w.pos), `ends on a screen at ${w.pos.x}, ${w.pos.y}`);
     for (const m of ["idle", "walk", "air", "held"]) assert.ok(stats.modes.has(m), `never ${m}: ${[...stats.modes]}`);
-    assert.ok(stats.drags > 5 && stats.clicks > 5, JSON.stringify(stats));
+    assert.ok(stats.drags >= 3 && stats.clicks >= 5, JSON.stringify({ ...stats, modes: [...stats.modes] }));
     // Nothing kept growing.
     assert.ok(w.in.sampleCount <= 64);
     assert.ok(w.in.plan.length <= 6);

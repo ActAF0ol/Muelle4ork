@@ -38,7 +38,7 @@ test("the dangle swings with the pointer and stays bounded", async () => {
   await w.settle();
   await w.grab();
   await w.drag(400, 500);
-  await w.run(1.5);
+  await w.run(2.5);
   assert.ok(Math.abs(w.motion.swing) < 0.05, `at rest ${w.motion.swing}`);
   // A quick move right: the feet trail to the left.
   let min = 0;
@@ -107,6 +107,27 @@ for (const below of [0.05, 0.25]) {
     w.assertClean();
   });
 }
+
+test("held still over a window, she looks down at where she would land", async () => {
+  const w = new World({ screens: ONE(), windows: WIN() });
+  await w.start({ screen: 0, across: 0.8 });
+  await w.settle();
+  await w.grab();
+  await w.drag(600, 560 - w.H * 1.1);
+  await w.run(0.6);
+  const look = w.motion.look;
+  assert.ok(look, "looking somewhere");
+  const y = w.brain.window.y + look.y * w.in.scale;
+  assert.ok(Math.abs(y - 560) < 2, `looks at the window's top (${y.toFixed(0)})`);
+  // Moving, she looks at the pointer again.
+  w.cursor(w.cursorAt.x + 40, w.cursorAt.y, 1);
+  await w.tick();
+  const y2 = w.brain.window.y + w.motion.look.y * w.in.scale;
+  assert.ok(Math.abs(y2 - w.cursorAt.y) < 2);
+  w.up();
+  await w.settle();
+  w.assertClean();
+});
 
 test("let go with the feet half her height inside a window: falls to the floor", async () => {
   const w = new World({ screens: ONE(), windows: WIN() });

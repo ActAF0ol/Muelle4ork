@@ -7,7 +7,10 @@
 
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { VRMLoaderPlugin, VRMUtils, type VRM } from "@pixiv/three-vrm";
+import {
+  VRMLoaderPlugin, VRMSpringBoneCollider, VRMSpringBoneColliderShapePlane, VRMUtils,
+  type VRM, type VRMSpringBoneColliderGroup,
+} from "@pixiv/three-vrm";
 import type { Body, Frame, Motion, Point } from "../types";
 import {
   addRotation, ARM_AIM, ARM_ROTATE, BONE_INDEX, FACE, POSE_BONES, PoseTarget, targetPose,
@@ -134,6 +137,14 @@ async function shrinkTextures(scene: THREE.Object3D, max: number): Promise<void>
   );
 }
 
+/** The floor plane for spring bones. Joints rest right on it: their hit
+ *  radius (up to 10 cm on some long ponytails) would hold them in the air. */
+class FloorShape extends VRMSpringBoneColliderShapePlane {
+  calculateCollision(matrix: THREE.Matrix4, position: THREE.Vector3, radius: number, target: THREE.Vector3): number {
+    return super.calculateCollision(matrix, position, Math.min(radius, 0.012), target);
+  }
+}
+
 /** Scratch objects for update(); never held across calls. */
 const S = {
   v: new THREE.Vector3(),
@@ -154,6 +165,8 @@ const S = {
   goal: new THREE.Vector2(),
 };
 const REST_X = new THREE.Vector3(1, 0, 0);
+/** Floor height that never touches anything. */
+const NO_FLOOR = -1e4;
 const UP = new THREE.Vector3(0, 1, 0);
 const AXIS_X = new THREE.Vector3(1, 0, 0);
 const AXIS_Y = new THREE.Vector3(0, 1, 0);
@@ -190,6 +203,9 @@ export class VrmBody implements Body {
   private readonly restHips = new THREE.Vector3();
   private yaw = 0;
   private roll = 0;
+  /** Seconds since what she rests on changed (standing ⇄ sitting), to start those moves gently. */
+  private restingAge = 10;
+  private restingOn: Anchor = "feet";
 
   /** Expression names to set per FACE entry (empty when the model lacks it). */
   private readonly faceNames: string[][];
@@ -206,12 +222,19 @@ export class VrmBody implements Body {
    *  eases to zero after a change of anchor kind. */
   private readonly cameraAt = new THREE.Vector2();
   private readonly settle = new THREE.Vector2();
+  private readonly settleVel = new THREE.Vector2();
   private cameraReady = false;
   private lastAnchor: Anchor = "feet";
   /** Window movement since the last frame, in world units. */
   private readonly moved = new THREE.Vector2();
   private lastStep = 1 / 30;
   private readonly pixel = new Uint8Array(4);
+  /** The ground under her, for hair, tails and skirts to rest on (null without springs). */
+  private readonly floor: VRMSpringBoneCollider | null = null;
+  private floorY = NO_FLOOR;
+  /** Clips anything below the floor (rigid hair ornaments, a shoe tip): always
+   *  one plane, moved out of the way off the ground, so shaders never recompile. */
+  private readonly clip = new THREE.Plane(new THREE.Vector3(0, 1, 0), -NO_FLOOR);
 
   constructor(private readonly vrm: VRM) {
     this.element = document.createElement("canvas");
@@ -226,6 +249,7 @@ export class VrmBody implements Body {
     });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.clippingPlanes = [this.clip];
     this.flip = vrm.meta?.metaVersion === "0";
 
     const key = new THREE.DirectionalLight(0xffffff, Math.PI * 0.95);
@@ -266,6 +290,18 @@ export class VrmBody implements Body {
       return [];
     });
     this.hasSurprised = this.faceNames[FACE_INDEX.surprised].length > 0;
+
+    const springs = vrm.springBoneManager;
+    if (springs && springs.joints.size) {
+      // Long hair and tails would otherwise sink through the floor when she
+      // sits on it. A plane collider, raised to her floor while she stands or
+      // sits on the ground, keeps them on top.
+      this.floor = new VRMSpringBoneCollider(new FloorShape({ normal: new THREE.Vector3(0, 1, 0) }));
+      this.floor.position.y = NO_FLOOR;
+      this.scene.add(this.floor);
+      const group: VRMSpringBoneColliderGroup = { colliders: [this.floor], name: "floor" };
+      for (const joint of springs.joints) joint.colliderGroups = [...joint.colliderGroups, group];
+    }
 
     this.measure = this.measureRest();
     const h = this.measure.height;
@@ -373,6 +409,10 @@ export class VrmBody implements Body {
     this.trackHead(target, motion);
     this.blend(target, step);
     this.expressions(target, motion, step);
+    if (this.floor) {
+      this.floor.position.y = this.floorY;
+      this.floor.updateWorldMatrix(false, false);
+    }
     this.vrm.update(step);
     this.anchor(target, step);
     this.renderer.render(this.scene, this.camera);
@@ -424,7 +464,15 @@ export class VrmBody implements Body {
   }
 
   private blend(target: PoseTarget, dt: number): void {
-    const k = 1 - Math.exp(-target.follow * dt);
+    // Sitting down and getting up start slowly instead of snapping out of the
+    // old pose, then follow at the pose's own pace.
+    if (target.anchor !== this.restingOn) {
+      this.restingOn = target.anchor;
+      this.restingAge = 0;
+    }
+    this.restingAge += dt;
+    const ramp = 0.25 + 0.75 * Math.min(1, this.restingAge / 0.4) ** 2;
+    const k = 1 - Math.exp(-target.follow * ramp * dt);
     const rot = target.rot;
     const freeL = target.arms[0].mode !== ARM_ROTATE;
     const freeR = target.arms[1].mode !== ARM_ROTATE;
@@ -573,17 +621,32 @@ export class VrmBody implements Body {
     const kind = target.anchor;
     this.vrm.scene.updateMatrixWorld(true);
     const goal = this.goalFor(kind, S.goal);
+    // The feature (world) is in S.v: on the ground, it is the floor.
+    const ground = kind === "feet" || kind === "floor";
+    this.floorY = ground ? S.v.y + 0.004 : NO_FLOOR;
+    this.clip.constant = ground ? -(S.v.y - 0.006) : -NO_FLOOR;
     if (!this.cameraReady) {
       this.settle.set(0, 0);
+      this.settleVel.set(0, 0);
       this.cameraReady = true;
-    } else if (kind !== this.lastAnchor) {
-      // Switching what rests on the anchor (feet to seat, seat to grip…):
-      // keep her still on screen this frame, wherever the brain moved the
-      // window, then ease onto the new anchor. A pick-up, where the brain
-      // moved the window by the right amount, then needs no easing at all.
-      this.settle.set(this.cameraAt.x + this.moved.x - goal.x, this.cameraAt.y + this.moved.y - goal.y);
     } else {
-      this.settle.multiplyScalar(Math.exp(-Math.max(6, target.follow) * dt));
+      if (kind !== this.lastAnchor) {
+        // Switching what rests on the anchor (feet to seat, seat to grip…):
+        // keep her still on screen this frame, wherever the brain moved the
+        // window, then ease onto the new anchor. A pick-up, where the brain
+        // moved the window by the right amount, then needs no easing at all.
+        this.settle.set(this.cameraAt.x + this.moved.x - goal.x, this.cameraAt.y + this.moved.y - goal.y);
+      }
+      // A critically damped spring: she starts moving gently (sitting down,
+      // getting up) and arrives without overshooting.
+      const ω = Math.max(6.5, target.follow);
+      const decay = Math.exp(-ω * dt);
+      const sx = this.settle.x;
+      const sy = this.settle.y;
+      const vx = this.settleVel.x;
+      const vy = this.settleVel.y;
+      this.settle.set((sx + (vx + ω * sx) * dt) * decay, (sy + (vy + ω * sy) * dt) * decay);
+      this.settleVel.set((vx - ω * (vx + ω * sx) * dt) * decay, (vy - ω * (vy + ω * sy) * dt) * decay);
     }
     this.lastAnchor = kind;
     this.moved.set(0, 0);

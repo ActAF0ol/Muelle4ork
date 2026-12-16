@@ -103,3 +103,62 @@ test("several companions start spread out", async () => {
   for (let i = 1; i < xs.length; i++) assert.ok(xs[i] >= xs[i - 1], `spread ${xs}`);
   assert.ok(xs.every((x) => x > 0 && x < 1920));
 });
+
+test("state the bridge replays before start(): full screen up", async () => {
+  const w = new World({ screens: ONE(), replay: { fullscreen: [true], maximized: [false], idle: [12] } });
+  assert.ok(w.brain.hidden, "hidden from the start");
+  assert.deepEqual(w.desktop.shows, [false]);
+  await w.start();
+  await w.run(2);
+  assert.ok(w.brain.hidden, "start() does not show her behind a full-screen app");
+  assert.equal(w.desktop.places.length, 0);
+  w.desktop.emit("fullscreen", false);
+  assert.deepEqual(w.desktop.shows, [false, true]);
+  await w.settle(5);
+  assert.equal(w.pos.y, 1032, "dropped in once shown");
+  w.assertClean();
+});
+
+test("state the bridge replays before start(): a maximized window, settings, a menu command", async () => {
+  const settings = { ...W.DEFAULT_SETTINGS, size: 0.25 };
+  const w = new World({
+    screens: ONE(),
+    replay: { settings: [settings], maximized: [true], command: ["tuck"], cursor: [{ x: 10, y: 10 }, 0] },
+  });
+  await w.start();
+  assert.equal(w.H, Math.round(1004 * 0.25), "the replayed size");
+  await w.until(() => w.mode === "tucked", 15, "tucked for the maximized window");
+  w.desktop.emit("maximized", false);
+  await w.tick();
+  assert.notEqual(w.mode, "tucked");
+  w.assertClean();
+});
+
+test("at 60 frames a second: drop onto a window, pat, play", async () => {
+  const dt = 1 / 60;
+  const w = new World({ screens: ONE(), windows: [{ id: 3, x: 200, y: 560, w: 900, h: 420 }], settings: { frameRate: 60 } });
+  await w.start({ screen: 0, across: 0.8 });
+  await w.run(4, undefined, dt);
+  assert.equal(w.pos.y, 1032);
+  await w.carryTo(600, 560, 0.2);
+  await w.run(1.5, undefined, dt);
+  assert.equal(w.desktop.following, 3);
+  assert.equal(w.mode, "sit");
+  let pat = 0;
+  await w.run(2.5, (t) => {
+    const h = w.head();
+    w.cursor(h.x + Math.sin(t * Math.PI * 2 * 2.4) * h.r * 0.85, h.y - h.r * 0.5);
+    if (w.body.motion.gesture === "pat") pat++;
+  }, dt);
+  assert.ok(pat > 40 && w.fx.hearts >= 4, `pat ${pat}, hearts ${w.fx.hearts}`);
+  w.cursor(1500, 200);
+  await w.run(2, undefined, dt);
+  let chased = 0;
+  await w.run(5, (t) => {
+    const c = w.chest();
+    w.cursor(c.x + Math.sin(t * 5.5) * w.H * 0.9, c.y + w.H * 0.1);
+    if (w.mode === "walk" && w.in.walkFast) chased++;
+  }, dt);
+  assert.ok(chased > 20, `chased ${chased} frames`);
+  w.assertClean();
+});

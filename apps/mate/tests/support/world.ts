@@ -159,6 +159,8 @@ export class FakeDesktop implements Desktop {
   pending = 0;
   /** When set, surfaces() fails (the bridge can drop a call). */
   failSurfaces = false;
+  /** Like the bridge: the latest state events, handed to a handler as soon as it is added. */
+  latest: Partial<{ [K in keyof DesktopEvents]: Parameters<DesktopEvents[K]> }> = {};
 
   constructor(screens: Screen[], windows: FakeWindow[] = []) {
     this.screens = screens;
@@ -242,6 +244,8 @@ export class FakeDesktop implements Desktop {
   }
   on<K extends keyof DesktopEvents>(event: K, handler: DesktopEvents[K]): void {
     ((this.handlers[event] ??= []) as DesktopEvents[K][]).push(handler);
+    const state = this.latest[event];
+    if (state) (handler as (...a: Parameters<DesktopEvents[K]>) => void)(...(state as Parameters<DesktopEvents[K]>));
   }
   emit<K extends keyof DesktopEvents>(event: K, ...args: Parameters<DesktopEvents[K]>): void {
     for (const h of this.handlers[event] ?? []) (h as (...a: Parameters<DesktopEvents[K]>) => void)(...args);
@@ -289,6 +293,8 @@ export interface WorldOptions {
   settings?: Partial<CompanionSettings>;
   index?: number;
   seed?: number;
+  /** State events the bridge already holds when the brain starts listening. */
+  replay?: Partial<{ [K in keyof DesktopEvents]: Parameters<DesktopEvents[K]> }>;
 }
 
 const DT = 1 / 30;
@@ -308,8 +314,11 @@ export class World {
   constructor(opts: WorldOptions) {
     seedRandom(opts.seed ?? 7);
     this.desktop = new FakeDesktop(opts.screens, opts.windows ?? []);
+    this.desktop.latest = { ...opts.replay };
     this.settings = { ...DEFAULT_SETTINGS, ...opts.settings };
     this.brain = new Brain(this.body, this.desktop, this.fx as unknown as Effects, { ...this.settings }, opts.index ?? 0);
+    this.seenScreens = this.desktop.screens;
+    this.goodScreens();
   }
 
   get in(): BrainInside {
@@ -339,7 +348,7 @@ export class World {
   async flush(): Promise<void> {
     // Let a pending surfaces() call resolve (a few microtask turns).
     for (let i = 0; i < 6 && this.desktop.pending > 0; i++) await Promise.resolve();
-    if (this.desktop.pending > 0) await new Promise((r) => setImmediate(r));
+    if (this.desktop.pending > 0) await new Promise((r) => setTimeout(r, 0));
   }
 
   /** One 30 Hz frame. */
@@ -446,11 +455,14 @@ export class World {
   // ---------------------------------------------------------------- input
 
   cursor(x: number, y: number, buttons = this.buttons): void {
-    // Like the real pointer, it cannot leave the screens.
+    // Like the real pointer, it cannot leave the screens: off them, it stops
+    // at the edge of the screen it was on (or the nearest one).
     const screens = this.goodScreens();
-    if (screens.length && !screens.some((s) => x >= s.bounds.left && x < s.bounds.right && y >= s.bounds.top && y < s.bounds.bottom)) {
+    const holds = (s: Screen, px: number, py: number) => px >= s.bounds.left && px < s.bounds.right && py >= s.bounds.top && py < s.bounds.bottom;
+    if (screens.length && !screens.some((s) => holds(s, x, y))) {
       let best = { x, y, d: Infinity };
-      for (const s of screens) {
+      const was = screens.find((s) => holds(s, this.cursorAt.x, this.cursorAt.y));
+      for (const s of was ? [was] : screens) {
         const cx = Math.min(Math.max(x, s.bounds.left), s.bounds.right - 1);
         const cy = Math.min(Math.max(y, s.bounds.top), s.bounds.bottom - 1);
         const d = Math.hypot(cx - x, cy - y);
@@ -554,8 +566,17 @@ export class World {
     return this.goodScreens().find((s) => p.x >= s.bounds.left && p.x <= s.bounds.right && p.y >= s.bounds.top - 2 && p.y <= s.bounds.bottom + 2);
   }
 
+  private seenScreens: Screen[] | null = null;
+  private screensChangedAt = -100;
+
   check(): void {
     const i = this.in;
+    // The brain learns of new screens at its next surfaces() call, a few seconds at most.
+    if (this.desktop.screens !== this.seenScreens) {
+      this.seenScreens = this.desktop.screens;
+      this.screensChangedAt = i.time;
+    }
+    const settling = i.time - this.screensChangedAt < 3.5;
     const bad = (what: string) => {
       if (this.problems.length < 20) this.problems.push(`t=${i.time.toFixed(2)} ${what}`);
     };
@@ -582,7 +603,7 @@ export class World {
       for (const v of p) if (!Number.isInteger(v)) bad(`place(${p.join(", ")}) not whole`);
       if (p[2] <= 0 || p[3] <= 0) bad(`place size ${p[2]}×${p[3]}`);
     }
-    if (this.mode !== "hidden") {
+    if (this.mode !== "hidden" && !settling) {
       const v = this.virtual();
       const slack = i.H * 0.25;
       // The anchor (feet, seat or grip) stays on the virtual desktop; while held it follows the pointer.

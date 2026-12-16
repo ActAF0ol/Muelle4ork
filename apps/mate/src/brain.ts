@@ -27,6 +27,14 @@ type Support =
       /** The window's top edge as last reported, to tell a move from a resize. */
       edgeLeft: number;
       edgeRight: number;
+      /**
+       * Whether that edge came from the window itself (a `ledge` event) or is
+       * only the uncovered piece the surfaces listed; then which of the
+       * piece's ends were cut (by a window in front or a screen's edge).
+       */
+      edgeKnown: boolean;
+      cutLeft: boolean;
+      cutRight: boolean;
     };
 
 type Mode =
@@ -123,6 +131,9 @@ export class Brain {
 
   private readonly motion: Motion = restingMotion();
   private readonly lookAt: Point = { x: 0, y: 0 };
+  /** Held still over a window: the spot she would land on (she eyes it). */
+  private readonly hoverAt: Point = { x: 0, y: 0 };
+  private hovering = false;
   private readonly headAt = { x: 0, y: 0, r: 0 };
   private facing = 0;
   private walkPhase = 0;
@@ -265,6 +276,25 @@ export class Brain {
     return -1;
   }
 
+  /** The screen holding a point, else the one above or below it in its column, else the nearest. */
+  private columnScreen(x: number, y: number): number {
+    const held = this.screenUnder(x, y);
+    if (held >= 0) return held;
+    const screens = this.surfaces.screens;
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < screens.length; i++) {
+      const b = screens[i].bounds;
+      if (x < b.left || x >= b.right) continue;
+      const d = y < b.top ? b.top - y : y - b.bottom;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best >= 0 ? best : this.screenAt(x, y);
+  }
+
   private sizeOn(s: Screen): number {
     return Math.max(40, Math.round((s.work.bottom - s.work.top) * clamp(this.settings.size, 0.12, 0.85)));
   }
@@ -371,6 +401,22 @@ export class Brain {
     this.surfaces = { screens: screens.length ? screens : this.surfaces.screens, ledges };
     if (changed && this.started) this.screensChanged();
     else this.rebuildSpots();
+    // The uncovered stretch of the window she is on, as it is now.
+    const s = this.support;
+    if (s?.kind === "ledge" && this.mode !== "held") {
+      for (const p of this.spots) {
+        if (p.window !== s.window || Math.abs(p.top - s.top) > 1 || this.pos.x < p.left || this.pos.x > p.right) continue;
+        const t = this.ledgeSupport(p);
+        const margin = this.H * 0.12;
+        const left = s.edgeKnown ? Math.max(t.left, s.edgeLeft + margin) : t.left;
+        const right = s.edgeKnown ? Math.min(t.right, s.edgeRight - margin) : t.right;
+        if (left <= right) {
+          s.left = left;
+          s.right = right;
+        }
+        break;
+      }
+    }
   }
 
   /** The usable pieces of the ledges: on a screen, below its top, above its floor, wide enough. */
@@ -439,12 +485,41 @@ export class Brain {
     return { kind: "floor", screen: Math.max(0, screen), left, right, top: s.work.bottom };
   }
 
-  private ledgeSupport(l: Spot, edge: { left: number; right: number } = l): Support & { kind: "ledge" } {
+  private ledgeSupport(l: Spot, edge?: { left: number; right: number }): Support & { kind: "ledge" } {
     const margin = this.H * 0.12;
     let left = l.left + margin;
     let right = l.right - margin;
     if (left > right) left = right = (l.left + l.right) / 2;
-    return { kind: "ledge", window: l.window, left, right, top: l.top, edgeLeft: edge.left, edgeRight: edge.right };
+    return {
+      kind: "ledge",
+      window: l.window,
+      left,
+      right,
+      top: l.top,
+      edgeLeft: edge ? edge.left : l.left,
+      edgeRight: edge ? edge.right : l.right,
+      edgeKnown: edge !== undefined,
+      cutLeft: false,
+      cutRight: false,
+    };
+  }
+
+  /** Whether an end of a surfaces piece is where something cut it, not the window's own corner. */
+  private cutAt(piece: Spot, x: number, side: -1 | 1): boolean {
+    const near = (a: number) => Math.abs(a - x) <= 2;
+    for (const s of this.surfaces.screens) {
+      if (near(s.work.left) || near(s.work.right) || near(s.bounds.left) || near(s.bounds.right)) return true;
+    }
+    for (const o of this.surfaces.ledges) {
+      if (o.window === piece.window) {
+        // Another piece of the same window on that side: something in front splits it.
+        if (Math.abs(o.top - piece.top) <= 1 && (side < 0 ? o.right <= x + 2 && o.left < x - 2 : o.left >= x - 2 && o.right > x + 2)) return true;
+      } else if (o.top <= piece.top && near(side < 0 ? o.right : o.left)) {
+        // A window in front (its top no lower) whose side is right there.
+        return true;
+      }
+    }
+    return false;
   }
 
   /** After a size change the margins differ: recompute her support and stay inside it. */
@@ -456,7 +531,13 @@ export class Brain {
       if (f.top === s.top) this.support = f;
     } else {
       const spot = this.spotOf(s.window, this.pos.x, s.top);
-      if (spot) this.support = this.ledgeSupport(spot, { left: s.edgeLeft, right: s.edgeRight });
+      if (spot) {
+        const next = this.ledgeSupport(spot, { left: s.edgeLeft, right: s.edgeRight });
+        next.edgeKnown = s.edgeKnown;
+        next.cutLeft = s.cutLeft;
+        next.cutRight = s.cutRight;
+        this.support = next;
+      }
     }
     const n = this.support!;
     if (this.mode !== "held" && this.mode !== "air" && this.mode !== "tucked") this.pos.x = clamp(this.pos.x, n.left, n.right);
@@ -599,10 +680,17 @@ export class Brain {
       this.surfaces.ledges.push({ ...l });
       this.addSpots(l);
     }
-    // A move shifts both edges alike; a resize or a window in front moves one.
+    // A move shifts both edges alike; a resize moves one.
     const dl = l ? l.left - s.edgeLeft : 0;
     const dr = l ? l.right - s.edgeRight : 0;
-    const dx = Math.abs(dl - dr) <= 2 ? (dl + dr) / 2 : 0;
+    let dx = Math.abs(dl - dr) <= 2 ? (dl + dr) / 2 : 0;
+    if (l && !s.edgeKnown && Math.abs(dl - dr) > 2) {
+      // The first report after landing on a partly covered piece: the
+      // piece's uncut end is the window's own, and moved as much as it did.
+      if (s.cutLeft && !s.cutRight) dx = dr;
+      else if (s.cutRight && !s.cutLeft) dx = dl;
+      else dx = clamp(0, Math.min(dl, dr), Math.max(dl, dr));
+    }
     const spot = l && this.spotOf(s.window, this.pos.x + dx, l.top);
     if (!l || !spot) {
       // The window closed, minimized, was covered, or went where she cannot stand: fall.
@@ -823,6 +911,12 @@ export class Brain {
     this.vel.x = clamp(this.vel.x, -limit, limit);
     this.vel.y = clamp(this.vel.y, -limit, limit);
     this.pos.y += this.H * this.body.grip;
+    // Carried low, her feet can hang into the taskbar or below the screen:
+    // she lets go standing on the floor, not under it.
+    if (this.surfaces.screens.length) {
+      const top = this.floorTop(this.columnScreen(this.pos.x, this.pos.y - 1));
+      if (this.pos.y > top) this.pos.y = top;
+    }
     const speed = Math.hypot(this.vel.x, this.vel.y);
     this.placedByHand = speed < GENTLE_DROP * this.H;
     this.enter("air");
@@ -1094,8 +1188,7 @@ export class Brain {
     const m = H * 0.2;
     let i = this.screenUnder(this.pos.x, this.pos.y);
     if (i < 0) {
-      i = this.screenUnder(beforeX, before);
-      if (i < 0) i = this.screenAt(beforeX, before);
+      i = this.columnScreen(beforeX, before);
       const b = screens[i].bounds;
       this.pos.x = clamp(this.pos.x, b.left + m, b.right - m);
       this.vel.x *= -0.35;
@@ -1132,17 +1225,38 @@ export class Brain {
       this.land(this.ledgeSupport(land), this.vel.y);
       return;
     }
-    // The floor of the screen she is over, unless it has no taskbar at its
-    // bottom and another screen lies below: then she falls through to it.
-    const throughTo = s.work.bottom >= s.bounds.bottom - 1 ? this.screenHolding(this.pos.x, s.bounds.bottom + 1) : -1;
-    if ((throughTo < 0 || throughTo === i) && this.pos.y >= s.work.bottom) {
-      this.pos.y = s.work.bottom;
-      this.land(this.floorOf(i), this.vel.y);
+    // The floor of the screen she is over, or of the one she was over at the
+    // start of the frame (a fast fall can pass a taskbar and the seam below it
+    // in one frame).
+    let floor = this.floorTop(i) <= this.pos.y ? i : -1;
+    const was = this.screenUnder(beforeX, before);
+    if (was >= 0 && was !== i) {
+      const top = this.floorTop(was);
+      if (top >= before - tolerance && top <= this.pos.y && (floor < 0 || top < this.floorTop(floor))) floor = was;
     }
+    if (floor >= 0) {
+      this.pos.y = this.floorTop(floor);
+      this.land(this.floorOf(floor), this.vel.y);
+    }
+  }
+
+  /** A screen's floor; none (Infinity) when it has no taskbar at its bottom and another screen lies below. */
+  private floorTop(i: number): number {
+    const s = this.surfaces.screens[i];
+    if (s.work.bottom >= s.bounds.bottom - 1) {
+      const below = this.screenHolding(this.pos.x, s.bounds.bottom + 1);
+      if (below >= 0 && below !== i) return Infinity;
+    }
+    return s.work.bottom;
   }
 
   private land(on: Support, fallSpeed: number): void {
     const impact = fallSpeed / this.H;
+    if (on.kind === "ledge" && !on.edgeKnown) {
+      const piece: Spot = { window: on.window, left: on.edgeLeft, right: on.edgeRight, top: on.top, roof: 0 };
+      on.cutLeft = this.cutAt(piece, on.edgeLeft, -1);
+      on.cutRight = this.cutAt(piece, on.edgeRight, 1);
+    }
     this.pos.x = clamp(this.pos.x, on.left, on.right);
     this.pos.y = on.top;
     this.vel.x = 0;
@@ -1180,7 +1294,7 @@ export class Brain {
     this.gripVel = gripVel;
     const L = 0.55 * H;
     const g = GRAVITY * H;
-    this.swingVel += (-(g / L) * Math.sin(this.swing) - 2.6 * this.swingVel - (acc / L) * Math.cos(this.swing) * SWING_GAIN) * dt;
+    this.swingVel += (-(g / L) * Math.sin(this.swing) - 3.2 * this.swingVel - (acc / L) * Math.cos(this.swing) * SWING_GAIN) * dt;
     this.swing += this.swingVel * dt;
     if (Math.abs(this.swing) > 1.1) {
       this.swing = Math.sign(this.swing) * 1.1;
@@ -1188,6 +1302,22 @@ export class Brain {
     }
     const shaking = Math.abs(this.swingVel) > 5;
     if (this.modeTime > 0.7 && this.moodUntil < this.time) this.mood(shaking ? "sad" : "relaxed", 0.4);
+    // Held still above a window's top (or with her feet just inside it): she
+    // looks down at where she would land, so a drop there feels intended.
+    this.hovering = false;
+    if (this.time - this.cursorMovedAt > 0.3) {
+      const feet = this.pos.y + H * this.body.grip;
+      let best: Spot | null = null;
+      for (const s of this.spots) {
+        if (s.top < feet - H * DROP_REACH || s.top > feet + H * 0.8 || this.pos.x < s.left || this.pos.x > s.right) continue;
+        if (!best || s.top < best.top) best = s;
+      }
+      if (best) {
+        this.hoverAt.x = this.pos.x;
+        this.hoverAt.y = best.top;
+        this.hovering = true;
+      }
+    }
   }
 
   // ------------------------------------------------------------- frame
@@ -1489,7 +1619,7 @@ export class Brain {
     m.mood = this.moodName;
     m.eyesClosed = this.mode === "nap" && this.moodName !== "surprised";
     // Look at the pointer when it is near, otherwise ahead.
-    const c = this.cursor;
+    const c = this.mode === "held" && this.hovering ? this.hoverAt : this.cursor;
     const near = Math.abs(c.x - this.pos.x) < this.H * 3.2 && Math.abs(c.y - this.pos.y) < this.H * 2.6;
     if (near && this.mode !== "nap") {
       this.lookAt.x = (c.x - this.win.x) / this.scale;
