@@ -22,8 +22,11 @@ const SEGMENTS = ["Proximal", "Intermediate", "Distal"] as const;
 /** Bend per segment at a full curl, and how much more each finger curls than the index. */
 const SEGMENT_BEND = [1.2, 1.45, 0.95];
 const FINGER_SPREAD = [0.85, 1, 1.1, 1.2];
-/** Thumb bend per segment: metacarpal, proximal, intermediate (VRM 0.x), distal. */
-const THUMB_BEND = [0.25, 0.4, 0.4, 0.35];
+/** Thumb fold per segment (metacarpal, proximal, intermediate in VRM 0.x, distal):
+ *  across toward the fingers (about the up axis) and down under the palm (about
+ *  the arm's axis), so a full curl tucks it over the fingers in a fist. */
+const THUMB_ACROSS = [0.35, 0.45, 0.4, 0.3];
+const THUMB_DOWN = [0.3, 0.35, 0.25, 0.2];
 
 /** Names models use for each expression, VRM 1.0 preset first (VRM 0.x presets are mapped by three-vrm). */
 const FACE_NAMES: Record<FaceName, string[]> = {
@@ -524,7 +527,7 @@ export class VrmBody implements Body {
       const sign = f.side === 0 ? -1 : 1;
       if (f.finger >= 0) S.e.set(0, 0, sign * c * SEGMENT_BEND[f.segment] * FINGER_SPREAD[f.finger]);
       // The thumb folds in toward the palm from its root.
-      else S.e.set(0, sign * c * THUMB_BEND[f.segment], 0);
+      else S.e.set(c * THUMB_DOWN[f.segment], -sign * c * THUMB_ACROSS[f.segment], 0);
       S.q.setFromEuler(S.e);
       if (this.flip) S.q.set(-S.q.x, S.q.y, -S.q.z, S.q.w);
       f.q.slerp(S.q, k);
