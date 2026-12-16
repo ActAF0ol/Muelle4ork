@@ -148,7 +148,7 @@ for (const [index, name] of names.entries()) {
   desktop.container.append(body.element, fx.element);
   const brain = new Brain(body, desktop, fx, { ...DEFAULT_SETTINGS }, index);
   companions.push({ brain, body, desktop });
-  if (body.element instanceof HTMLCanvasElement) body.element.style.filter = "drop-shadow(-16px 6px 7px rgb(0 0 0 / .3))";
+  body.element.style.filter = "drop-shadow(-16px 6px 7px rgb(0 0 0 / .3))";
 }
 const across = [0.66, 0.3, 0.86, 0.48];
 await Promise.all(companions.map((c, i) => c.brain.start({ screen: 0, across: across[i] ?? 0.5 })));

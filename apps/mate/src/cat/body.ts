@@ -19,7 +19,7 @@ const C = {
   furTop: "#2c2c38",
   furBottom: "#17171d",
   rim: "#4a4a5e",
-  lid: "#212129",
+  lid: "#23232c",
   paw: "#24242e",
   earInner: "#e88aa0",
   pads: "#e88aa0",
@@ -65,6 +65,9 @@ const FAMILY_INDEX = Object.fromEntries(FAMILIES.map((f, i) => [f, i])) as Recor
 const BOW = FAMILY_INDEX.bow;
 const DANGLE = FAMILY_INDEX.dangle;
 const LOAF = FAMILY_INDEX.floorSit;
+const PEEK = FAMILY_INDEX.peek;
+/** Families resting on the ground, where the tail must stay above it. */
+const ON_FLOOR = FAMILIES.map((f) => f !== "sit" && f !== "dangle" && f !== "air");
 
 /** The share of the way an exponential follower moves in `dt` at `rate`. */
 const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
@@ -228,6 +231,9 @@ class Eye {
     this.open = new Xf(open, svg, m);
     this.openFade = new Fade(open);
     el("ellipse", { rx: 15.5, ry: 18, fill: `url(#${ids.iris})` }, open);
+    // The outline goes under the lid, which is clipped a little wider than
+    // the iris so a lowered lid hides the top of the outline too.
+    el("ellipse", { rx: 15.5, ry: 18, fill: "none", stroke: C.pupil, "stroke-width": 2 }, open);
     const inner = el("g", { "clip-path": `url(#${ids.clip})` }, open);
     this.pupil = el("ellipse", { cx: 0, cy: 1, rx: 3.6, ry: 13, fill: C.pupil }, inner);
     this.shine = el("circle", { cx: -5, cy: -7, r: 4.4, fill: "#fff" }, inner);
@@ -236,7 +242,6 @@ class Eye {
     this.lid = new Xf(lid, svg, m);
     el("path", { d: "M-26 -46H26V0Q0 5 -26 0Z", fill: C.lid }, lid);
     el("path", { d: "M-26 0Q0 5 26 0", stroke: C.pupil, "stroke-width": 2.6, fill: "none" }, lid);
-    el("ellipse", { rx: 15.5, ry: 18, fill: "none", stroke: C.pupil, "stroke-width": 2 }, open);
     const stroke = { fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" };
     this.happy = new Fade(el("path", { ...stroke, d: "M-13 3Q0 -11 13 3", stroke: C.iris, "stroke-width": 4.5 }, root));
     this.closed = new Fade(el("path", { ...stroke, d: "M-13 -1Q0 8 13 -1", stroke: C.closedEye, "stroke-width": 3.6 }, root));
@@ -304,6 +309,8 @@ export class CatBody implements Body {
   private readonly back: SVGGElement;
   private readonly front: SVGGElement;
   private readonly tailFrontSlot: SVGGElement;
+  /** Front legs under the head (but over the body), unless a paw goes over the face. */
+  private readonly mid: SVGGElement;
   private readonly tail: Rope;
   private readonly legs: Leg[];
   private readonly torso: SVGEllipseElement[];
@@ -324,10 +331,14 @@ export class CatBody implements Body {
   private readonly blushXf: Xf[];
   private readonly collar: Xf;
   private tailInFront = false;
-  private farLegBehind = false;
+  /** Where each front leg is drawn now: 0 behind the body, 1 under the head, 2 over it. */
+  private readonly legSlot = [-1, -1];
 
   // Blend state.
   private ready = false;
+  private readyFace = false;
+  /** How far into the stretch gesture (0 … 1), which blends in its own pose. */
+  private stretch = 0;
   private readonly weights = new Float64Array(FAMILIES.length);
   private readonly scratch = new Float64Array(POSE_SIZE);
   private readonly pose = new Float64Array(POSE_SIZE);
@@ -365,6 +376,7 @@ export class CatBody implements Body {
     const n = ++instances;
     const id = (name: string) => `kuro${n}-${name}`;
     this.element = document.createElement("div");
+    // The brain hit-tests the drawing itself; the browser need not hit-test SVG shapes.
     this.element.style.cssText = "position:absolute;left:0;top:0;overflow:hidden;pointer-events:none";
     const svg = el("svg", { xmlns: NS }, this.element);
     svg.style.display = "block";
@@ -387,7 +399,7 @@ export class CatBody implements Body {
     el("stop", { offset: 0.6, "stop-color": C.iris }, iris);
     el("stop", { offset: 1, "stop-color": C.irisDark }, iris);
     const clip = el("clipPath", { id: id("eye") }, defs);
-    el("ellipse", { rx: 15.5, ry: 18 }, clip);
+    el("ellipse", { rx: 16.6, ry: 19.1 }, clip);
     const furPaint = `url(#${id("fur")})`;
     const headPaint = `url(#${id("head")})`;
 
@@ -408,6 +420,7 @@ export class CatBody implements Body {
     const haunchF = el("ellipse", { fill: furPaint }, torsoG);
     this.torso = [chestO, haunchO, chestF, haunchF];
     this.tailFrontSlot = el("g", {}, place);
+    this.mid = el("g", {}, place);
 
     // Head.
     const headG = el("g", {}, place);
@@ -451,11 +464,11 @@ export class CatBody implements Body {
     this.mouthW = new Fade(el("path", { ...line, d: "M-10 35Q-5 41 0 35Q5 41 10 35" }, mouth));
     this.frown = new Fade(el("path", { ...line, d: "M-8 41Q0 35.5 8 41" }, mouth));
 
-    // Front legs (in front of the head, so paws can cover the face), then
-    // the collar over their shoulders.
+    // Front legs start under the head (see render for when they move over
+    // it, so paws can cover the face), then the collar over their shoulders.
     this.front = el("g", {}, place);
-    const legFF = new Leg(this.front, svg, m, FRONT_WIDTH, furPaint);
-    const legFN = new Leg(this.front, svg, m, FRONT_WIDTH, furPaint);
+    const legFF = new Leg(this.mid, svg, m, FRONT_WIDTH, furPaint);
+    const legFN = new Leg(this.mid, svg, m, FRONT_WIDTH, furPaint);
     this.legs = [legFN, legFF, legHN, legHF];
     const collar = el("g", {}, place);
     this.collar = new Xf(collar, svg, m);
@@ -569,8 +582,6 @@ export class CatBody implements Body {
     this.ready = true;
   }
 
-  private stretch = 0;
-
   private springs(dt: number, m: Motion): void {
     // Tail and ears spring back after the window carried them.
     const d = this.drag;
@@ -624,7 +635,6 @@ export class CatBody implements Body {
     this.lookTurn += (turn - this.lookTurn) * (1 - Math.exp(-6 * dt));
   }
 
-  private readyFace = false;
 
   // ------------------------------------------------------------- drawing
 
@@ -698,16 +708,23 @@ export class CatBody implements Body {
     ellipse(torso[1], side * p[BX], p[BY], p[BRX] * fluff, p[BRY] * fluff);
     ellipse(torso[3], side * p[BX], p[BY], p[BRX] * fluff, p[BRY] * fluff);
 
-    // Layering: side on, the far front leg goes behind the body; in a loaf
-    // the tail wraps around the front.
+    // Layering: front legs tuck under the chin, and come over the head when
+    // a paw goes up to the face or holds the screen edge; side on, the far
+    // front leg goes behind the body. In a loaf the tail wraps around the front.
     let sideOn = 0;
     for (let i = 0; i < FAMILIES.length; i++) if (SIDE_ON[FAMILIES[i] as Family]) sideOn += this.weights[i];
     sideOn = Math.max(sideOn * (1 - this.stretch), this.stretch);
-    const farBehind = sideOn > 0.5 && this.gestureW[2] < 0.3 && this.gestureW[3] < 0.3;
-    if (farBehind !== this.farLegBehind) {
-      this.farLegBehind = farBehind;
-      if (farBehind) this.back.appendChild(this.legs[FF].rope.group);
-      else this.front.insertBefore(this.legs[FF].rope.group, this.legs[FN].rope.group);
+    const g = this.gestureW;
+    const both = g[2] > 0.3 || g[3] > 0.3; // shy, cheer
+    const near = both || g[0] > 0.3 || g[1] > 0.3 || this.weights[PEEK] > 0.5; // wave, reach
+    const ffSlot = both ? 2 : sideOn > 0.5 ? 0 : 1;
+    const fnSlot = near ? 2 : 1;
+    if (ffSlot !== this.legSlot[0] || fnSlot !== this.legSlot[1]) {
+      this.legSlot[0] = ffSlot;
+      this.legSlot[1] = fnSlot;
+      // Re-append both, far leg first, so it stays behind when they share a layer.
+      this.layerOf(ffSlot).appendChild(this.legs[FF].rope.group);
+      this.layerOf(fnSlot).appendChild(this.legs[FN].rope.group);
     }
     const tailFront = this.weights[LOAF] > 0.5 && this.stretch < 0.5;
     if (tailFront !== this.tailInFront) {
@@ -754,6 +771,10 @@ export class CatBody implements Body {
     this.collar.set(hc * cs, hs * cs, -hs, hc, hx + hc * cx - hs * cy * squish, hy + hs * cx + hc * cy * squish);
   }
 
+  private layerOf(slot: number): SVGGElement {
+    return slot === 0 ? this.back : slot === 1 ? this.mid : this.front;
+  }
+
   private drawLeg(i: number, side: number): void {
     const p = this.pose;
     const leg = this.legs[i];
@@ -792,9 +813,10 @@ export class CatBody implements Body {
     const back = Math.min(4, el2 * 0.5);
     ex = px - (ex / el2) * back;
     ey = py - (ey / el2) * back;
-    // Dangling paws trail the swing; carried ones lag the window.
-    const lagX = this.drag.x * 0.25 * (i >= 2 ? 1 : 0.5);
-    const lagY = this.drag.y * 0.15;
+    // Held up, the paws lag when the pointer drags him around.
+    const lag = this.dangleW * (i >= 2 ? 0.3 : 0.15);
+    const lagX = this.drag.x * lag;
+    const lagY = this.drag.y * lag * 0.5;
     const at = leg.at;
     at[0] = side * rx;
     at[1] = ry;
@@ -821,6 +843,12 @@ export class CatBody implements Body {
   private drawTail(side: number, puff: number): void {
     const p = this.pose;
     const at = this.tailAt;
+    // On the ground the tail lies along it rather than through it, even
+    // halfway through a blend that swings it down.
+    let floor = 0;
+    for (let i = 0; i < FAMILIES.length; i++) if (ON_FLOOR[i]) floor += this.weights[i];
+    floor = clamp(Math.max(floor * (1 - this.stretch), this.stretch), 0, 1);
+    const limit = -this.tailWidth / 2 - 1;
     let x = p[TAIL_X];
     let y = p[TAIL_Y];
     at[0] = side * x;
@@ -834,7 +862,8 @@ export class CatBody implements Body {
       const u = (i + 1) / TAIL_SEGMENTS;
       const lag = u * u;
       const fx = side * x + this.drag.x * lag;
-      const fy = y + this.drag.y * lag;
+      let fy = y + this.drag.y * lag;
+      if (fy > limit) fy -= (fy - limit) * floor;
       at[2 * i + 2] = fx;
       at[2 * i + 3] = fy;
       this.tail.point(i + 1, fx, fy);
@@ -853,7 +882,7 @@ export class CatBody implements Body {
       twitch = Math.sin(u * Math.PI * 2) * (1 - u) * 0.45;
     }
     const lookEar = this.lookTurn * 0.25;
-    const drag = clamp(this.drag.x * 0.012, -0.4, 0.4);
+    const drag = clamp(this.drag.x * 0.008, -0.3, 0.3);
     for (let i = 0; i < 2; i++) {
       const ear = this.ears[i];
       const s = ear.side;
@@ -904,7 +933,7 @@ export class CatBody implements Body {
       eye.glint.cx.baseVal.value = 5 + this.pupil.x * 0.3;
       eye.glint.cy.baseVal.value = 9 + this.pupil.y * 0.3;
       const lid = clamp(f[F_LID], 0, 1);
-      eye.lid.place(0, -20 + 40 * lid, -s * f[F_LID_TILT], 1, 1);
+      eye.lid.place(0, -21.5 + 41 * lid, -s * f[F_LID_TILT], 1, 1);
       eye.happy.set(f[F_HAPPY]);
       eye.closed.set(f[F_CLOSED] + blink * open * 1.2 - 0.1);
       eye.cross.set(f[F_CROSS]);

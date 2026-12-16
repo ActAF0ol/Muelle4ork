@@ -49,6 +49,7 @@ for (let i = 0; i < settle * 30; i++) {
   body.update(1 / 30, m);
 }
 if (q.get("head") === "1") mark(body.head());
+(window as unknown as { ready: boolean; body: Body }).body = body;
 (window as unknown as { ready: boolean }).ready = true;
 
 /** Context for the cat's poses: the window it sits on, the screen edge it peeks from. */

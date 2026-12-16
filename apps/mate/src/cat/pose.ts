@@ -11,8 +11,9 @@ export const CAT_HEIGHT = 235;
 /** The scruff, where a held cat hangs from, in units above the ground. */
 export const SCRUFF = 100;
 
-export const TAIL_SEGMENTS = 8;
-export const TAIL_STEP = 16;
+/** Tail joints: short segments keep its outline smooth at any size. */
+export const TAIL_SEGMENTS = 16;
+export const TAIL_STEP = 128 / TAIL_SEGMENTS;
 
 // ------------------------------------------------------------ pose layout
 // Head: center, tilt (radians, clockwise), pseudo-3D turn (-1 … 1), squish (scale y).
@@ -105,16 +106,17 @@ function leg(o: Float64Array, i: number, rx: number, ry: number, px: number, py:
 }
 
 /**
- * A tail from (x, y): the first segment points at a0, each next one turns by
- * `bend`, the last three curl by `tip` more, and a wave of `sway` runs along
- * it, growing toward the tip.
+ * A tail from (x, y), measured in eighths of its length: it starts pointing
+ * at a0, turns by `bend` per eighth, curls by `tip` more over the last three
+ * eighths, and a wave of `sway` runs along it, growing toward the tip.
  */
 function tail(o: Float64Array, x: number, y: number, a0: number, bend: number, tip: number, sway: number, wave: number): void {
   o[TAIL_X] = x;
   o[TAIL_Y] = y;
   for (let i = 0; i < TAIL_SEGMENTS; i++) {
-    const curl = Math.max(0, i - (TAIL_SEGMENTS - 4)) / 3;
-    o[TAIL_A + i] = a0 + bend * i + tip * curl + sway * ((i + 1) / TAIL_SEGMENTS) * Math.sin(wave - i * 0.55);
+    const v = (i * 8) / TAIL_SEGMENTS;
+    const curl = Math.max(0, v - 4) / 3;
+    o[TAIL_A + i] = a0 + bend * v + tip * curl + sway * ((v + 1) / 8) * Math.sin(wave - v * 0.55);
   }
 }
 

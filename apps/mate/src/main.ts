@@ -31,7 +31,6 @@ desktop.on("settings", (s) => {
 
 /** A soft shadow cast on the desktop behind her, up and to the left of the light. */
 function shadow(): void {
-  if (!(body.element instanceof HTMLCanvasElement)) return;
   const h = brain.window.h / 2.15 / devicePixelRatio;
   body.element.style.filter = `drop-shadow(${-0.05 * h}px ${0.018 * h}px ${0.022 * h}px rgb(0 0 0 / .28))`;
 }
