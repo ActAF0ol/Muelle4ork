@@ -13,6 +13,10 @@ import {
   TAIL_SEGMENTS, TAIL_STEP, TAIL_X, TAIL_Y, TILT, TURN, type Ctx,
 } from "./pose";
 
+/** Kuro sitting upright, as a share of a woman companion's height: cat-sized
+ *  beside them, still easy to see, pat and grab. */
+const CAT_SHARE = 0.4;
+
 const NS = "http://www.w3.org/2000/svg";
 
 const C = {
@@ -293,7 +297,7 @@ export class CatBody implements Body {
   readonly kind = "cat" as const;
   readonly element: HTMLDivElement;
   /** The scruff above the ground while sitting upright, as a share of the character height. */
-  readonly grip = (SCRUFF / CAT_HEIGHT) * 0.5;
+  readonly grip = (SCRUFF / CAT_HEIGHT) * CAT_SHARE;
   /** A cat sits on its haunches: the seat is at its paws. */
   readonly seat = 0;
 
@@ -479,7 +483,7 @@ export class CatBody implements Body {
 
   layout(frame: Frame, _pixelRatio: number): void {
     this.frame = frame;
-    this.s = (0.5 * frame.character) / CAT_HEIGHT;
+    this.s = (CAT_SHARE * frame.character) / CAT_HEIGHT;
     const w = Math.max(1, frame.width);
     const h = Math.max(1, frame.height);
     this.element.style.width = `${w}px`;
