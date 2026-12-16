@@ -21,10 +21,11 @@ export const HX = 0, HY = 1, TILT = 2, TURN = 3, SQUISH = 4;
 export const CX = 5, CY = 6, CRX = 7, CRY = 8;
 export const BX = 9, BY = 10, BRX = 11, BRY = 12;
 // Legs: shoulder or hip, paw, knee bend (-1 … 1), raise (paw turned up),
-// beans (pads shown), paw size (0 hides the leg).
+// beans (pads shown), paw size (0 hides the leg), outline (0 when the leg
+// lies inside the body and should melt into it).
 export const LEGS = 13;
-export const LEG_SIZE = 8;
-export const RX = 0, RY = 1, PX = 2, PY = 3, BEND = 4, RAISE = 5, BEANS = 6, PAW = 7;
+export const LEG_SIZE = 9;
+export const RX = 0, RY = 1, PX = 2, PY = 3, BEND = 4, RAISE = 5, BEANS = 6, PAW = 7, LINE = 8;
 /** Front near, front far, hind near, hind far (near = toward the viewer in side views). */
 export const FN = 0, FF = 1, HN = 2, HF = 3;
 // Tail: root and one direction per segment (0 points up, positive turns toward +x).
@@ -90,7 +91,7 @@ function torso(o: Float64Array, cx: number, cy: number, crx: number, cry: number
   o[BRY] = bry;
 }
 
-function leg(o: Float64Array, i: number, rx: number, ry: number, px: number, py: number, bend = 0, raise = 0, beans = 0, paw = 1): void {
+function leg(o: Float64Array, i: number, rx: number, ry: number, px: number, py: number, bend = 0, raise = 0, beans = 0, paw = 1, line = 1): void {
   const b = LEGS + i * LEG_SIZE;
   o[b + RX] = rx;
   o[b + RY] = ry;
@@ -100,6 +101,7 @@ function leg(o: Float64Array, i: number, rx: number, ry: number, px: number, py:
   o[b + RAISE] = raise;
   o[b + BEANS] = beans;
   o[b + PAW] = paw;
+  o[b + LINE] = line;
 }
 
 /**
@@ -132,12 +134,13 @@ function stand(o: Float64Array, c: Ctx): void {
   const br = Math.sin(t * (1.7 - 0.6 * s));
   head(o, c.turn * 4, -144 + br * 0.9 + s * 9, 0.03 * Math.sin(t * 0.6) + s * 0.16, c.turn * 0.8);
   torso(o, c.turn * 2, -70 + br * 0.5 + s * 2, 44, 34 + br * 0.9, 0, -33, 60, 31);
-  leg(o, FN, 19, -66, 21, -9);
-  leg(o, FF, -19, -66, -21, -9);
-  // The hind feet peek out beside the front paws.
-  leg(o, HN, 34, -24, 44, -8, 0, 0, 0, 0.92);
-  leg(o, HF, -34, -24, -44, -8, 0, 0, 0, 0.92);
-  tail(o, -44, -14, -1.85, 0.2, 0.35, 0.2 * (1 - 0.7 * s), t * 1.8);
+  // Front legs melt into the chest: only the paws show, as in the concept.
+  leg(o, FN, 19, -58, 21, -9, 0, 0, 0, 1, 0);
+  leg(o, FF, -19, -58, -21, -9, 0, 0, 0, 1, 0);
+  // Hind feet tucked behind the haunches.
+  leg(o, HN, 26, -30, 26, -15, 0, 0, 0, 0.9);
+  leg(o, HF, -26, -30, -26, -15, 0, 0, 0, 0.9);
+  tail(o, -44, -14, -1.7, 0.25, 0.4, 0.2 * (1 - 0.7 * s), t * 1.8);
   rest(o, 0.14 * s);
 }
 
@@ -181,7 +184,7 @@ function floorSit(o: Float64Array, c: Ctx): void {
   leg(o, HF, -50, -34, -54, -18, 0, 0, 0, 0);
   // Angles past -π keep the blend from other families swinging the tail
   // down and around rather than up over the back.
-  tail(o, -86, -20, -3.9 + 0.1 * s, -0.11, -0.35 - 0.3 * s, 0.1 * (1 - s), t * 1.2);
+  tail(o, -84, -17, -4.4 + 0.05 * s, -0.06, -0.4 - 0.3 * s, 0.1 * (1 - s), t * 1.2);
   rest(o, lerp(0.05, 0.22, s));
 }
 
@@ -190,11 +193,11 @@ function air(o: Float64Array, c: Ctx): void {
   const u = smooth01(0.5 + c.lift * 0.8);
   const w = c.t * 9;
   head(o, lerp(6, 12, u), lerp(-138, -152, u), lerp(-0.04, 0.05, u), c.turn * 0.6);
-  torso(o, lerp(0, 6, u), lerp(-74, -92, u), lerp(42, 36, u), lerp(36, 40, u), lerp(0, -2, u), lerp(-50, -58, u), lerp(48, 40, u), lerp(30, 36, u));
-  leg(o, FN, lerp(18, 22, u), lerp(-64, -82, u), lerp(22, 44, u), lerp(-36, -10, u), lerp(0.3, 0.25, u), lerp(0.3, 0.35, u), lerp(0.4, 0.7, u));
-  leg(o, FF, lerp(-16, -12, u), lerp(-64, -82, u), lerp(-20, -32, u), lerp(-36, -12, u), lerp(-0.3, -0.25, u), lerp(0.3, 0.35, u), lerp(0.4, 0.7, u));
-  leg(o, HN, lerp(30, 26, u), lerp(-36, -44, u), lerp(38, 42, u), lerp(-22, -10, u), 0.4);
-  leg(o, HF, lerp(-30, -26, u), lerp(-36, -44, u), lerp(-38, -40, u), lerp(-22, -10, u), -0.4);
+  torso(o, lerp(0, 4, u), lerp(-74, -90, u), lerp(42, 40, u), lerp(36, 38, u), lerp(0, 0, u), lerp(-50, -60, u), lerp(48, 44, u), lerp(30, 34, u));
+  leg(o, FN, lerp(18, 20, u), lerp(-64, -80, u), lerp(22, 38, u), lerp(-36, -16, u), lerp(0.3, 0.3, u), lerp(0.3, 0.2, u), lerp(0.4, 0.1, u));
+  leg(o, FF, lerp(-16, -14, u), lerp(-64, -80, u), lerp(-20, -28, u), lerp(-36, -18, u), lerp(-0.3, -0.3, u), lerp(0.3, 0.2, u), lerp(0.4, 0.1, u));
+  leg(o, HN, lerp(30, 28, u), lerp(-36, -46, u), lerp(38, 42, u), lerp(-22, -9, u), 0.4);
+  leg(o, HF, lerp(-30, -28, u), lerp(-36, -46, u), lerp(-38, -40, u), lerp(-22, -9, u), -0.4);
   // The tail streams behind the motion: down while rising, up while falling.
   tail(o, lerp(-30, -26, u), lerp(-40, -58, u), lerp(-2.4, -0.75, u), lerp(-0.1, 0.08, u), lerp(-0.3, 0.45, u), 0.12, w);
   rest(o, lerp(0.05, 0.3, u), lerp(1, 0.85, u));
@@ -218,11 +221,11 @@ function dangle(o: Float64Array, c: Ctx): void {
 /** Tucked at a screen edge (on the -x side), peeking in. */
 function peek(o: Float64Array, c: Ctx): void {
   const t = c.t;
-  head(o, -20, -98 + Math.sin(t * 1.3) * 1.2, 0.36 + 0.04 * Math.sin(t * 0.9), 0.5);
+  head(o, -8, -98 + Math.sin(t * 1.3) * 1.2, 0.34 + 0.04 * Math.sin(t * 0.9), 0.5);
   torso(o, -82, -48, 42, 32, -122, -38, 50, 34);
   // One paw holds on to the screen edge; the other rests on the floor.
-  leg(o, FN, -64, -58, -34, -66, 0.4, 1, 1);
-  leg(o, FF, -72, -40, -44, -9);
+  leg(o, FN, -60, -58, -30, -64, 0.4, 1, 1);
+  leg(o, FF, -68, -40, -40, -9);
   leg(o, HN, -110, -30, -100, -8, 0, 0, 0, 0);
   leg(o, HF, -126, -30, -116, -8, 0, 0, 0, 0);
   tail(o, -160, -50, -0.4, 0.1, 0.35, 0.25, t * 1.6);
@@ -231,10 +234,10 @@ function peek(o: Float64Array, c: Ctx): void {
 
 /** The big stretch: front low with paws far forward, rear up. */
 function bow(o: Float64Array, c: Ctx): void {
-  head(o, 72, -76, -0.24, 0.45);
-  torso(o, 34, -34, 36, 26, -30, -66, 40, 34);
-  leg(o, FN, 40, -32, 102, -8, -0.2);
-  leg(o, FF, 30, -32, 92, -8, -0.2);
+  head(o, 52, -92, -0.3, 0.4);
+  torso(o, 30, -36, 36, 26, -32, -66, 40, 34);
+  leg(o, FN, 40, -32, 124, -8, -0.15);
+  leg(o, FF, 30, -32, 112, -8, -0.15);
   leg(o, HN, -24, -50, -22, -8, 0.3);
   leg(o, HF, -36, -50, -34, -8, 0.3);
   tail(o, -62, -86, -0.25, 0.09, 0.3, 0.12, c.t * 1.5);
@@ -281,6 +284,7 @@ function setPaw(o: Float64Array, i: number, x: number, y: number, w: number, ben
   o[b + RAISE] = lerp(o[b + RAISE], 1, w);
   o[b + BEANS] = lerp(o[b + BEANS], beans, w);
   o[b + PAW] = lerp(o[b + PAW], 1, w);
+  o[b + LINE] = lerp(o[b + LINE], 1, w);
 }
 
 /** Puts a paw over the eye at head x `ex`. */
@@ -316,17 +320,20 @@ export function gestures(o: Float64Array, weights: Float64Array, t: number, gt: 
     o[TILT] += 0.07 * wave;
   }
   if (reach > 0.001) {
+    // The paw on the pointer's side reaches for it, batting a little.
+    const i = !Number.isFinite(lookX) || lookX >= o[HX] ? FN : FF;
+    const r = LEGS + i * LEG_SIZE;
     let dx = 0.72;
     let dy = -0.7;
     if (Number.isFinite(lookX)) {
-      dx = lookX - o[fn + RX];
-      dy = Math.min(lookY - o[fn + RY], Math.abs(dx) * 0.4);
+      dx = lookX - o[r + RX];
+      dy = Math.min(lookY - o[r + RY], Math.abs(dx) * 0.4);
       const d = Math.hypot(dx, dy) || 1;
       dx /= d;
       dy /= d;
     }
     const swipe = 4 * Math.sin(gt * 12);
-    setPaw(o, FN, o[fn + RX] + dx * (58 + swipe), o[fn + RY] + dy * (58 + swipe), reach, dx > 0 ? -0.5 : 0.5, 1);
+    setPaw(o, i, o[r + RX] + dx * (62 + swipe), o[r + RY] + dy * (62 + swipe), reach, dx > 0 ? -0.5 : 0.5, 1);
   }
   if (shy > 0.001) {
     // Paws over the eyes.

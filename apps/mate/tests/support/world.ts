@@ -216,6 +216,13 @@ export class FakeDesktop implements Desktop {
     this.following = window;
     this.followAt = at;
     this.follows.push(window);
+    // Like the mate process: following a window that is already gone (closed or
+    // minimized since the last surfaces) reports it gone right away.
+    if (window !== null) {
+      queueMicrotask(() => {
+        if (this.following === window && !this.ledges().some((l) => l.window === window)) this.emit("ledge", null);
+      });
+    }
   }
   menu(at: Point): void {
     this.menus.push(at);
@@ -356,9 +363,90 @@ export class World {
     await this.until(() => this.support !== null && ["idle", "walk", "sit", "rest"].includes(this.mode), limit, "standing");
   }
 
+  /** Lets her stand still (sitting or resting) so nothing she decides moves her for a while. */
+  async calmDown(): Promise<void> {
+    await this.settle(10);
+    this.brain.suggest("sit");
+    await this.run(0.5);
+  }
+
+  /**
+   * Picks her up by the chest, carries her so her feet end `below` character
+   * heights under `top` at `x` (negative: above it), holds still and lets go.
+   */
+  async carryTo(x: number, top: number, below: number, opts: { release?: "up" | "feed"; hold?: number } = {}): Promise<void> {
+    const c = this.chest();
+    this.cursor(c.x, c.y, 0);
+    await this.tick();
+    this.down(c.x, c.y);
+    await this.tick();
+    // A few steps to get her into the air and over the place.
+    const from = { ...this.cursorAt };
+    for (let i = 1; i <= 12; i++) {
+      const u = i / 12;
+      this.cursor(from.x + (x - from.x) * u, from.y + (top - this.H * 1.2 - from.y) * u, 1);
+      await this.tick();
+    }
+    if (this.mode !== "held") throw new Error(`not held but ${this.mode}`);
+    // Settle the grip under the pointer, then line the feet up exactly.
+    await this.run(0.8);
+    for (let k = 0; k < 3; k++) {
+      const feet = this.pos.y + this.H * this.body.grip;
+      this.cursor(this.cursorAt.x + (x - this.pos.x), this.cursorAt.y + (top + below * this.H - feet), 1);
+      await this.run(opts.hold ?? 0.8);
+    }
+    if (opts.release === "feed") this.cursor(this.cursorAt.x, this.cursorAt.y, 0);
+    else this.up();
+  }
+
+  /** Presses on her chest and pulls a little: she is held. */
+  async grab(): Promise<void> {
+    const c = this.chest();
+    this.cursor(c.x, c.y, 0);
+    await this.tick();
+    this.down(c.x, c.y);
+    await this.tick();
+    this.cursor(c.x, c.y - 20, 1);
+    await this.tick();
+    if (this.mode !== "held") throw new Error(`grab: ${this.mode}`);
+  }
+
+  /** Drags the held character to a screen point over `seconds`, straight. */
+  async drag(x: number, y: number, seconds = 0.6): Promise<void> {
+    const from = { ...this.cursorAt };
+    const n = Math.max(1, Math.round(seconds * 30));
+    for (let i = 1; i <= n; i++) {
+      this.cursor(from.x + ((x - from.x) * i) / n, from.y + ((y - from.y) * i) / n, 1);
+      await this.tick();
+    }
+  }
+
+  /** Swings the held character at a speed (pixels per second) for a moment and lets go. */
+  async fling(vx: number, vy: number, seconds = 0.2): Promise<void> {
+    const n = Math.round(seconds * 30);
+    for (let i = 0; i < n; i++) {
+      this.cursor(this.cursorAt.x + vx / 30, this.cursorAt.y + vy / 30, 1);
+      await this.tick();
+    }
+    this.up();
+  }
+
   // ---------------------------------------------------------------- input
 
   cursor(x: number, y: number, buttons = this.buttons): void {
+    // Like the real pointer, it cannot leave the screens.
+    const screens = this.goodScreens();
+    if (screens.length && !screens.some((s) => x >= s.bounds.left && x < s.bounds.right && y >= s.bounds.top && y < s.bounds.bottom)) {
+      let best = { x, y, d: Infinity };
+      for (const s of screens) {
+        const cx = Math.min(Math.max(x, s.bounds.left), s.bounds.right - 1);
+        const cy = Math.min(Math.max(y, s.bounds.top), s.bounds.bottom - 1);
+        const d = Math.hypot(cx - x, cy - y);
+        if (d < best.d) best = { x: cx, y: cy, d };
+      }
+      x = best.x;
+      y = best.y;
+    }
     if (x === this.cursorAt.x && y === this.cursorAt.y && buttons === this.buttons) return;
     this.cursorAt = { x, y };
     this.buttons = buttons;
@@ -433,7 +521,7 @@ export class World {
 
   /** The virtual desktop's outer box. */
   virtual(): Rect {
-    const s = this.desktop.screens;
+    const s = this.goodScreens();
     return {
       left: Math.min(...s.map((x) => x.bounds.left)),
       top: Math.min(...s.map((x) => x.bounds.top)),
@@ -441,9 +529,16 @@ export class World {
       bottom: Math.max(...s.map((x) => x.bounds.bottom)),
     };
   }
+  /** The screens the bridge reports, or the last sane list while it reports nonsense. */
+  goodScreens(): Screen[] {
+    const s = this.desktop.screens.filter((x) => x.work.bottom > x.work.top && x.work.right > x.work.left);
+    if (s.length) this.lastGood = s;
+    return this.lastGood;
+  }
+  private lastGood: Screen[] = [];
   /** The screen whose bounds hold a point, if any. */
   screenOf(p: Point): Screen | undefined {
-    return this.desktop.screens.find((s) => p.x >= s.bounds.left && p.x <= s.bounds.right && p.y >= s.bounds.top - 2 && p.y <= s.bounds.bottom + 2);
+    return this.goodScreens().find((s) => p.x >= s.bounds.left && p.x <= s.bounds.right && p.y >= s.bounds.top - 2 && p.y <= s.bounds.bottom + 2);
   }
 
   check(): void {
@@ -483,7 +578,17 @@ export class World {
         if (i.pos.y > v.bottom + 1 || i.pos.y < v.top - slack * 4) bad(`y ${i.pos.y.toFixed(1)} off the desktop`);
       }
       if (i.support && this.mode !== "held" && !this.screenOf(i.pos)) bad(`standing off every screen at ${fmt(i.pos)}`);
+      if (this.mode === "air") {
+        // Flying, she stays over a screen (or above one, in a high throw); never in a gap between them.
+        const over = this.goodScreens().some(
+          (s) => i.pos.x >= s.bounds.left - 1 && i.pos.x <= s.bounds.right + 1 && i.pos.y <= s.bounds.bottom + 1,
+        );
+        if (!over) bad(`flying off the screens at ${fmt(i.pos)}`);
+      }
     }
+    if (i.samples.length > 64) bad(`${i.samples.length} pointer samples kept`);
+    if (i.clicks.length > 12) bad(`${i.clicks.length} clicks kept`);
+    if (i.plan.length > 6) bad(`plan of ${i.plan.length} steps`);
   }
   assertClean(): void {
     if (this.problems.length) throw new Error(`invariants broken:\n  ${this.problems.join("\n  ")}`);

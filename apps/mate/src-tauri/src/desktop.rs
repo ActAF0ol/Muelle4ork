@@ -214,12 +214,15 @@ fn process_of(window: HWND) -> u32 {
     pid
 }
 
+/// Visible and not minimized; the cheap part of `on_screen`.
+fn shown(window: HWND) -> bool {
+    // SAFETY: Read-only queries; a closed window reads as not visible.
+    unsafe { IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() }
+}
+
 /// Shown on screen: visible, not minimized, not cloaked.
 fn on_screen(window: HWND) -> bool {
-    // SAFETY: Read-only queries; a closed window reads as not visible.
-    unsafe {
-        IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && !is_cloaked(window)
-    }
+    shown(window) && !is_cloaked(window)
 }
 
 /// An ordinary app window with a title bar, of a size worth standing on,
@@ -259,7 +262,7 @@ pub fn surfaces() -> Surfaces {
     let mut programs = HashMap::new();
     let mut stack = Vec::new();
     for window in top_level_windows() {
-        if !on_screen(window) || process_of(window) == own {
+        if !shown(window) || process_of(window) == own || is_cloaked(window) {
             continue;
         }
         let (style, ex_style) = styles(window);
@@ -275,8 +278,8 @@ pub fn surfaces() -> Surfaces {
         }
         let class = class_name(window);
         if matches!(class.as_str(), "Progman" | "WorkerW") {
-            // The desktop is at the bottom: nothing below it matters.
-            break;
+            // The desktop itself hides nothing.
+            continue;
         }
         let standable = standable(window, style, ex_style, frame, &screens)
             && !SHELL_CLASSES.contains(&class.as_str())

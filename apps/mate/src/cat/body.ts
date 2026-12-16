@@ -1,0 +1,1029 @@
+// Kuro, the 2D black cat: an inline SVG drawn from separate parts (torso,
+// head, ears, eyes, mouth, legs, tail) that are moved every frame with
+// transforms and attribute changes only. Poses come from ./pose as flat
+// number vectors, blended with exponential smoothing so nothing snaps.
+
+import type { Base, Body, Frame, Motion, Point } from "../types";
+import {
+  BEANS, BEND, BOUNCE, BRX, BRY, BX, BY, CAT_HEIGHT, CRX, CRY, CX, CY, clamp, EAR_FLAT, EAR_OUT,
+  envelope, F_BLUSH, F_CLOSED, F_CROSS, F_EAR_FLAT, F_EAR_OUT, F_FANGS, F_FROWN, F_HAPPY, F_LID,
+  F_LID_TILT, F_MOUTH_W, F_OPEN, F_OPEN_M, F_PUFF, F_ROUND, F_WIDE, F_WIDE_M, FACE_RATE, FACE_SIZE,
+  faceTarget, FAMILIES, type Family, FF, FN, gestures, GESTURES, HX, HY, LEAN, LEG_LENGTH,
+  LEG_SIZE, LEGS, LINE, PAW, POSE_SIZE, POSES, PX, PY, RAISE, RX, RY, SCRUFF, SIDE_ON, SQUISH, TAIL_A,
+  TAIL_SEGMENTS, TAIL_STEP, TAIL_X, TAIL_Y, TILT, TURN, type Ctx,
+} from "./pose";
+
+const NS = "http://www.w3.org/2000/svg";
+
+const C = {
+  furTop: "#2c2c38",
+  furBottom: "#17171d",
+  rim: "#4a4a5e",
+  lid: "#212129",
+  paw: "#24242e",
+  earInner: "#e88aa0",
+  pads: "#e88aa0",
+  irisLight: "#ffe9a6",
+  iris: "#f2c14e",
+  irisDark: "#c98a1c",
+  pupil: "#0c0c10",
+  closedEye: "#8d8da3",
+  nose: "#e88aa0",
+  noseLine: "#b85a72",
+  mouthLine: "#8a8aa0",
+  mouth: "#c4505c",
+  tongue: "#f28c98",
+  whisker: "#9a9ab0",
+  blush: "#ff8ba1",
+  collar: "#d9363e",
+  collarLine: "#9a1f28",
+  bell: "#f2c14e",
+  bellLine: "#b88a1c",
+  bellSlot: "#8a6410",
+};
+
+/** Outline width around the silhouette, in cat units. */
+const RIM = 2.2;
+const FRONT_WIDTH = 21;
+const HIND_WIDTH = 23;
+const TAIL_WIDTH = 17;
+
+/** How fast the blend moves into each base (1/s). */
+const BASE_RATE: Record<Base, number> = {
+  stand: 8,
+  walk: 9,
+  sit: 6,
+  floorSit: 4.5,
+  air: 12,
+  dangle: 16,
+  peek: 7,
+};
+
+let instances = 0;
+
+const FAMILY_INDEX = Object.fromEntries(FAMILIES.map((f, i) => [f, i])) as Record<Family, number>;
+const BOW = FAMILY_INDEX.bow;
+const DANGLE = FAMILY_INDEX.dangle;
+const LOAF = FAMILY_INDEX.floorSit;
+
+/** The share of the way an exponential follower moves in `dt` at `rate`. */
+const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
+
+function el<K extends keyof SVGElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string | number>,
+  parent?: Element,
+): SVGElementTagNameMap[K] {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, String(attrs[k]));
+  parent?.appendChild(e);
+  return e;
+}
+
+/** A small seeded random source, so the dev page renders the same frame every time. */
+function random(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** A transform written through the SVG DOM: no strings, no parsing. */
+class Xf {
+  private readonly t: SVGTransform;
+  constructor(
+    readonly el: SVGGraphicsElement,
+    svg: SVGSVGElement,
+    private readonly m: DOMMatrix,
+  ) {
+    this.t = el.transform.baseVal.appendItem(svg.createSVGTransform());
+  }
+
+  set(a: number, b: number, c: number, d: number, e: number, f: number): void {
+    const m = this.m;
+    m.a = a;
+    m.b = b;
+    m.c = c;
+    m.d = d;
+    m.e = e;
+    m.f = f;
+    this.t.setMatrix(m);
+  }
+
+  /** translate(x, y) rotate(r) scale(sx, sy) translate(-px, -py). */
+  place(x: number, y: number, r: number, sx: number, sy: number, px = 0, py = 0): void {
+    const cos = Math.cos(r);
+    const sin = Math.sin(r);
+    const a = cos * sx;
+    const b = sin * sx;
+    const c = -sin * sy;
+    const d = cos * sy;
+    this.set(a, b, c, d, x - (a * px + c * py), y - (b * px + d * py));
+  }
+}
+
+/** Opacity that touches the DOM only when it visibly changes. */
+class Fade {
+  private last = -1;
+  constructor(private readonly el: SVGElement) {}
+
+  set(v: number): void {
+    const q = Math.round(clamp(v, 0, 1) * 40) / 40;
+    if (q === this.last) return;
+    this.last = q;
+    this.el.style.opacity = q >= 1 ? "" : String(q);
+    this.el.style.display = q <= 0 ? "none" : "";
+  }
+}
+
+/** A round-capped stroke drawn twice: a rim-colored outline under the fur. */
+class Rope {
+  readonly group: SVGGElement;
+  private readonly a: DOMPoint[] = [];
+  private readonly b: DOMPoint[] = [];
+  readonly outline: SVGPolylineElement;
+  private readonly fill: SVGPolylineElement;
+  private width = -1;
+
+  constructor(parent: Element, points: number, width: number, paint: string) {
+    this.group = el("g", {}, parent);
+    const zeros = Array.from({ length: points }, () => "0,0").join(" ");
+    const common = { points: zeros, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" };
+    this.outline = el("polyline", { ...common, stroke: C.rim }, this.group);
+    this.fill = el("polyline", { ...common, stroke: paint }, this.group);
+    for (let i = 0; i < points; i++) {
+      this.a.push(this.outline.points.getItem(i));
+      this.b.push(this.fill.points.getItem(i));
+    }
+    this.setWidth(width);
+  }
+
+  point(i: number, x: number, y: number): void {
+    const a = this.a[i];
+    const b = this.b[i];
+    a.x = x;
+    a.y = y;
+    b.x = x;
+    b.y = y;
+  }
+
+  setWidth(w: number): void {
+    if (Math.abs(w - this.width) < 0.1) return;
+    this.width = w;
+    this.outline.setAttribute("stroke-width", (w + 2 * RIM).toFixed(1));
+    this.fill.setAttribute("stroke-width", w.toFixed(1));
+  }
+}
+
+class Leg {
+  readonly rope: Rope;
+  readonly paw: Xf;
+  readonly toes: Fade;
+  readonly pads: Fade;
+  readonly fade: Fade;
+  readonly line: Fade;
+  /** Last frame's points in the place group (root, joint, end) and paw radii, for hit tests. */
+  readonly at = new Float64Array(8);
+  visible = true;
+
+  constructor(parent: Element, svg: SVGSVGElement, m: DOMMatrix, readonly width: number, paint: string) {
+    this.rope = new Rope(parent, 3, width, paint);
+    const g = this.rope.group;
+    this.fade = new Fade(g);
+    this.line = new Fade(this.rope.outline);
+    const paw = el("g", {}, g);
+    this.paw = new Xf(paw, svg, m);
+    el("ellipse", { rx: 15, ry: 9, fill: C.paw, stroke: C.rim, "stroke-width": RIM }, paw);
+    const toes = el("path", { d: "M-6 0.5v5M0 0.5v6M6 0.5v5", stroke: C.rim, "stroke-width": 1.4, "stroke-linecap": "round", fill: "none" }, paw);
+    this.toes = new Fade(toes);
+    const pads = el("g", { fill: C.pads }, paw);
+    el("ellipse", { cx: 0, cy: 2.6, rx: 6, ry: 4.4 }, pads);
+    el("circle", { cx: -7.4, cy: -4.2, r: 2.6 }, pads);
+    el("circle", { cx: 0, cy: -6.8, r: 2.7 }, pads);
+    el("circle", { cx: 7.4, cy: -4.2, r: 2.6 }, pads);
+    this.pads = new Fade(pads);
+  }
+}
+
+class Eye {
+  readonly root: Xf;
+  readonly open: Xf;
+  readonly lid: Xf;
+  readonly pupil: SVGEllipseElement;
+  readonly shine: SVGCircleElement;
+  readonly glint: SVGCircleElement;
+  readonly openFade: Fade;
+  readonly happy: Fade;
+  readonly closed: Fade;
+  readonly cross: Fade;
+
+  constructor(parent: Element, svg: SVGSVGElement, m: DOMMatrix, ids: { iris: string; clip: string }, readonly side: -1 | 1) {
+    const root = el("g", {}, parent);
+    this.root = new Xf(root, svg, m);
+    const open = el("g", {}, root);
+    this.open = new Xf(open, svg, m);
+    this.openFade = new Fade(open);
+    el("ellipse", { rx: 15.5, ry: 18, fill: `url(#${ids.iris})` }, open);
+    const inner = el("g", { "clip-path": `url(#${ids.clip})` }, open);
+    this.pupil = el("ellipse", { cx: 0, cy: 1, rx: 3.6, ry: 13, fill: C.pupil }, inner);
+    this.shine = el("circle", { cx: -5, cy: -7, r: 4.4, fill: "#fff" }, inner);
+    this.glint = el("circle", { cx: 5, cy: 9, r: 1.9, fill: "#fff", opacity: 0.9 }, inner);
+    const lid = el("g", {}, inner);
+    this.lid = new Xf(lid, svg, m);
+    el("path", { d: "M-26 -46H26V0Q0 5 -26 0Z", fill: C.lid }, lid);
+    el("path", { d: "M-26 0Q0 5 26 0", stroke: C.pupil, "stroke-width": 2.6, fill: "none" }, lid);
+    el("ellipse", { rx: 15.5, ry: 18, fill: "none", stroke: C.pupil, "stroke-width": 2 }, open);
+    const stroke = { fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" };
+    this.happy = new Fade(el("path", { ...stroke, d: "M-13 3Q0 -11 13 3", stroke: C.iris, "stroke-width": 4.5 }, root));
+    this.closed = new Fade(el("path", { ...stroke, d: "M-13 -1Q0 8 13 -1", stroke: C.closedEye, "stroke-width": 3.6 }, root));
+    // > on the left eye, < on the right: both point inward.
+    const d = side < 0 ? "M-8 -9L7 0L-8 9" : "M8 -9L-7 0L8 9";
+    this.cross = new Fade(el("path", { ...stroke, d, stroke: C.iris, "stroke-width": 4.5 }, root));
+  }
+}
+
+class Ear {
+  readonly xf: Xf;
+  readonly shape: SVGPathElement;
+  readonly pivot: Point;
+
+  constructor(parent: Element, svg: SVGSVGElement, m: DOMMatrix, fur: string, readonly side: -1 | 1) {
+    const g = el("g", {}, parent);
+    this.xf = new Xf(g, svg, m);
+    const s = side;
+    this.shape = el("path", {
+      d: `M${-64 * s} -22L${-55 * s} -92L${-8 * s} -54Z`,
+      fill: fur,
+      stroke: C.rim,
+      "stroke-width": RIM,
+      "stroke-linejoin": "round",
+    }, g);
+    el("path", { d: `M${-53 * s} -36L${-49.5 * s} -76L${-22 * s} -51.5Z`, fill: C.earInner, opacity: 0.85, "stroke-linejoin": "round" }, g);
+    this.pivot = { x: -36 * s, y: -38 };
+  }
+}
+
+// 2D affine helpers on [a, b, c, d, e, f] (x' = a x + c y + e, y' = b x + d y + f).
+type Affine = Float64Array;
+const affine = (): Affine => Float64Array.of(1, 0, 0, 1, 0, 0);
+function invert(m: Affine, out: Affine): void {
+  const det = m[0] * m[3] - m[1] * m[2] || 1e-9;
+  const a = m[3] / det;
+  const b = -m[1] / det;
+  const c = -m[2] / det;
+  const d = m[0] / det;
+  out[0] = a;
+  out[1] = b;
+  out[2] = c;
+  out[3] = d;
+  out[4] = -(a * m[4] + c * m[5]);
+  out[5] = -(b * m[4] + d * m[5]);
+}
+
+export class CatBody implements Body {
+  readonly kind = "cat" as const;
+  readonly element: HTMLDivElement;
+  /** The scruff above the ground while sitting upright, as a share of the character height. */
+  readonly grip = (SCRUFF / CAT_HEIGHT) * 0.5;
+  /** A cat sits on its haunches: the seat is at its paws. */
+  readonly seat = 0;
+
+  private readonly svg: SVGSVGElement;
+  private readonly m: DOMMatrix;
+  private readonly rand: () => number;
+  private frame: Frame = { width: 1, height: 1, character: 1, anchor: { x: 0.5, y: 0.5 } };
+  /** CSS pixels per cat unit. */
+  private s = 1;
+
+  // Parts.
+  private readonly place: Xf;
+  private readonly back: SVGGElement;
+  private readonly front: SVGGElement;
+  private readonly tailFrontSlot: SVGGElement;
+  private readonly tail: Rope;
+  private readonly legs: Leg[];
+  private readonly torso: SVGEllipseElement[];
+  private readonly headXf: Xf;
+  private readonly headShape: SVGPathElement;
+  private readonly stripe: Xf;
+  private readonly ears: Ear[];
+  private readonly whiskers: Xf[];
+  private readonly eyes: Eye[];
+  private readonly nose: Xf;
+  private readonly mouth: Xf;
+  private readonly mouthOpen: Xf;
+  private readonly mouthOpenFade: Fade;
+  private readonly mouthW: Fade;
+  private readonly frown: Fade;
+  private readonly fangs: Fade;
+  private readonly blush: Fade;
+  private readonly blushXf: Xf[];
+  private readonly collar: Xf;
+  private tailInFront = false;
+  private farLegBehind = false;
+
+  // Blend state.
+  private ready = false;
+  private readonly weights = new Float64Array(FAMILIES.length);
+  private readonly scratch = new Float64Array(POSE_SIZE);
+  private readonly pose = new Float64Array(POSE_SIZE);
+  private readonly gestureW = new Float64Array(GESTURES.length);
+  private readonly face = new Float64Array(FACE_SIZE);
+  private readonly faceGoal = new Float64Array(FACE_SIZE);
+  private readonly ctx: Ctx = { t: 0, phase: 0, lift: 0, turn: 0, sleep: 0, swingVel: 0 };
+  private side = -1;
+  private sideGoal = -1;
+  private feature = { x: 0, y: 0 };
+  private lastSwing = 0;
+  private dangleW = 0;
+  private lookTurn = 0;
+  private pupil = { x: 0, y: 0 };
+  // Springs from window moves (cat units, place-group space).
+  private drag = { x: 0, y: 0, vx: 0, vy: 0 };
+  private blinkIn = 2;
+  private blinkT = -1;
+  private twitchIn = 3;
+  private twitchT = -1;
+  private twitchSide = 0;
+
+  // Last frame, for hit tests and head().
+  private readonly placeM = affine();
+  private readonly placeInv = affine();
+  private readonly headM = affine();
+  private readonly earM = [affine(), affine()];
+  private readonly tailAt = new Float64Array((TAIL_SEGMENTS + 1) * 2);
+  private tailWidth = TAIL_WIDTH;
+  private readonly headPoint = { x: 0, y: 0, r: 10 };
+  private readonly probe = { x: 0, y: 0 };
+
+  constructor(seed = Math.floor(Math.random() * 1e9)) {
+    this.rand = random(seed);
+    const n = ++instances;
+    const id = (name: string) => `kuro${n}-${name}`;
+    this.element = document.createElement("div");
+    this.element.style.cssText = "position:absolute;left:0;top:0;overflow:hidden;pointer-events:none";
+    const svg = el("svg", { xmlns: NS }, this.element);
+    svg.style.display = "block";
+    svg.style.overflow = "hidden";
+    this.svg = svg;
+    this.m = svg.createSVGMatrix();
+    const m = this.m;
+
+    const defs = el("defs", {}, svg);
+    // One gradient for everything in the place group, so torso, legs and tail
+    // join without seams.
+    const fur = el("linearGradient", { id: id("fur"), gradientUnits: "userSpaceOnUse", x1: 0, y1: -120, x2: 0, y2: 0 }, defs);
+    el("stop", { offset: 0, "stop-color": C.furTop }, fur);
+    el("stop", { offset: 1, "stop-color": C.furBottom }, fur);
+    const furHead = el("linearGradient", { id: id("head"), x1: 0, y1: 0, x2: 0, y2: 1 }, defs);
+    el("stop", { offset: 0, "stop-color": C.furTop }, furHead);
+    el("stop", { offset: 1, "stop-color": C.furBottom }, furHead);
+    const iris = el("radialGradient", { id: id("iris"), cx: 0.5, cy: 0.62, r: 0.6 }, defs);
+    el("stop", { offset: 0, "stop-color": C.irisLight }, iris);
+    el("stop", { offset: 0.6, "stop-color": C.iris }, iris);
+    el("stop", { offset: 1, "stop-color": C.irisDark }, iris);
+    const clip = el("clipPath", { id: id("eye") }, defs);
+    el("ellipse", { rx: 15.5, ry: 18 }, clip);
+    const furPaint = `url(#${id("fur")})`;
+    const headPaint = `url(#${id("head")})`;
+
+    const place = el("g", {}, svg);
+    this.place = new Xf(place, svg, m);
+    this.back = el("g", {}, place);
+    this.tail = new Rope(this.back, TAIL_SEGMENTS + 1, TAIL_WIDTH, furPaint);
+    const legHF = new Leg(this.back, svg, m, HIND_WIDTH, furPaint);
+    const legHN = new Leg(this.back, svg, m, HIND_WIDTH, furPaint);
+
+    // The torso: two ellipses whose outlines are drawn under both fills, so
+    // only the union's silhouette shows.
+    const torsoG = el("g", {}, place);
+    const outline = { fill: C.rim, stroke: C.rim, "stroke-width": 2 * RIM };
+    const chestO = el("ellipse", outline, torsoG);
+    const haunchO = el("ellipse", outline, torsoG);
+    const chestF = el("ellipse", { fill: furPaint }, torsoG);
+    const haunchF = el("ellipse", { fill: furPaint }, torsoG);
+    this.torso = [chestO, haunchO, chestF, haunchF];
+    this.tailFrontSlot = el("g", {}, place);
+
+    // Head.
+    const headG = el("g", {}, place);
+    this.headXf = new Xf(headG, svg, m);
+    this.ears = [new Ear(headG, svg, m, headPaint, -1), new Ear(headG, svg, m, headPaint, 1)];
+    this.headShape = el("path", {
+      d: "M-72 3C-74 -45 -38 -65 0 -65C38 -65 74 -45 72 3C72 45 40 65 0 65C-40 65 -72 45 -72 3Z",
+      fill: headPaint,
+      stroke: C.rim,
+      "stroke-width": 2.4,
+    }, headG);
+    const stripe = el("path", { d: "M-46 -45C-26 -57 26 -57 46 -45", stroke: C.rim, "stroke-width": 5, fill: "none", "stroke-linecap": "round", opacity: 0.7 }, headG);
+    this.stripe = new Xf(stripe, svg, m);
+    this.whiskers = [-1, 1].map((s) => {
+      const w = el("path", {
+        d: `M${-64 * s} 13l${-15 * s} -4M${-64 * s} 21l${-16 * s} 2`,
+        stroke: C.whisker,
+        "stroke-width": 1.6,
+        "stroke-linecap": "round",
+        fill: "none",
+      }, headG);
+      return new Xf(w, svg, m);
+    });
+    const blush = el("g", { fill: C.blush, opacity: 0.5 }, headG);
+    this.blush = new Fade(blush);
+    this.blushXf = [-1, 1].map((s) => new Xf(el("ellipse", { cx: 46 * s, cy: 31, rx: 10, ry: 5 }, blush), svg, m));
+    const ids = { iris: id("iris"), clip: id("eye") };
+    this.eyes = [new Eye(headG, svg, m, ids, -1), new Eye(headG, svg, m, ids, 1)];
+    const nose = el("path", { d: "M-5 24L5 24L0 30Z", fill: C.nose, stroke: C.noseLine, "stroke-width": 1, "stroke-linejoin": "round" }, headG);
+    this.nose = new Xf(nose, svg, m);
+    const mouth = el("g", {}, headG);
+    this.mouth = new Xf(mouth, svg, m);
+    const line = { stroke: C.mouthLine, "stroke-width": 1.8, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" };
+    const open = el("g", {}, mouth);
+    this.mouthOpen = new Xf(open, svg, m);
+    this.mouthOpenFade = new Fade(open);
+    el("path", { d: "M-10 35Q-5 40 0 35.5Q5 40 10 35Q10 50 0 52Q-10 50 -10 35Z", fill: C.mouth, stroke: C.mouthLine, "stroke-width": 1.4, "stroke-linejoin": "round" }, open);
+    el("ellipse", { cx: 0, cy: 46.5, rx: 5, ry: 3.4, fill: C.tongue }, open);
+    this.fangs = new Fade(el("path", { d: "M-7.5 36.4L-5.6 41.5L-3.6 36.9ZM7.5 36.4L5.6 41.5L3.6 36.9Z", fill: "#fff" }, open));
+    el("path", { ...line, d: "M0 29.5V35.5", "stroke-width": 1.6 }, mouth);
+    this.mouthW = new Fade(el("path", { ...line, d: "M-10 35Q-5 41 0 35Q5 41 10 35" }, mouth));
+    this.frown = new Fade(el("path", { ...line, d: "M-8 41Q0 35.5 8 41" }, mouth));
+
+    // Front legs (in front of the head, so paws can cover the face), then
+    // the collar over their shoulders.
+    this.front = el("g", {}, place);
+    const legFF = new Leg(this.front, svg, m, FRONT_WIDTH, furPaint);
+    const legFN = new Leg(this.front, svg, m, FRONT_WIDTH, furPaint);
+    this.legs = [legFN, legFF, legHN, legHF];
+    const collar = el("g", {}, place);
+    this.collar = new Xf(collar, svg, m);
+    el("path", { d: "M-40 -7C-20 5 20 5 40 -7L38 3C20 13 -20 13 -38 3Z", fill: C.collar, stroke: C.collarLine, "stroke-width": 1.6, "stroke-linejoin": "round" }, collar);
+    el("circle", { cx: 0, cy: 12, r: 8, fill: C.bell, stroke: C.bellLine, "stroke-width": 1.6 }, collar);
+    el("path", { d: "M-4 14h8M0 14v4", stroke: C.bellSlot, "stroke-width": 1.4, fill: "none", "stroke-linecap": "round" }, collar);
+  }
+
+  layout(frame: Frame, _pixelRatio: number): void {
+    this.frame = frame;
+    this.s = (0.5 * frame.character) / CAT_HEIGHT;
+    const w = Math.max(1, frame.width);
+    const h = Math.max(1, frame.height);
+    this.element.style.width = `${w}px`;
+    this.element.style.height = `${h}px`;
+    this.svg.setAttribute("width", String(w));
+    this.svg.setAttribute("height", String(h));
+    this.svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  }
+
+  carry(dx: number, dy: number): void {
+    // The window moved; in its frame the tail tip and ears lag behind.
+    const s = this.s || 1;
+    const a = -Math.atan2(this.placeM[1], this.placeM[0]);
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    const x = (dx * cos - dy * sin) / s;
+    const y = (dx * sin + dy * cos) / s;
+    this.drag.x = clamp(this.drag.x - x * 0.6, -30, 30);
+    this.drag.y = clamp(this.drag.y - y * 0.6, -30, 30);
+  }
+
+  update(dt: number, motion: Motion): void {
+    const step = Math.min(Math.max(dt, 0), 0.1);
+    this.blend(step, motion);
+    this.springs(step, motion);
+    this.expressions(step, motion);
+    this.render(motion);
+  }
+
+  // ------------------------------------------------------------- blending
+
+  private blend(dt: number, m: Motion): void {
+    const c = this.ctx;
+    c.t = m.time;
+    c.phase = m.walkPhase;
+    c.turn = Math.min(1, Math.abs(m.facing));
+    if (Math.abs(m.facing) > 0.12) this.sideGoal = Math.sign(m.facing);
+    const sv = dt > 0 ? (m.swing - this.lastSwing) / dt : 0;
+    this.lastSwing = m.swing;
+    if (!this.ready) {
+      this.side = this.sideGoal;
+      c.lift = m.airLift;
+      c.sleep = m.eyesClosed ? 1 : 0;
+      this.weights.fill(0);
+      this.weights[FAMILY_INDEX[m.base]] = 1;
+      this.dangleW = m.base === "dangle" ? 1 : 0;
+      this.feature.y = m.base === "dangle" ? -SCRUFF : 0;
+    }
+    this.side += (this.sideGoal - this.side) * ease(9, dt);
+    c.lift += (m.airLift - c.lift) * ease(8, dt);
+    c.sleep += ((m.eyesClosed ? 1 : 0) - c.sleep) * ease(m.eyesClosed ? 1.6 : 6, dt);
+    c.swingVel += (clamp(sv, -12, 12) - c.swingVel) * ease(10, dt);
+
+    // Family weights follow the base; the stretch gesture is its own family.
+    const kb = ease(BASE_RATE[m.base], dt);
+    const w = this.weights;
+    for (let i = 0; i < FAMILIES.length; i++) {
+      const goal = FAMILIES[i] === m.base ? 1 : 0;
+      w[i] += (goal - w[i]) * kb;
+    }
+    this.dangleW = w[DANGLE];
+    const stretch = m.gesture === "stretch" ? envelope(m.gestureTime, 0.45, 0.6, 2.3) : 0;
+    const bowI = BOW;
+    w[bowI] = 0;
+    const p = this.pose;
+    p.fill(0);
+    for (let i = 0; i < FAMILIES.length; i++) {
+      const wi = i === bowI ? stretch : w[i] * (1 - stretch);
+      if (wi < 0.002) continue;
+      POSES[FAMILIES[i] as Family](this.scratch, c);
+      for (let j = 0; j < POSE_SIZE; j++) p[j] += this.scratch[j] * wi;
+    }
+    // Normalize what was skipped.
+    let total = stretch;
+    for (let i = 0; i < FAMILIES.length; i++) if (i !== bowI && w[i] * (1 - stretch) >= 0.002) total += w[i] * (1 - stretch);
+    if (total > 0 && Math.abs(total - 1) > 1e-6) for (let j = 0; j < POSE_SIZE; j++) p[j] /= total;
+    this.stretch = stretch;
+
+    // Gestures layer on top, each easing in and out.
+    const g = this.gestureW;
+    for (let i = 0; i < GESTURES.length; i++) {
+      const goal = GESTURES[i] === m.gesture ? 1 : 0;
+      g[i] = this.ready ? g[i] + (goal - g[i]) * ease(goal ? 9 : 7, dt) : goal;
+    }
+    let lx = NaN;
+    let ly = NaN;
+    if (m.look && g[1] > 0.001) {
+      // The pointer in authored units (un-mirrored).
+      const q = this.toPlace(m.look.x, m.look.y);
+      const side = Math.abs(this.side) < 0.3 ? 0.3 * Math.sign(this.side || 1) : this.side;
+      lx = q.x / side;
+      ly = q.y;
+    }
+    gestures(p, g, m.time, m.gestureTime, lx, ly);
+
+    // The anchored feature: the scruff while held, the ground otherwise.
+    const fy = m.base === "dangle" ? -SCRUFF : 0;
+    if (!this.ready) this.feature.y = fy;
+    else this.feature.y += (fy - this.feature.y) * ease(m.base === "dangle" ? 30 : 16, dt);
+    this.ready = true;
+  }
+
+  private stretch = 0;
+
+  private springs(dt: number, m: Motion): void {
+    // Tail and ears spring back after the window carried them.
+    const d = this.drag;
+    const w = 11;
+    d.vx += (-w * w * d.x - 2 * 0.55 * w * d.vx) * dt;
+    d.vy += (-w * w * d.y - 2 * 0.55 * w * d.vy) * dt;
+    d.x += d.vx * dt;
+    d.y += d.vy * dt;
+    // Blinks and ear twitches.
+    this.blinkIn -= dt;
+    if (this.blinkT < 0 && this.blinkIn <= 0) {
+      this.blinkT = 0;
+      this.blinkIn = 2 + this.rand() * 4.5;
+    }
+    if (this.blinkT >= 0) {
+      this.blinkT += dt;
+      if (this.blinkT > 0.18) this.blinkT = -1;
+    }
+    this.twitchIn -= dt;
+    if (this.twitchT < 0 && this.twitchIn <= 0 && !m.eyesClosed) {
+      this.twitchT = 0;
+      this.twitchSide = this.rand() < 0.5 ? 0 : 1;
+      this.twitchIn = 3 + this.rand() * 7;
+    }
+    if (this.twitchT >= 0) {
+      this.twitchT += dt;
+      if (this.twitchT > 0.35) this.twitchT = -1;
+    }
+  }
+
+  private expressions(dt: number, m: Motion): void {
+    const goal = this.faceGoal;
+    faceTarget(goal, m.mood, m.gesture, m.gestureTime, m.eyesClosed, this.stretch);
+    const f = this.face;
+    for (let i = 0; i < FACE_SIZE; i++) {
+      if (!this.readyFace) {
+        f[i] = goal[i];
+        continue;
+      }
+      // Fur puffs up fast and settles slowly.
+      const rate = i === F_PUFF && goal[i] < f[i] ? 2.5 : FACE_RATE[i];
+      f[i] += (goal[i] - f[i]) * (1 - Math.exp(-rate * dt));
+    }
+    this.readyFace = true;
+    // The head turns a little toward the pointer.
+    let turn = 0;
+    if (m.look) {
+      const h = this.headPoint;
+      turn = clamp((m.look.x - h.x) / (this.s * 260), -1, 1) * 0.3;
+    }
+    this.lookTurn += (turn - this.lookTurn) * (1 - Math.exp(-6 * dt));
+  }
+
+  private readyFace = false;
+
+  // ------------------------------------------------------------- drawing
+
+  /** Window CSS pixels to the place group's coordinates (last frame). */
+  private toPlace(x: number, y: number): { x: number; y: number } {
+    const i = this.placeInv;
+    this.probe.x = i[0] * x + i[2] * y + i[4];
+    this.probe.y = i[1] * x + i[3] * y + i[5];
+    return this.probe;
+  }
+
+  private render(m: Motion): void {
+    const p = this.pose;
+    const f = this.face;
+    const side = this.side;
+    const s = this.s;
+    const fr = this.frame;
+
+    // Place: anchor, scale, swing around the scruff while held, crouch
+    // squash and lean around the feet, bounce and purr.
+    // Positive swing moves the feet right: counter-clockwise on screen.
+    const theta = -m.swing * this.dangleW;
+    const crouch = m.crouch * (1 - this.dangleW);
+    const sx = 1 + 0.12 * crouch;
+    const sy = 1 - 0.2 * crouch;
+    const lean = p[LEAN] * side;
+    const purr = this.gestureW[5];
+    const jx = purr * 0.6 * (Math.sin(m.time * 91.7) + Math.sin(m.time * 57.3));
+    const jy = p[BOUNCE] + purr * 0.4 * Math.sin(m.time * 73.1);
+    // q = Sq · R(lean) · (p + j): [ma mc; mb md] + (me, mf)
+    const cl = Math.cos(lean);
+    const sl = Math.sin(lean);
+    let ma = sx * cl;
+    let mb = sy * sl;
+    let mc = -sx * sl;
+    let md = sy * cl;
+    let me = ma * jx + mc * jy;
+    let mf = mb * jx + md * jy;
+    // Then around the scruff S = (0, -SCRUFF): R(theta)(q - S) + S - F.
+    const ct = Math.cos(theta);
+    const st = Math.sin(theta);
+    const S = -SCRUFF;
+    const ra = ct * ma - st * mb;
+    const rb = st * ma + ct * mb;
+    const rc = ct * mc - st * md;
+    const rd = st * mc + ct * md;
+    const re = ct * me - st * (mf - S);
+    const rf = st * me + ct * (mf - S) + S - this.feature.y;
+    ma = ra * s;
+    mb = rb * s;
+    mc = rc * s;
+    md = rd * s;
+    me = re * s + fr.anchor.x - this.feature.x * s;
+    mf = rf * s + fr.anchor.y;
+    const P = this.placeM;
+    P[0] = ma;
+    P[1] = mb;
+    P[2] = mc;
+    P[3] = md;
+    P[4] = me;
+    P[5] = mf;
+    invert(P, this.placeInv);
+    this.place.set(ma, mb, mc, md, me, mf);
+
+    // Torso.
+    const puff = f[F_PUFF];
+    const fluff = 1 + 0.04 * puff;
+    const torso = this.torso;
+    ellipse(torso[0], side * p[CX], p[CY], p[CRX] * fluff, p[CRY] * fluff);
+    ellipse(torso[2], side * p[CX], p[CY], p[CRX] * fluff, p[CRY] * fluff);
+    ellipse(torso[1], side * p[BX], p[BY], p[BRX] * fluff, p[BRY] * fluff);
+    ellipse(torso[3], side * p[BX], p[BY], p[BRX] * fluff, p[BRY] * fluff);
+
+    // Layering: side on, the far front leg goes behind the body; in a loaf
+    // the tail wraps around the front.
+    let sideOn = 0;
+    for (let i = 0; i < FAMILIES.length; i++) if (SIDE_ON[FAMILIES[i] as Family]) sideOn += this.weights[i];
+    sideOn = Math.max(sideOn * (1 - this.stretch), this.stretch);
+    const farBehind = sideOn > 0.5 && this.gestureW[2] < 0.3 && this.gestureW[3] < 0.3;
+    if (farBehind !== this.farLegBehind) {
+      this.farLegBehind = farBehind;
+      if (farBehind) this.back.appendChild(this.legs[FF].rope.group);
+      else this.front.insertBefore(this.legs[FF].rope.group, this.legs[FN].rope.group);
+    }
+    const tailFront = this.weights[LOAF] > 0.5 && this.stretch < 0.5;
+    if (tailFront !== this.tailInFront) {
+      this.tailInFront = tailFront;
+      if (tailFront) this.tailFrontSlot.appendChild(this.tail.group);
+      else this.back.insertBefore(this.tail.group, this.back.firstChild);
+    }
+
+    // Legs: two-bone IK from shoulder (or hip) to paw.
+    for (let i = 0; i < 4; i++) this.drawLeg(i, side);
+
+    // Tail.
+    this.drawTail(side, puff);
+
+    // Head.
+    const hx = side * p[HX] + jx * 0.6;
+    const hy = p[HY];
+    // Held by the scruff, the head stays nearly upright while the body swings.
+    const tilt = side * p[TILT] + m.swing * 0.65 * this.dangleW;
+    const squish = p[SQUISH];
+    const hc = Math.cos(tilt);
+    const hs = Math.sin(tilt);
+    const H = this.headM;
+    H[0] = hc;
+    H[1] = hs;
+    H[2] = -hs * squish;
+    H[3] = hc * squish;
+    H[4] = hx;
+    H[5] = hy;
+    this.headXf.set(H[0], H[1], H[2], H[3], H[4], H[5]);
+    // The head point for pats, bubbles and Zs, in window pixels.
+    const hp = this.headPoint;
+    hp.x = ma * hx + mc * hy + me;
+    hp.y = mb * hx + md * hy + mf;
+    hp.r = 68 * s;
+
+    const turn = clamp(side * p[TURN] + this.lookTurn, -1, 1);
+    this.drawFace(turn, m, p[EAR_OUT] + f[F_EAR_OUT], p[EAR_FLAT] * f[F_EAR_FLAT]);
+
+    // Collar under the chin, turning with the head.
+    const cs = 1 - 0.28 * Math.abs(turn);
+    const cx = turn * 10;
+    const cy = 66;
+    this.collar.set(hc * cs, hs * cs, -hs, hc, hx + hc * cx - hs * cy * squish, hy + hs * cx + hc * cy * squish);
+  }
+
+  private drawLeg(i: number, side: number): void {
+    const p = this.pose;
+    const leg = this.legs[i];
+    const b = LEGS + i * LEG_SIZE;
+    const size = p[b + PAW];
+    leg.fade.set(size * 4);
+    leg.visible = size > 0.05;
+    if (!leg.visible) return;
+    const rx = p[b + RX];
+    const ry = p[b + RY];
+    const px = p[b + PX];
+    const py = p[b + PY];
+    const l1 = LEG_LENGTH[i][0];
+    const l2 = LEG_LENGTH[i][1];
+    let ux = px - rx;
+    let uy = py - ry;
+    const dist = Math.hypot(ux, uy) || 1e-6;
+    ux /= dist;
+    uy /= dist;
+    let jx: number;
+    let jy: number;
+    if (dist < l1 + l2) {
+      const a = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
+      const h = Math.sqrt(Math.max(0, l1 * l1 - a * a)) * clamp(p[b + BEND], -1, 1);
+      jx = rx + ux * a - uy * h;
+      jy = ry + uy * a + ux * h;
+    } else {
+      const a = (dist * l1) / (l1 + l2);
+      jx = rx + ux * a;
+      jy = ry + uy * a;
+    }
+    // The leg ends inside the paw so its cap never shows below it.
+    let ex = px - jx;
+    let ey = py - jy;
+    const el2 = Math.hypot(ex, ey) || 1e-6;
+    const back = Math.min(4, el2 * 0.5);
+    ex = px - (ex / el2) * back;
+    ey = py - (ey / el2) * back;
+    // Dangling paws trail the swing; carried ones lag the window.
+    const lagX = this.drag.x * 0.25 * (i >= 2 ? 1 : 0.5);
+    const lagY = this.drag.y * 0.15;
+    const at = leg.at;
+    at[0] = side * rx;
+    at[1] = ry;
+    at[2] = side * jx + lagX * 0.5;
+    at[3] = jy + lagY * 0.5;
+    at[4] = side * ex + lagX;
+    at[5] = ey + lagY;
+    leg.rope.point(0, at[0], at[1]);
+    leg.rope.point(1, at[2], at[3]);
+    leg.rope.point(2, at[4], at[5]);
+    leg.line.set(p[b + LINE]);
+    const raise = p[b + RAISE];
+    const k = size;
+    const psx = (1 - 0.08 * raise) * k;
+    const psy = (1 + 0.32 * raise) * k;
+    at[6] = 15 * psx;
+    at[7] = 9 * psy;
+    leg.paw.place(side * px + lagX, py + lagY, 0, psx, psy);
+    const beans = clamp(p[b + BEANS], 0, 1);
+    leg.pads.set(beans * 1.4 - 0.2);
+    leg.toes.set(1 - beans * 1.5);
+  }
+
+  private drawTail(side: number, puff: number): void {
+    const p = this.pose;
+    const at = this.tailAt;
+    let x = p[TAIL_X];
+    let y = p[TAIL_Y];
+    at[0] = side * x;
+    at[1] = y;
+    this.tail.point(0, at[0], at[1]);
+    for (let i = 0; i < TAIL_SEGMENTS; i++) {
+      const a = p[TAIL_A + i];
+      x += TAIL_STEP * Math.sin(a);
+      y -= TAIL_STEP * Math.cos(a);
+      // The tail bends with the window's carry: more toward the tip.
+      const u = (i + 1) / TAIL_SEGMENTS;
+      const lag = u * u;
+      const fx = side * x + this.drag.x * lag;
+      const fy = y + this.drag.y * lag;
+      at[2 * i + 2] = fx;
+      at[2 * i + 3] = fy;
+      this.tail.point(i + 1, fx, fy);
+    }
+    this.tailWidth = TAIL_WIDTH * (1 + 0.55 * puff);
+    this.tail.setWidth(this.tailWidth);
+  }
+
+  private drawFace(turn: number, m: Motion, earOut: number, earFlat: number): void {
+    const f = this.face;
+    // Ears: turned out, flattened, foreshortened with the turn, a twitch now
+    // and then, and a lag when the window carries them.
+    let twitch = 0;
+    if (this.twitchT >= 0) {
+      const u = this.twitchT / 0.35;
+      twitch = Math.sin(u * Math.PI * 2) * (1 - u) * 0.45;
+    }
+    const lookEar = this.lookTurn * 0.25;
+    const drag = clamp(this.drag.x * 0.012, -0.4, 0.4);
+    for (let i = 0; i < 2; i++) {
+      const ear = this.ears[i];
+      const s = ear.side;
+      const fore = 1 - 0.35 * Math.max(0, s * turn);
+      const rot = s * earOut + (this.twitchSide === i ? s * twitch : 0) + lookEar + drag;
+      ear.xf.place(ear.pivot.x + turn * 9, ear.pivot.y, rot, fore, earFlat, ear.pivot.x, ear.pivot.y);
+      const cos = Math.cos(rot);
+      const sin = Math.sin(rot);
+      const E = this.earM[i];
+      E[0] = cos * fore;
+      E[1] = sin * fore;
+      E[2] = -sin * earFlat;
+      E[3] = cos * earFlat;
+      E[4] = ear.pivot.x + turn * 9 - (E[0] * ear.pivot.x + E[2] * ear.pivot.y);
+      E[5] = ear.pivot.y - (E[1] * ear.pivot.x + E[3] * ear.pivot.y);
+    }
+    this.stripe.place(turn * 8, 0, 0, 1 - 0.1 * Math.abs(turn), 1);
+    const talk = this.gestureW[4];
+    const whisk = 0.06 * Math.sin(m.time * 1.3) + talk * 0.08 * Math.sin(m.gestureTime * 15) + f[F_OPEN_M] * 0.12;
+    for (let i = 0; i < 2; i++) {
+      const s = i === 0 ? -1 : 1;
+      const fore = 1 - 0.4 * Math.max(0, s * turn);
+      this.whiskers[i].place(-64 * s + turn * 12, 17, -s * whisk, fore, 1, -64 * s, 17);
+      this.blushXf[i].place(46 * s + turn * 10, 31, 0, 1 - 0.3 * Math.max(0, s * turn), 1, 46 * s, 31);
+    }
+    this.blush.set(f[F_BLUSH]);
+
+    // Eyes.
+    let blink = 0;
+    if (this.blinkT >= 0) blink = Math.sin(Math.min(1, this.blinkT / 0.18) * Math.PI);
+    const open = clamp(f[F_OPEN], 0, 1);
+    const wide = 1 + f[F_WIDE];
+    const round = clamp(f[F_ROUND], 0, 1);
+    const prx = 3.6 + (8.5 - 3.6) * round;
+    const pry = 13 + (9 - 13) * round;
+    this.lookPupil(m, prx, pry);
+    for (let i = 0; i < 2; i++) {
+      const eye = this.eyes[i];
+      const s = eye.side;
+      const ex = s * 26 * (1 - 0.12 * Math.abs(turn)) + turn * 14;
+      const esx = (1 - 0.24 * Math.max(0, s * turn)) * wide;
+      eye.root.place(ex, 8, 0, esx, wide);
+      eye.open.place(0, 0, 0, 1, (0.1 + 0.9 * open) * (1 - 0.9 * blink));
+      eye.openFade.set(open * 3);
+      ellipse(eye.pupil, this.pupil.x * esx, 1 + this.pupil.y, prx, pry);
+      eye.shine.cx.baseVal.value = -5 + this.pupil.x * 0.35;
+      eye.shine.cy.baseVal.value = -7 + this.pupil.y * 0.35;
+      eye.glint.cx.baseVal.value = 5 + this.pupil.x * 0.3;
+      eye.glint.cy.baseVal.value = 9 + this.pupil.y * 0.3;
+      const lid = clamp(f[F_LID], 0, 1);
+      eye.lid.place(0, -20 + 40 * lid, -s * f[F_LID_TILT], 1, 1);
+      eye.happy.set(f[F_HAPPY]);
+      eye.closed.set(f[F_CLOSED] + blink * open * 1.2 - 0.1);
+      eye.cross.set(f[F_CROSS]);
+    }
+    // Nose and mouth sit nearer the front of the face: they shift more.
+    this.nose.place(turn * 18, 0, 0, 1, 1);
+    this.mouth.place(turn * 18, 0, 0, 1 - 0.15 * Math.abs(turn), 1);
+    const openM = clamp(f[F_OPEN_M], 0, 1.2);
+    this.mouthOpen.place(0, 35, 0, f[F_WIDE_M], Math.max(0.05, openM), 0, 35);
+    this.mouthOpenFade.set(openM * 8 - 0.2);
+    this.mouthW.set(f[F_MOUTH_W]);
+    this.frown.set(f[F_FROWN]);
+    this.fangs.set(f[F_FANGS]);
+  }
+
+  private lookPupil(m: Motion, prx: number, pry: number): void {
+    let gx: number;
+    let gy: number;
+    if (m.look) {
+      // The pointer in head coordinates.
+      const q = this.toPlace(m.look.x, m.look.y);
+      const H = this.headM;
+      const det = H[0] * H[3] - H[1] * H[2] || 1;
+      const dx = q.x - H[4];
+      const dy = q.y - H[5];
+      const lx = (H[3] * dx - H[2] * dy) / det;
+      const ly = (-H[1] * dx + H[0] * dy) / det - 8;
+      const d = Math.hypot(lx, ly) || 1;
+      const reach = Math.min(1, d / 90);
+      gx = (lx / d) * reach;
+      gy = (ly / d) * reach;
+    } else {
+      // Idle eyes drift a little.
+      const t = m.time;
+      gx = 0.35 * Math.sin(t * 0.37) + 0.2 * Math.sin(t * 0.91);
+      gy = 0.15 * Math.sin(t * 0.29) + 0.1;
+    }
+    const maxX = Math.max(0, 15.5 - prx - 2.5);
+    const maxY = Math.max(0, 18 - pry - 2.5);
+    const k = 0.35;
+    this.pupil.x += (gx * maxX - this.pupil.x) * k;
+    this.pupil.y += (gy * maxY - this.pupil.y) * k;
+  }
+
+  hit(point: Point): boolean {
+    const q = this.toPlace(point.x, point.y);
+    const x = q.x;
+    const y = q.y;
+    const p = this.pose;
+    const side = this.side;
+    const fluff = 1 + 0.04 * this.face[F_PUFF];
+    const r = RIM;
+    if (inEllipse(x, y, side * p[CX], p[CY], p[CRX] * fluff + r, p[CRY] * fluff + r)) return true;
+    if (inEllipse(x, y, side * p[BX], p[BY], p[BRX] * fluff + r, p[BRY] * fluff + r)) return true;
+    for (const leg of this.legs) {
+      if (!leg.visible) continue;
+      const a = leg.at;
+      const w = leg.width / 2 + r;
+      if (nearSegment(x, y, a[0], a[1], a[2], a[3], w) || nearSegment(x, y, a[2], a[3], a[4], a[5], w)) return true;
+      if (inEllipse(x, y, a[4], a[5], a[6] + r, a[7] + r)) return true;
+    }
+    const t = this.tailAt;
+    const tw = this.tailWidth / 2 + r;
+    for (let i = 0; i < TAIL_SEGMENTS; i++) {
+      if (nearSegment(x, y, t[2 * i], t[2 * i + 1], t[2 * i + 2], t[2 * i + 3], tw)) return true;
+    }
+    // The head and ears, precisely, on their own shapes.
+    const H = this.headM;
+    const det = H[0] * H[3] - H[1] * H[2] || 1;
+    const dx = x - H[4];
+    const dy = y - H[5];
+    const hx = (H[3] * dx - H[2] * dy) / det;
+    const hy = (-H[1] * dx + H[0] * dy) / det;
+    const probe = this.probe;
+    probe.x = hx;
+    probe.y = hy;
+    if (this.headShape.isPointInFill(probe) || this.headShape.isPointInStroke(probe)) return true;
+    for (let i = 0; i < 2; i++) {
+      const E = this.earM[i];
+      const d = E[0] * E[3] - E[1] * E[2] || 1;
+      const ex = hx - E[4];
+      const ey = hy - E[5];
+      probe.x = (E[3] * ex - E[2] * ey) / d;
+      probe.y = (-E[1] * ex + E[0] * ey) / d;
+      if (this.ears[i].shape.isPointInFill(probe)) return true;
+    }
+    return false;
+  }
+
+  head(): { x: number; y: number; r: number } {
+    return this.headPoint;
+  }
+
+  dispose(): void {
+    this.element.remove();
+    this.element.replaceChildren();
+  }
+}
+
+function ellipse(e: SVGEllipseElement, cx: number, cy: number, rx: number, ry: number): void {
+  e.cx.baseVal.value = cx;
+  e.cy.baseVal.value = cy;
+  e.rx.baseVal.value = Math.max(0, rx);
+  e.ry.baseVal.value = Math.max(0, ry);
+}
+
+function inEllipse(x: number, y: number, cx: number, cy: number, rx: number, ry: number): boolean {
+  if (rx <= 0 || ry <= 0) return false;
+  const u = (x - cx) / rx;
+  const v = (y - cy) / ry;
+  return u * u + v * v <= 1;
+}
+
+function nearSegment(x: number, y: number, ax: number, ay: number, bx: number, by: number, r: number): boolean {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const len = vx * vx + vy * vy;
+  const t = len > 0 ? clamp(((x - ax) * vx + (y - ay) * vy) / len, 0, 1) : 0;
+  const dx = x - (ax + vx * t);
+  const dy = y - (ay + vy * t);
+  return dx * dx + dy * dy <= r * r;
+}

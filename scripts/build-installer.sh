@@ -100,9 +100,26 @@ extracted="$work/extracted"
     cat "$work/7z.log" >&2
     fail "7z could not open $installer"
 }
+# Tauri marks the Settings program it bundles as installed by NSIS; apart
+# from that marker it must be the program just built.
+same_program() {
+    python3 -I -c '
+import sys
+marker = b"__TAURI_BUNDLE_TYPE_VAR_"
+def read(path):
+    data = open(path, "rb").read()
+    for kind in (b"NSS", b"MSI", b"DEB", b"RPM", b"APP"):
+        data = data.replace(marker + kind, marker + b"UNK")
+    return data
+sys.exit(read(sys.argv[1]) != read(sys.argv[2]))
+' "$1" "$2"
+}
+[[ -f $extracted/muelle-settings.exe ]] || fail "the installer does not carry muelle-settings.exe"
+same_program "$extracted/muelle-settings.exe" "$release/muelle-settings.exe" ||
+    fail "the installer's muelle-settings.exe differs from $release/muelle-settings.exe"
+echo "ok  muelle-settings.exe"
 # Installed file (relative to the install folder) | the file it must match.
 checks=(
-    "muelle-settings.exe|$release/muelle-settings.exe"
     "muelle.exe|$release/muelle.exe"
     "muelle-mate.exe|$release/muelle-mate.exe"
     "companions/CREDITS.md|$characters/CREDITS.md"
