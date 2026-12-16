@@ -65,7 +65,7 @@ const ANCHOR_X = 0.55; // of the window width
 const ANCHOR_Y = 1.3; // of the character height
 const GRAVITY = 6.5; // character heights per second squared
 const WALK_SPEED = 0.72;
-const STRIDE = 0.95; // distance per walk cycle
+const STRIDE = 0.65; // distance per walk cycle, in heights (anime legs reach about this far)
 /** A drop with the feet this far inside a window's top still puts her on it. */
 const DROP_REACH = 0.3;
 /** Falling, a ledge passed by this much in one frame still catches her. */

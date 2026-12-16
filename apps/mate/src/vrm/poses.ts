@@ -56,7 +56,7 @@ export interface Proportions {
 export const DEFAULT_PROPORTIONS: Proportions = { thigh: 0.23, shin: 0.23, sole: 0.045, seatDrop: 0.05, head: 0.15, toe: 0.07 };
 
 /** Distance walked per walk cycle, in heights. Must match the brain's STRIDE. */
-const STRIDE = 0.95;
+const STRIDE = 0.65;
 
 /** How an arm is posed. */
 export const ARM_ROTATE = 0; // Euler angles on the upper and lower arm, like other bones
