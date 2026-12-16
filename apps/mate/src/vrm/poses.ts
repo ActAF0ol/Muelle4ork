@@ -150,12 +150,13 @@ function sit(p: PoseTarget, m: Motion): void {
   const t = m.time;
   // Legs kick idly over the edge, out of step with each other.
   const kick = Math.sin(t * 2.1);
-  legs(p, -1.52, -1.52, 1.38 + 0.22 * kick, 1.38 - 0.22 * kick, 0.1);
-  set(p, "leftFoot", -0.15, 0, -0.1);
-  set(p, "rightFoot", -0.15, 0, 0.1);
-  // Hands gripping the edge beside the thighs.
-  aimArms(p, [0.32, -0.93, -0.12], [0.12, -0.9, 0.42]);
-  p.curl = 0.55;
+  // Knees together (skirts), lower legs kicking a little apart.
+  legs(p, -1.52, -1.52, 1.38 + 0.22 * kick, 1.38 - 0.22 * kick, 0.015);
+  set(p, "leftFoot", -0.15, 0, 0.04);
+  set(p, "rightFoot", -0.15, 0, -0.04);
+  // Hands resting on the lap.
+  aimArms(p, [0.22, -0.82, 0.53], [-0.2, -0.32, 0.93]);
+  p.curl = 0.4;
   set(p, "hips", 0, 0, 0);
   set(p, "spine", 0.1, 0, 0);
   set(p, "chest", 0.04, 0, 0);
@@ -168,7 +169,7 @@ function sit(p: PoseTarget, m: Motion): void {
 function floorSit(p: PoseTarget, m: Motion): void {
   const t = m.time;
   // Knees up, arms around them, head resting forward.
-  legs(p, -2.25, -2.25, 2.75, 2.75, 0.1);
+  legs(p, -2.25, -2.25, 2.75, 2.75, 0.02);
   set(p, "leftFoot", 0.35, 0, 0);
   set(p, "rightFoot", 0.35, 0, 0);
   aimArms(p, [0.28, -0.5, 0.82], [-0.72, 0.12, 0.68]);
@@ -361,5 +362,7 @@ export function targetPose(m: Motion, look: { side: number; height: number }): P
   gesture(p, m, look);
   moodExpressions(p, m);
   p.yaw = m.facing;
+  // Knees up is seen from the side, never straight on.
+  if (m.base === "floorSit") p.yaw = (Math.sign(m.facing) || 1) * Math.max(0.95, Math.abs(m.facing));
   return p;
 }

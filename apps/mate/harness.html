@@ -1,0 +1,38 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="UTF-8" />
+<title>Companion harness</title>
+<style>
+  html, body { margin: 0; overflow: hidden; }
+  #desk { position: relative; width: 1600px; height: 900px; overflow: hidden;
+    background: radial-gradient(120% 90% at 20% 10%, #5b7fd6 0%, #3a4f9c 38%, #1e2a5c 75%, #141b3d 100%); font-family: "Segoe UI", system-ui, sans-serif; }
+  #desk::before { content: ""; position: absolute; inset: 0;
+    background: radial-gradient(60% 50% at 80% 85%, rgb(255 140 190 / .35), transparent 70%), radial-gradient(50% 40% at 65% 25%, rgb(120 220 255 / .25), transparent 70%); }
+  .menubar { position: absolute; left: 0; right: 0; top: 0; height: 30px; display: flex; align-items: center; gap: 18px; padding: 0 16px;
+    background: rgb(255 255 255 / .16); backdrop-filter: blur(20px); color: #fff; font-size: 13px; font-weight: 600; z-index: 1;
+    box-shadow: inset 0 -1px rgb(255 255 255 / .18); }
+  .menubar .glow { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, #ff6b9a, #ffd36b, #6bffb8, #6bb8ff, #c86bff, #ff6b9a); opacity: .85; }
+  .menubar .right { margin-left: auto; font-weight: 500; }
+  .win { position: absolute; border-radius: 10px; overflow: hidden; background: #f6f7fb; box-shadow: 0 18px 50px rgb(0 0 0 / .38), 0 0 0 1px rgb(0 0 0 / .12); }
+  .win .bar { height: 34px; display: flex; align-items: center; padding: 0 12px; gap: 8px; background: #e9ebf2; font-size: 12.5px; color: #333; }
+  .win .bar .dots { margin-left: auto; display: flex; gap: 16px; color: #555; font-size: 13px; }
+  .win .content { padding: 18px 22px; color: #3a3f55; font-size: 14px; line-height: 1.6; }
+  .win.dark { background: #1f2230; } .win.dark .bar { background: #2a2e3f; color: #dde; } .win.dark .content { color: #c9cde0; }
+  .line { height: 10px; border-radius: 5px; background: #dfe3ee; margin: 12px 0; } .dark .line { background: #343a50; }
+  .companion { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 5; }
+  .companion canvas, .companion svg.cat { position: absolute; left: 0; top: 0; }
+  #cursor { position: absolute; left: 0; top: 0; width: 22px; height: 30px; z-index: 10; pointer-events: none; filter: drop-shadow(1px 2px 2px rgb(0 0 0 / .4)); }
+  #caption { position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); padding: 8px 18px; border-radius: 18px; z-index: 11;
+    background: rgb(15 18 35 / .72); color: #fff; font-size: 17px; font-weight: 600; letter-spacing: .2px; backdrop-filter: blur(10px); opacity: 0; transition: none; }
+</style>
+</head>
+<body>
+<div id="desk">
+  <div class="menubar"><b>⊞</b><span>Finder</span><span>File</span><span>Edit</span><span>View</span><span class="right" id="clock">Wed 16 Dec 9:41</span><div class="glow"></div></div>
+  <svg id="cursor" viewBox="0 0 22 30"><path d="M2 2 L2 25 L8 19.5 L12 28 L16 26.3 L12 18 L20 18 Z" fill="#fff" stroke="#111" stroke-width="1.6" stroke-linejoin="round"/></svg>
+  <div id="caption"></div>
+</div>
+<script type="module" src="/src/dev/harness.ts"></script>
+</body>
+</html>

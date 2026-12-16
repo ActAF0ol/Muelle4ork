@@ -13,12 +13,14 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 mod camera;
+mod companions;
 mod dock_glass;
 mod look;
 mod menu_accent;
 mod menu_icon;
 mod search;
 pub use camera::*;
+pub use companions::*;
 pub use dock_glass::*;
 pub use look::*;
 pub use menu_accent::*;
@@ -275,6 +277,30 @@ pub struct Config {
     /// The mascot also suggests a break after 90 minutes of work without a
     /// pause. Off by default: a reminder is only welcome when asked for.
     pub mascot_break_reminder: bool,
+    /// Desktop companions (`muelle-mate.exe`): characters who live on the
+    /// desktop, sit on windows and play with the pointer. Off by default.
+    pub companions: bool,
+    /// Which characters are out, in order, by id (`companion_id`), at most
+    /// `COMPANIONS_AT_ONCE`.
+    pub companion_characters: Vec<String>,
+    /// Their height, as a percentage of the screen's working height
+    /// (`COMPANION_SIZE_RANGE`).
+    pub companion_size: u8,
+    /// They hop between windows and down to the floor on their own.
+    pub companion_hop: bool,
+    /// They chase a pointer that moves fast near them.
+    pub companion_play: bool,
+    /// Minutes without input before they nap (`COMPANION_NAP_RANGE`); 0
+    /// never.
+    pub companion_nap_minutes: u8,
+    /// They tuck themselves away at the screen's edge while a maximized
+    /// window covers it.
+    pub companion_tuck_when_maximized: bool,
+    /// 60 frames a second instead of 30, for smoother motion at a little more
+    /// GPU.
+    pub companion_smooth: bool,
+    /// Alarms a companion announces (`COMPANION_ALARMS_MAX`).
+    pub companion_alarms: Vec<CompanionAlarm>,
     /// Settings asks GitHub Releases for a newer version when it opens. The
     /// only network access in Muelle, so it can be turned off.
     /// Always off in this build.
@@ -743,6 +769,14 @@ impl Config {
             .dock_effect_strength
             .clamp(DOCK_EFFECT_STRENGTH_RANGE.0, DOCK_EFFECT_STRENGTH_RANGE.1);
         self.search = self.search.sanitized();
+        self.companion_characters = companion_characters(self.companion_characters);
+        self.companion_size = self
+            .companion_size
+            .clamp(COMPANION_SIZE_RANGE.0, COMPANION_SIZE_RANGE.1);
+        self.companion_nap_minutes = self
+            .companion_nap_minutes
+            .clamp(COMPANION_NAP_RANGE.0, COMPANION_NAP_RANGE.1);
+        self.companion_alarms = companion_alarms(self.companion_alarms);
         self.camera_console = self.camera_console.as_deref().and_then(camera_console);
         self.camera_certificate = self
             .camera_certificate
@@ -876,6 +910,15 @@ impl Default for Config {
             mascot_character: MascotCharacter::Santa,
             mascot_always_visible: true,
             mascot_break_reminder: false,
+            companions: false,
+            companion_characters: vec![DEFAULT_COMPANION.to_owned()],
+            companion_size: COMPANION_SIZE_DEFAULT,
+            companion_hop: true,
+            companion_play: true,
+            companion_nap_minutes: COMPANION_NAP_DEFAULT,
+            companion_tuck_when_maximized: true,
+            companion_smooth: false,
+            companion_alarms: Vec::new(),
             check_updates: false,
             auto_update: false,
             language: Language::Auto,

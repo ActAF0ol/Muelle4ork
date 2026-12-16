@@ -1,0 +1,113 @@
+// One companion window: connects to the mate process, loads the character,
+// and runs the behavior engine at the chosen frame rate.
+
+import { connect } from "./bridge";
+import { Brain } from "./brain";
+import { Effects } from "./fx";
+import type { Body, Point } from "./types";
+
+const { desktop, init, loadCharacter } = await connect();
+
+async function makeBody(): Promise<Body> {
+  if (init.character.kind === "cat") {
+    const { CatBody } = await import("./cat/body");
+    return new CatBody();
+  }
+  const data = await loadCharacter();
+  if (!data) throw new Error(`no model for ${init.character.id}`);
+  const { loadVrm, VrmBody } = await import("./vrm/body");
+  return new VrmBody(await loadVrm(data));
+}
+
+const body = await makeBody();
+const fx = new Effects();
+document.body.append(body.element, fx.element);
+const brain = new Brain(body, desktop, fx, init.settings, init.index);
+let frameRate: number = init.settings.frameRate;
+desktop.on("settings", (s) => {
+  frameRate = s.frameRate;
+  shadow();
+});
+
+/** A soft shadow cast on the desktop behind her, up and to the left of the light. */
+function shadow(): void {
+  if (!(body.element instanceof HTMLCanvasElement)) return;
+  const h = brain.window.h / 2.15 / devicePixelRatio;
+  body.element.style.filter = `drop-shadow(${-0.05 * h}px ${0.018 * h}px ${0.022 * h}px rgb(0 0 0 / .28))`;
+}
+
+await brain.start(init.place);
+shadow();
+
+// ------------------------------------------------------------------ pointer
+// The window lets clicks through except over the character's own pixels.
+let catching = false;
+let lastTest = 0;
+let lastPoint: Point = { x: -1e6, y: -1e6 };
+
+function setCatching(on: boolean): void {
+  if (on === catching) return;
+  catching = on;
+  desktop.catchPointer(on);
+}
+
+desktop.on("cursor", (p) => {
+  lastPoint = p;
+  if (brain.hidden) {
+    setCatching(false);
+    return;
+  }
+  if (brain.holding) {
+    setCatching(true);
+    return;
+  }
+  const w = brain.window;
+  if (p.x < w.x || p.y < w.y || p.x >= w.x + w.w || p.y >= w.y + w.h) {
+    setCatching(false);
+    return;
+  }
+  // A pixel read stalls the GPU a little: at most 20 tests a second.
+  const now = performance.now();
+  if (now - lastTest < 50) return;
+  lastTest = now;
+  setCatching(brain.hits(p));
+});
+
+const toScreen = (e: MouseEvent): Point => ({
+  x: brain.window.x + e.clientX * devicePixelRatio,
+  y: brain.window.y + e.clientY * devicePixelRatio,
+});
+
+addEventListener("pointerdown", (e) => {
+  const p = toScreen(e);
+  if (e.button === 0 && !brain.hits(p)) return;
+  try {
+    document.body.setPointerCapture(e.pointerId);
+  } catch {
+    // The pointer may already be gone.
+  }
+  brain.pointerDown(p, e.button);
+});
+addEventListener("pointerup", (e) => {
+  if (e.button === 0) brain.pointerUp(toScreen(e));
+});
+addEventListener("contextmenu", (e) => e.preventDefault());
+// Over the window but not the character, nothing is caught: a stale state
+// would block clicks to the app below.
+addEventListener("pointerleave", () => {
+  if (!brain.holding) setCatching(brain.hits(lastPoint));
+});
+
+// ------------------------------------------------------------------ frames
+let last = performance.now();
+let owed = 0;
+function frame(now: number): void {
+  owed += (now - last) / 1000;
+  last = now;
+  if (owed >= 0.92 / frameRate) {
+    brain.tick(Math.min(owed, 0.1));
+    owed = 0;
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);

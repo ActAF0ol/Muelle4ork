@@ -90,6 +90,10 @@ export interface Body {
   hit(point: Point): boolean;
   /** Head center and radius in window CSS pixels, from the last frame. */
   head(): { x: number; y: number; r: number };
+  /** Height of the grip (where a held character hangs from) as a share of her height. */
+  readonly grip: number;
+  /** Height of the seat above the soles when sitting, as a share of her height. */
+  readonly seat: number;
   /** The canvas or drawing the body renders into. */
   readonly element: HTMLElement;
   dispose(): void;

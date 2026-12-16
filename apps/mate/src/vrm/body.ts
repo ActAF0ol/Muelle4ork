@@ -33,6 +33,9 @@ const EXPRESSIONS = ["happy", "angry", "sad", "relaxed", "surprised", "aa", "oh"
 interface Measure {
   /** Feet to top of the head, in metres, at rest. */
   height: number;
+  /** Grip and hip-joint heights above the ground at rest, in metres. */
+  grip: number;
+  hipJoint: number;
   /** Sole below the foot bone, in metres. */
   sole: number;
   /** Thigh thickness: the seat lies this far below the hip joints. */
@@ -58,12 +61,64 @@ export async function loadVrm(data: ArrayBuffer | string): Promise<VRM> {
     // The scene moves with the window; bounds computed at rest would cull it.
     o.frustumCulled = false;
   });
+  await shrinkTextures(vrm.scene, MAX_TEXTURE);
   return vrm;
+}
+
+/** The largest texture side kept. A companion is at most about 900 pixels tall,
+ *  so 2048-pixel textures only cost GPU memory (about 22 MB each with mipmaps). */
+const MAX_TEXTURE = 1024;
+
+/** Halves textures larger than `max` before they reach the GPU. The file on
+ *  disk is never changed. */
+async function shrinkTextures(scene: THREE.Object3D, max: number): Promise<void> {
+  const seen = new Set<THREE.Texture>();
+  scene.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.material) return;
+    for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      for (const value of Object.values(material)) {
+        if (value instanceof THREE.Texture) seen.add(value);
+      }
+      // MToon keeps its textures in uniforms.
+      const uniforms = (material as THREE.ShaderMaterial).uniforms;
+      if (uniforms) for (const u of Object.values(uniforms)) if (u?.value instanceof THREE.Texture) seen.add(u.value);
+    }
+  });
+  await Promise.all(
+    [...seen].map(async (texture) => {
+      const image = texture.image as { width?: number; height?: number; close?: () => void } | undefined;
+      if (!image?.width || !image.height) return;
+      const scale = max / Math.max(image.width, image.height);
+      if (scale >= 1) return;
+      try {
+        const smaller = await createImageBitmap(image as ImageBitmapSource, {
+          resizeWidth: Math.max(1, Math.round(image.width * scale)),
+          resizeHeight: Math.max(1, Math.round(image.height * scale)),
+          resizeQuality: "high",
+          imageOrientation: "none",
+          premultiplyAlpha: "none",
+          colorSpaceConversion: "none",
+        });
+        image.close?.();
+        texture.image = smaller;
+        texture.needsUpdate = true;
+      } catch {
+        // Keep the full-size texture.
+      }
+    }),
+  );
 }
 
 export class VrmBody implements Body {
   readonly kind = "vrm" as const;
   readonly element: HTMLCanvasElement;
+  get grip(): number {
+    return this.measure.grip / this.measure.height;
+  }
+  get seat(): number {
+    return (this.measure.hipJoint - this.measure.seat) / this.measure.height;
+  }
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 40);
@@ -168,8 +223,13 @@ export class VrmBody implements Body {
     const box = new THREE.Box3().setFromObject(this.vrm.scene, true);
     const height = Math.max(0.3, box.max.y - Math.min(0, box.min.y));
     const foot = this.bone("leftFoot")?.getWorldPosition(scratch.v).y ?? height * 0.05;
+    const ground = Math.max(0, box.min.y);
+    const grip = (this.bone("upperChest") ?? this.bone("chest") ?? this.bone("neck"))?.getWorldPosition(scratch.v).y;
+    const hipJoint = this.bone("leftUpperLeg")?.getWorldPosition(scratch.v).y;
     return {
       height,
+      grip: (grip ?? height * 0.72) - ground,
+      hipJoint: (hipJoint ?? height * 0.5) - ground,
       sole: Math.max(0, foot - Math.max(0, box.min.y)),
       seat: height * 0.05,
     };
