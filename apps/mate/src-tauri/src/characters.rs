@@ -133,9 +133,7 @@ pub fn check_header(header: &[u8], file_len: u64) -> Result<(), BadModel> {
             .map(u32::from_le_bytes)
     };
     match (header.get(..4), word(4), word(8)) {
-        (Some(b"glTF"), Some(2), Some(length))
-            if u64::from(length) <= file_len && length >= 20 =>
-        {
+        (Some(b"glTF"), Some(2), Some(length)) if u64::from(length) <= file_len && length >= 20 => {
             Ok(())
         }
         _ => Err(BadModel::NotGlb),
@@ -154,7 +152,8 @@ pub fn read_model(path: &Path) -> io::Result<Vec<u8>> {
         .map_err(|bad| io::Error::new(io::ErrorKind::InvalidData, bad.to_string()))?;
     let mut bytes = Vec::with_capacity(len as usize);
     bytes.extend_from_slice(&header);
-    file.take(len - header.len() as u64).read_to_end(&mut bytes)?;
+    file.take(len - header.len() as u64)
+        .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
@@ -180,7 +179,10 @@ mod tests {
 
     #[test]
     fn model_paths_stay_in_their_folders() {
-        let (installed, user) = (Path::new("/install/companions"), Path::new("/data/companions"));
+        let (installed, user) = (
+            Path::new("/install/companions"),
+            Path::new("/data/companions"),
+        );
         assert_eq!(
             model_path("plu", installed, user),
             Some(installed.join("plu.vrm"))
@@ -204,10 +206,16 @@ mod tests {
         let ids = ["kuro", "donny", "plu", "plu", "bad id"].map(str::to_owned);
         let (found, missing) = resolve(&ids, &[folder.as_path()], &folder);
         assert_eq!(
-            found.iter().map(|c| (c.id.as_str(), c.kind)).collect::<Vec<_>>(),
+            found
+                .iter()
+                .map(|c| (c.id.as_str(), c.kind))
+                .collect::<Vec<_>>(),
             [("kuro", Kind::Cat), ("plu", Kind::Vrm)]
         );
-        assert_eq!(found[1].model.as_deref(), Some(folder.join("plu.vrm").as_path()));
+        assert_eq!(
+            found[1].model.as_deref(),
+            Some(folder.join("plu.vrm").as_path())
+        );
         assert_eq!(missing, [("donny".to_owned(), folder.join("donny.vrm"))]);
         assert_eq!(read_model(&folder.join("plu.vrm")).expect("read").len(), 20);
         let _ = std::fs::remove_dir_all(folder);

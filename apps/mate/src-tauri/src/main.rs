@@ -13,6 +13,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 // Elsewhere only the pure modules build, for their tests.
 #![cfg_attr(not(windows), allow(dead_code))]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod alarms;
 mod characters;
@@ -79,6 +80,9 @@ mod tests {
         );
         assert_eq!(dock_pid(args(&["muelle-mate.exe"])), None);
         assert_eq!(dock_pid(args(&["muelle-mate.exe", "--dock-pid"])), None);
-        assert_eq!(dock_pid(args(&["muelle-mate.exe", "--dock-pid", "x"])), None);
+        assert_eq!(
+            dock_pid(args(&["muelle-mate.exe", "--dock-pid", "x"])),
+            None
+        );
     }
 }

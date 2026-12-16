@@ -65,7 +65,11 @@ fn pointer(app: &AppHandle) {
     loop {
         let rate = {
             let mut inner = mate.lock();
-            while !inner.slots.iter().any(|slot| slot.ready && slot.on_screen()) {
+            while !inner
+                .slots
+                .iter()
+                .any(|slot| slot.ready && slot.on_screen())
+            {
                 // Asleep until a companion shows; then the pointer is new.
                 last = None;
                 inner = mate.wait(inner);
@@ -90,7 +94,7 @@ fn pointer(app: &AppHandle) {
                 }
             }
         }
-        if rate <= 30 || tick % 2 == 0 {
+        if rate <= 30 || tick.is_multiple_of(2) {
             app::poll_follows(app, &mate, &mut looks);
         }
         tick = tick.wrapping_add(1);
@@ -170,14 +174,21 @@ fn seconds(app: &AppHandle) {
                     events.push((slot.label.clone(), MAXIMIZED, Value::Bool(maximized)));
                 }
             }
-            for slot in inner.slots.iter().filter(|slot| slot.ready && slot.on_screen()) {
+            for slot in inner
+                .slots
+                .iter()
+                .filter(|slot| slot.ready && slot.on_screen())
+            {
                 events.push((slot.label.clone(), IDLE, json!(idle)));
             }
             // Alarms go to the first companion out, once it listens.
-            inner
-                .alarms
-                .retain(|(at, _)| at.elapsed() < ALARM_PATIENCE);
-            if let Some(first) = inner.slots.iter().filter(|slot| slot.ready).min_by_key(|slot| slot.index) {
+            inner.alarms.retain(|(at, _)| at.elapsed() < ALARM_PATIENCE);
+            if let Some(first) = inner
+                .slots
+                .iter()
+                .filter(|slot| slot.ready)
+                .min_by_key(|slot| slot.index)
+            {
                 for (_, label) in inner.alarms.drain(..) {
                     events.push((first.label.clone(), ALARM, json!({ "label": label })));
                 }

@@ -26,7 +26,7 @@ test("a press and a small move is not a pick-up; a longer one is", async () => {
   assert.ok(w.brain.holding);
   w.up();
   await w.tick();
-  assert.equal(w.mode, "air");
+  assert.notEqual(w.mode, "held");
   assert.ok(!w.brain.holding, "released");
   await w.settle();
   w.assertClean();

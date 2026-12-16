@@ -7,14 +7,17 @@ use windows::{
             CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
         },
         UI::WindowsAndMessaging::{
-            FindWindowW, PostMessageW, RegisterWindowMessageW, SPI_SETDESKWALLPAPER,
-            WM_SETTINGCHANGE,
+            FindWindowExW, FindWindowW, HWND_MESSAGE, PostMessageW, RegisterWindowMessageW,
+            SPI_SETDESKWALLPAPER, WM_SETTINGCHANGE,
         },
     },
     core::{Owned, PCWSTR, w},
 };
 
 pub const DOCK_WINDOW_CLASS: PCWSTR = w!("MuelleWindow");
+/// Class of the desktop companions' (`muelle-mate.exe`) message-only window,
+/// which also hears `CONFIG_CHANGED`.
+pub const MATE_WINDOW_CLASS: PCWSTR = w!("MuelleMateWindow");
 /// Name of the registered window message meaning "the configuration file changed".
 pub const CONFIG_CHANGED: PCWSTR = w!("Muelle.ConfigChanged");
 /// A direct selection in Settings requests a finite preview after reloading.
@@ -30,8 +33,16 @@ pub fn is_running() -> bool {
     unsafe { FindWindowW(DOCK_WINDOW_CLASS, None).is_ok() }
 }
 
-/// Tells the dock, if it is running, to reload its configuration. A window
-/// message instead of a file watcher: the dock spends nothing while idle.
+/// `true` if the desktop companions are running in this session.
+#[must_use]
+pub fn mate_is_running() -> bool {
+    // SAFETY: Read-only lookup among message-only windows.
+    unsafe { FindWindowExW(Some(HWND_MESSAGE), None, MATE_WINDOW_CLASS, None).is_ok() }
+}
+
+/// Tells the dock and the desktop companions, if they are running, to
+/// reload the configuration. A window message instead of a file watcher:
+/// they spend nothing while idle.
 pub fn notify_config_changed() {
     notify_config_changed_with_preview(false);
 }
@@ -39,16 +50,20 @@ pub fn notify_config_changed() {
 /// Like `notify_config_changed`, with an explicit selection preview. No
 /// character or pointer crosses processes; the saved config stays authoritative.
 pub fn notify_config_changed_with_preview(preview_mascot: bool) {
-    // SAFETY: Looks up a window and posts a message without associated data.
+    // SAFETY: Looks up windows and posts a message without associated data.
     unsafe {
+        let message = RegisterWindowMessageW(CONFIG_CHANGED);
         if let Ok(dock) = FindWindowW(DOCK_WINDOW_CLASS, None) {
-            let message = RegisterWindowMessageW(CONFIG_CHANGED);
             let _ = PostMessageW(
                 Some(dock),
                 message,
                 WPARAM(if preview_mascot { PREVIEW_MASCOT } else { 0 }),
                 LPARAM(0),
             );
+        }
+        // The preview is the Dock's mascot only.
+        if let Ok(mate) = FindWindowExW(Some(HWND_MESSAGE), None, MATE_WINDOW_CLASS, None) {
+            let _ = PostMessageW(Some(mate), message, WPARAM(0), LPARAM(0));
         }
     }
 }

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What a companion window may do: listen for the events the mate process sends it. Its own commands need no permission.",
+  "windows": ["mate-*"],
+  "permissions": ["core:event:default"]
+}

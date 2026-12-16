@@ -93,7 +93,10 @@ pub fn ledges(stack: &[Stacked], work: &[Rect]) -> Vec<Ledge> {
         }
         // Somewhere she has room above: below a work area's top edge.
         let mut kept: Vec<(i32, i32)> = Vec::new();
-        for area in work.iter().filter(|area| area.top < top && top < area.bottom) {
+        for area in work
+            .iter()
+            .filter(|area| area.top < top && top < area.bottom)
+        {
             for &(left, right) in &pieces {
                 let (left, right) = (left.max(area.left), right.min(area.right));
                 if right > left {

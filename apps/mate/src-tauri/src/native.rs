@@ -30,12 +30,12 @@ use windows::{
                 GWL_EXSTYLE, GetForegroundWindow, GetMessageW, GetWindowLongW,
                 GetWindowThreadProcessId, HWND_MESSAGE, HWND_TOPMOST, IsWindow, IsWindowVisible,
                 MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW,
-                RegisterClassW, RegisterWindowMessageW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-                SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, STYLESTRUCT,
+                RegisterClassW, RegisterWindowMessageW, STYLESTRUCT, SWP_FRAMECHANGED,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
                 SetForegroundWindow, SetWindowLongW, SetWindowPos, TPM_NONOTIFY, TPM_RETURNCMD,
                 TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_EX_STYLE, WINDOW_STYLE, WINDOWPOS,
-                WM_ACTIVATE, WM_APP, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_NULL,
-                WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_APPWINDOW,
+                WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCDESTROY,
+                WM_NULL, WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_APPWINDOW,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
@@ -43,10 +43,7 @@ use windows::{
     core::{HSTRING, Owned, PCSTR, PCWSTR, w},
 };
 
-use crate::{
-    desktop,
-    menu::{self, Choice},
-};
+use crate::{desktop, menu};
 
 /// Named per Windows session, like the Dock's own objects.
 const INSTANCE_MUTEX: PCWSTR = w!("Local\\Muelle.Mate");
@@ -65,6 +62,7 @@ const KEEP: WINDOW_EX_STYLE = WINDOW_EX_STYLE(WS_EX_NOACTIVATE.0 | WS_EX_TOOLWIN
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static CONFIG_CHANGED: AtomicU32 = AtomicU32::new(0);
 static MENU_OWNER: AtomicIsize = AtomicIsize::new(0);
+static LISTENER: AtomicIsize = AtomicIsize::new(0);
 /// The last window in front that is not a companion, kept by the pointer
 /// thread while companions are on screen.
 static LAST_FRONT: AtomicIsize = AtomicIsize::new(0);
@@ -92,8 +90,8 @@ pub struct Dock(isize);
 impl Dock {
     /// `None` if the process is gone (or not ours to watch).
     pub fn open(pid: u32) -> Option<Self> {
-        // SAFETY: Opens a handle with the sole right to wait on it; `wait`
-        // closes it.
+        // SAFETY: Opens a handle with the sole right to wait on it;
+        // `exit_with` closes it.
         match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
             Ok(process) => Some(Self(process.0 as isize)),
             Err(error) => {
@@ -115,6 +113,7 @@ impl Dock {
                     let process = Owned::new(HANDLE(process as *mut _));
                     WaitForSingleObject(*process, INFINITE);
                 }
+                stop_listening();
                 app.exit(0);
             });
         if let Err(error) = spawned {
@@ -189,12 +188,31 @@ fn listen() -> windows::core::Result<()> {
             None,
         )?;
         MENU_OWNER.store(owner.0 as isize, Ordering::Relaxed);
+        LISTENER.store(listener.0 as isize, Ordering::Relaxed);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             DispatchMessageW(&msg);
         }
     }
     Ok(())
+}
+
+/// Takes the `MuelleMateWindow` away as this process starts to exit, so a
+/// Dock starting meanwhile (restarted, or companions turned on again) does
+/// not take it for companions still running.
+pub fn stop_listening() {
+    let listener = LISTENER.swap(0, Ordering::Relaxed);
+    if listener != 0 {
+        // SAFETY: Posts to our own window; its thread destroys it.
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(listener as *mut _)),
+                WM_CLOSE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
 }
 
 unsafe extern "system" fn window_proc(
@@ -281,18 +299,21 @@ fn show_menu(app: &AppHandle, owner: HWND, index: usize, at: (i32, i32)) {
         );
         let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(popup);
-        let chosen = usize::try_from(chosen.0).ok().and_then(menu::choice);
-        // Settings takes the focus itself; otherwise it goes back.
-        if chosen != Some(Choice::Settings)
-            && GetForegroundWindow() == owner
-            && !previous.is_invalid()
-        {
+        (
+            usize::try_from(chosen.0).ok().and_then(menu::choice),
+            previous,
+        )
+    };
+    let (chosen, previous) = chosen;
+    // Settings, once started, takes the focus itself; otherwise it goes
+    // back to where it was.
+    let handed_over = chosen.is_some_and(|choice| crate::app::menu_choice(app, index, choice, at));
+    // SAFETY: Reads the foreground window and gives the focus back from our
+    // own (invisible) window.
+    unsafe {
+        if !handed_over && GetForegroundWindow() == owner && !previous.is_invalid() {
             let _ = SetForegroundWindow(previous);
         }
-        chosen
-    };
-    if let Some(choice) = chosen {
-        crate::app::menu_choice(app, index, choice, at);
     }
 }
 
@@ -344,9 +365,7 @@ fn apply_theme(dark: bool) {
                 std::mem::transmute::<unsafe extern "system" fn() -> isize, SetPreferredAppMode>(
                     set,
                 ),
-                std::mem::transmute::<unsafe extern "system" fn() -> isize, FlushMenuThemes>(
-                    flush,
-                ),
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, FlushMenuThemes>(flush),
             ))
         }
     });
@@ -424,7 +443,8 @@ unsafe extern "system" fn companion_proc(
                     LAST_FRONT.load(Ordering::Relaxed)
                 };
                 if back != 0 {
-                    let _ = PostMessageW(Some(window), WM_GIVE_BACK, WPARAM(back as usize), LPARAM(0));
+                    let _ =
+                        PostMessageW(Some(window), WM_GIVE_BACK, WPARAM(back as usize), LPARAM(0));
                 }
             }
             WM_GIVE_BACK => {

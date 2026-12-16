@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"What a companion window may do: listen for the events the mate process sends it. Its own commands need no permission.","local":true,"windows":["mate-*"],"permissions":["core:event:default"]}}

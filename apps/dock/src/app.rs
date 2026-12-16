@@ -29,6 +29,7 @@ mod feedback;
 mod groups;
 mod input;
 mod lifecycle;
+mod mate;
 mod menus;
 mod mirrors;
 mod preferences;

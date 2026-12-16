@@ -124,7 +124,9 @@ impl Mate {
     }
 
     pub fn wait<'a>(&self, guard: MutexGuard<'a, Inner>) -> MutexGuard<'a, Inner> {
-        self.wake.wait(guard).unwrap_or_else(PoisonError::into_inner)
+        self.wake
+            .wait(guard)
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -299,7 +301,11 @@ fn sync_windows(app: &AppHandle) {
         });
         let mut opening = Vec::new();
         for character in wanted {
-            if inner.slots.iter().any(|slot| slot.character.id == character.id) {
+            if inner
+                .slots
+                .iter()
+                .any(|slot| slot.character.id == character.id)
+            {
                 continue;
             }
             // A window just closed may still hold its label for a moment.
@@ -336,7 +342,10 @@ fn sync_windows(app: &AppHandle) {
                 let _ = window.destroy();
             }
             (Err(error), _) => {
-                log(&format!("no se pudo abrir la ventana de {}: {error}", character.id));
+                log(&format!(
+                    "no se pudo abrir la ventana de {}: {error}",
+                    character.id
+                ));
                 inner
                     .slots
                     .retain(|slot| !(slot.index == index && slot.character.id == character.id));
@@ -390,6 +399,7 @@ pub fn reload(app: &AppHandle) {
     };
     if !config.companions {
         log("desactivados; se cierran");
+        native::stop_listening();
         flush_places(app, true);
         app.exit(0);
         return;
@@ -421,7 +431,10 @@ pub fn flush_places(app: &AppHandle, now: bool) {
     let mate = app.state::<Mate>();
     let snapshot = {
         let mut inner = mate.lock();
-        let due = now || inner.places_saved.is_none_or(|at| at.elapsed() >= SAVE_EVERY);
+        let due = now
+            || inner
+                .places_saved
+                .is_none_or(|at| at.elapsed() >= SAVE_EVERY);
         if !inner.places_dirty || !due {
             return;
         }
@@ -446,8 +459,9 @@ pub fn spanish(app: &AppHandle) -> bool {
     }
 }
 
-/// Does what was chosen in companion `index`'s menu.
-pub fn menu_choice(app: &AppHandle, index: usize, choice: Choice, at: (i32, i32)) {
+/// Does what was chosen in companion `index`'s menu. `true` when another
+/// program (Settings) now takes the focus.
+pub fn menu_choice(app: &AppHandle, index: usize, choice: Choice, at: (i32, i32)) -> bool {
     match choice {
         Choice::Tell(command) => {
             let label = app
@@ -460,15 +474,19 @@ pub fn menu_choice(app: &AppHandle, index: usize, choice: Choice, at: (i32, i32)
             if let Some(label) = label {
                 emit(app, &label, COMMAND, command);
             }
+            false
         }
         Choice::Settings => open_settings(at),
-        Choice::PutAway => put_away(),
+        Choice::PutAway => {
+            put_away();
+            false
+        }
     }
 }
 
 /// Settings, open at the companions section on her screen, started from
-/// this program's folder as the Dock starts it.
-fn open_settings(at: (i32, i32)) {
+/// this program's folder as the Dock starts it. `true` once started.
+fn open_settings(at: (i32, i32)) -> bool {
     let started = env::current_exe().and_then(|exe| {
         Command::new(exe.with_file_name("muelle-settings.exe"))
             .args(["--section", "companions"])
@@ -476,8 +494,14 @@ fn open_settings(at: (i32, i32)) {
             .spawn()
     });
     match started {
-        Ok(child) => native::allow_foreground(child.id()),
-        Err(error) => log(&format!("no se pudo abrir Ajustes: {error}")),
+        Ok(child) => {
+            native::allow_foreground(child.id());
+            true
+        }
+        Err(error) => {
+            log(&format!("no se pudo abrir Ajustes: {error}"));
+            false
+        }
     }
 }
 
@@ -494,7 +518,11 @@ fn put_away() {
 
 /// Looks at the windows the companions on screen follow and tells each one
 /// whose ledge moved or went away. Called by the pointer thread at ~30 Hz.
-pub fn poll_follows(app: &AppHandle, mate: &Mate, looks: &mut Vec<(usize, isize, i32, Option<Option<Ledge>>)>) {
+pub fn poll_follows(
+    app: &AppHandle,
+    mate: &Mate,
+    looks: &mut Vec<(usize, isize, i32, Option<Option<Ledge>>)>,
+) {
     looks.clear();
     looks.extend(
         mate.lock()
@@ -529,7 +557,11 @@ pub fn poll_follows(app: &AppHandle, mate: &Mate, looks: &mut Vec<(usize, isize,
                 continue;
             };
             // Followed another window (or none) meanwhile.
-            if slot.follow.as_ref().is_none_or(|follow| follow.window != window) {
+            if slot
+                .follow
+                .as_ref()
+                .is_none_or(|follow| follow.window != window)
+            {
                 continue;
             }
             if now.is_none() {
@@ -552,28 +584,38 @@ pub fn poll_follows(app: &AppHandle, mate: &Mate, looks: &mut Vec<(usize, isize,
 
 #[tauri::command]
 fn init(webview: WebviewWindow, mate: State<'_, Mate>) -> Result<MateInit, String> {
-    let mut inner = mate.lock();
-    let settings = settings_of(&inner.config);
-    let inner = &mut *inner;
-    let slot = inner
-        .slots
-        .iter_mut()
-        .find(|slot| slot.label == webview.label())
-        .ok_or("ventana desconocida")?;
-    // A (re)loaded page listens afresh: send it the current state again.
-    slot.ready = true;
-    slot.fullscreen = None;
-    slot.maximized = None;
-    Ok(MateInit {
-        index: slot.index,
-        character: CharacterInfo {
-            id: slot.character.id.clone(),
-            kind: slot.character.kind,
-            name: slot.character.name.clone(),
-        },
-        settings,
-        place: inner.places.places.get(&slot.character.id).copied(),
-    })
+    let (init, was_catching) = {
+        let mut inner = mate.lock();
+        let settings = settings_of(&inner.config);
+        let inner = &mut *inner;
+        let slot = inner
+            .slots
+            .iter_mut()
+            .find(|slot| slot.label == webview.label())
+            .ok_or("ventana desconocida")?;
+        // A (re)loaded page starts afresh: it follows nothing, lets clicks
+        // through, and is sent the current state again.
+        slot.ready = true;
+        slot.fullscreen = None;
+        slot.maximized = None;
+        slot.follow = None;
+        let was_catching = std::mem::replace(&mut slot.catching, false);
+        let init = MateInit {
+            index: slot.index,
+            character: CharacterInfo {
+                id: slot.character.id.clone(),
+                kind: slot.character.kind,
+                name: slot.character.name.clone(),
+            },
+            settings,
+            place: inner.places.places.get(&slot.character.id).copied(),
+        };
+        (init, was_catching)
+    };
+    if was_catching {
+        let _ = webview.set_ignore_cursor_events(true);
+    }
+    Ok(init)
 }
 
 /// The character's model file, as raw bytes (an `ArrayBuffer` in the

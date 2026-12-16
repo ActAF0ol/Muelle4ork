@@ -439,6 +439,8 @@ pub fn run() -> Result<()> {
 
         app.schedule_backdrop_recovery();
         app.schedule_update();
+        // The desktop companions, in their own process.
+        super::mate::sync(app.config.companions);
         crate::search_worker::launch(app.config.search.enabled);
         app.sync_break_timer();
         app.sync_taskband();

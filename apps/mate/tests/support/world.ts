@@ -189,6 +189,13 @@ export class FakeDesktop implements Desktop {
     return out;
   }
 
+  /** A window's whole top edge, as the mate process reports a followed window (null when gone). */
+  edge(id: number): Ledge | null {
+    const w = this.windows.find((x) => x.id === id);
+    if (!w || w.minimized || w.w < 80) return null;
+    return { window: id, left: w.x, right: w.x + w.w, top: w.y };
+  }
+
   surfaces(): Promise<Surfaces> {
     this.surfaceCalls += 1;
     this.pending += 1;
@@ -216,11 +223,14 @@ export class FakeDesktop implements Desktop {
     this.following = window;
     this.followAt = at;
     this.follows.push(window);
-    // Like the mate process: following a window that is already gone (closed or
-    // minimized since the last surfaces) reports it gone right away.
+    // Like the mate process, the first look reports only news: a window that is
+    // already gone (closed or minimized since the last surfaces) or whose top
+    // is not where the companion thinks.
     if (window !== null) {
       queueMicrotask(() => {
-        if (this.following === window && !this.ledges().some((l) => l.window === window)) this.emit("ledge", null);
+        if (this.following !== window) return;
+        const edge = this.edge(window);
+        if (!edge || edge.top !== at) this.emit("ledge", edge);
       });
     }
   }
@@ -261,7 +271,9 @@ interface BrainInside {
   H: number;
   scale: number;
   plan: unknown[];
-  samples: unknown[];
+  sampleCount: number;
+  cursorVel: Point;
+  walkFast: boolean;
   clicks: unknown[];
   surfaces: Surfaces;
   swing: number;
@@ -486,19 +498,20 @@ export class World {
     if (!w) throw new Error(`no window ${id}`);
     return w;
   }
-  /** Reports the followed window's ledge, like the mate process does when it moves. */
+  /** Reports the followed window's whole top edge, like the mate process does when it changes. */
   reportLedge(): void {
     const id = this.desktop.following;
     if (id === null) return;
+    this.desktop.emit("ledge", this.desktop.edge(id));
+  }
+  /** Reports only the visible piece under her instead (a bridge could do that too). */
+  reportPiece(): void {
+    const id = this.desktop.following;
+    if (id === null) return;
     const pieces = this.desktop.ledges().filter((l) => l.window === id);
-    if (!pieces.length) {
-      this.desktop.emit("ledge", null);
-      return;
-    }
-    // The piece under her (or the nearest one).
     const x = this.pos.x;
     pieces.sort((a, b) => dist(a, x) - dist(b, x));
-    this.desktop.emit("ledge", { ...pieces[0] });
+    this.desktop.emit("ledge", pieces[0] ? { ...pieces[0] } : null);
   }
   moveWindow(id: number, dx: number, dy: number): void {
     const w = this.window(id);
@@ -586,7 +599,7 @@ export class World {
         if (!over) bad(`flying off the screens at ${fmt(i.pos)}`);
       }
     }
-    if (i.samples.length > 64) bad(`${i.samples.length} pointer samples kept`);
+    if (i.sampleCount > 64) bad(`${i.sampleCount} pointer samples kept`);
     if (i.clicks.length > 12) bad(`${i.clicks.length} clicks kept`);
     if (i.plan.length > 6) bad(`plan of ${i.plan.length} steps`);
   }

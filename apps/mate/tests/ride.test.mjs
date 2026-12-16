@@ -54,9 +54,13 @@ test("a window covering part of the ledge does not drag her", async () => {
   const w = await onWindow();
   const x = w.pos.x;
   w.desktop.windows.unshift({ id: 9, x: 0, y: 400, w: 450, h: 400 });
+  // Whether the bridge reports the whole edge or only the visible piece, she stays.
   w.reportLedge();
   await w.tick();
   assert.ok(Math.abs(w.pos.x - x) < 1, `stays at ${x} (now ${w.pos.x})`);
+  w.reportPiece();
+  await w.tick();
+  assert.ok(Math.abs(w.pos.x - x) < 1, `stays at ${x} with a piece (now ${w.pos.x})`);
   w.assertClean();
 });
 

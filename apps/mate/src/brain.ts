@@ -6,9 +6,28 @@ import { restingMotion, type Body, type Gesture, type Motion, type Mood, type Po
 import type { CompanionSettings, Desktop, Ledge, Screen, Surfaces } from "./desktop";
 import type { Effects } from "./fx";
 
+/** The part of a window's top edge she can use (visible, on a screen, not at its very top). */
+interface Spot {
+  window: number;
+  left: number;
+  right: number;
+  top: number;
+  /** The top of the work area of the screen it is on. */
+  roof: number;
+}
+
 type Support =
   | { kind: "floor"; screen: number; left: number; right: number; top: number }
-  | { kind: "ledge"; window: number; left: number; right: number; top: number };
+  | {
+      kind: "ledge";
+      window: number;
+      left: number;
+      right: number;
+      top: number;
+      /** The window's top edge as last reported, to tell a move from a resize. */
+      edgeLeft: number;
+      edgeRight: number;
+    };
 
 type Mode =
   | "idle" // standing on a support, thinking about what to do next
@@ -23,17 +42,13 @@ type Mode =
   | "tucked"
   | "hidden";
 
+type TuckReason = "maximized" | "asked";
+
 type Step =
   | { kind: "walk"; x: number; fast?: boolean }
   | { kind: "jump"; to: Point; ledge: Ledge | null }
-  | { kind: "tuck"; side: -1 | 1 }
+  | { kind: "tuck"; side: -1 | 1; reason: TuckReason }
   | { kind: "sit" };
-
-interface Sample {
-  t: number;
-  x: number;
-  y: number;
-}
 
 /** Shares of the character's height. */
 const WINDOW_WIDTH = 0.95;
@@ -43,8 +58,19 @@ const ANCHOR_Y = 1.3; // of the character height
 const GRAVITY = 6.5; // character heights per second squared
 const WALK_SPEED = 0.72;
 const STRIDE = 0.95; // distance per walk cycle
+/** A drop with the feet this far inside a window's top still puts her on it. */
+const DROP_REACH = 0.3;
+/** Falling, a ledge passed by this much in one frame still catches her. */
+const LAND_TOLERANCE = 0.06;
+/** Below this release speed (heights per second) a drop onto a window sits her on its edge. */
+const GENTLE_DROP = 1.2;
+/** How strongly the pointer's acceleration swings a held character. */
+const SWING_GAIN = 0.3;
+/** Pointer samples kept (a ring), enough for the 0.12 s speed window at any feed rate. */
+const SAMPLES = 24;
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const finite = (...values: number[]) => values.every(Number.isFinite);
 const pick = <T,>(items: [T, number][]): T => {
   const total = items.reduce((s, [, w]) => s + w, 0);
   let r = Math.random() * total;
@@ -58,8 +84,14 @@ const pick = <T,>(items: [T, number][]): T => {
 export class Brain {
   private settings: CompanionSettings;
   private surfaces: Surfaces = { screens: [], ledges: [] };
+  /** The usable ledges, rebuilt when the surfaces or her size change. */
+  private spots: Spot[] = [];
   private surfacesAt = -10;
   private refreshing = false;
+  private refreshStarted = -10;
+  private refreshSeq = 0;
+  /** When the followed window last reported its edge, and what it said. */
+  private liveLedge: { ledge: Ledge; at: number } | null = null;
 
   private pos: Point = { x: 0, y: 0 };
   private vel: Point = { x: 0, y: 0 };
@@ -67,27 +99,37 @@ export class Brain {
   private mode: Mode = "idle";
   private modeTime = 0;
   private time = 0;
+  private lastDt = 1 / 30;
+  private started = false;
   private ideaIn = 2;
   private plan: Step[] = [];
   private walkTo = 0;
   private walkFast = false;
   private jumpTarget: { to: Point; ledge: Ledge | null } | null = null;
   private tuckSide: -1 | 1 = 1;
+  private tuckReason: TuckReason = "asked";
   private beforeHidden: Mode = "idle";
   private maximized = false;
+  /** A gentle drop by the pointer: sit on the window she lands on. */
+  private placedByHand = false;
+  private sitAfterLanding = false;
 
   /** Character height and window layout, physical pixels. */
   private H = 300;
   private scale = 1;
+  private layoutScreen = -1;
   private win = { x: 0, y: 0, w: 0, h: 0 };
   private placed = { x: NaN, y: NaN };
 
   private readonly motion: Motion = restingMotion();
+  private readonly lookAt: Point = { x: 0, y: 0 };
+  private readonly headAt = { x: 0, y: 0, r: 0 };
   private facing = 0;
   private walkPhase = 0;
   private crouch = 0;
   private swing = 0;
   private swingVel = 0;
+  private gripVel = 0;
   private gestureName: Gesture = "none";
   private gestureAt = 0;
   private gestureUntil = 0;
@@ -95,17 +137,26 @@ export class Brain {
   private moodUntil = 0;
 
   // Pointer.
-  private cursor: Point = { x: -1e6, y: -1e6 };
-  private cursorVel: Point = { x: 0, y: 0 };
-  private samples: Sample[] = [];
+  private readonly cursor: Point = { x: -1e6, y: -1e6 };
+  private readonly cursorVel: Point = { x: 0, y: 0 };
+  private readonly sampleT = new Float64Array(SAMPLES);
+  private readonly sampleX = new Float64Array(SAMPLES);
+  private readonly sampleY = new Float64Array(SAMPLES);
+  private sampleHead = 0;
+  private sampleCount = 0;
+  private samplesNew = false;
   private cursorMovedAt = -100;
+  /** Wiggling: the last horizontal and vertical directions and when one turned. */
+  private wiggleX = 0;
+  private wiggleY = 0;
+  private turnedAt = -100;
   private lastNearAt = -1000;
   private excitement = 0;
   private chaseTime = 0;
   private chaseCooldown = 0;
   private reachCooldown = 0;
   private hopCooldown = 0;
-  private grabOffset: Point = { x: 0, y: 0 };
+  private readonly grabOffset: Point = { x: 0, y: 0 };
   private pressed: { at: Point; time: number } | null = null;
   private clicks: number[] = [];
   private lastClickAt = -10;
@@ -117,9 +168,14 @@ export class Brain {
   private heartIn = 0;
   private zIn = 0;
   private idleSeconds = 0;
+  private napAt = -10;
+  private noNapUntil = 0;
   private bubbleUntil = -10;
   private bubbleText: [string, string | null] | null = null;
+  /** An alarm that went off while she was hidden, shown when she is back. */
+  private pendingAlarm: { label: string; at: number } | null = null;
   private lastSave = -100;
+  private saved: { screen: number; across: number } | null = null;
 
   constructor(
     private readonly body: Body,
@@ -129,16 +185,15 @@ export class Brain {
     private readonly index: number,
   ) {
     this.settings = settings;
+    // The bridge replays the latest state events as soon as a handler is
+    // added, so these may run right here, before start().
     desktop.on("cursor", (p, buttons) => this.onCursor(p, buttons));
     desktop.on("idle", (s) => this.onIdle(s));
     desktop.on("ledge", (l) => this.onLedge(l));
     desktop.on("fullscreen", (c) => this.onFullscreen(c));
     desktop.on("maximized", (c) => this.onMaximized(c));
     desktop.on("alarm", (a) => this.onAlarm(a.label));
-    desktop.on("settings", (s) => {
-      this.settings = s;
-      this.relayout();
-    });
+    desktop.on("settings", (s) => this.onSettings(s));
     desktop.on("command", (c) => this.onCommand(c));
   }
 
@@ -147,23 +202,36 @@ export class Brain {
   async start(saved: { screen: number; across: number } | null): Promise<void> {
     await this.refresh(true);
     const screens = this.surfaces.screens;
-    const s = screens[saved && saved.screen < screens.length ? saved.screen : 0] ?? fallbackScreen();
-    const across = saved ? saved.across : 0.62 + 0.12 * this.index;
+    const index = saved && Number.isInteger(saved.screen) && saved.screen >= 0 && saved.screen < screens.length ? saved.screen : 0;
+    const s = screens[index] ?? fallbackScreen();
+    const across = clamp(saved && Number.isFinite(saved.across) ? saved.across : 0.62 + 0.12 * this.index, 0, 1);
     this.relayout(s);
     const floor = this.floorOf(screens.indexOf(s));
-    this.pos = { x: clamp(s.work.left + across * (s.work.right - s.work.left), floor.left, floor.right), y: s.work.top };
+    this.pos.x = clamp(s.work.left + across * (s.work.right - s.work.left), floor.left, floor.right);
+    this.pos.y = s.work.top;
     // Drop in from the top of the screen.
     this.setSupport(null);
+    this.plan = [];
+    this.vel.x = 0;
+    this.vel.y = 0;
+    this.saved = { screen: index, across };
+    this.started = true;
+    if (this.mode === "hidden") {
+      // A full-screen app was already up: drop in once it is gone.
+      this.beforeHidden = "air";
+      return;
+    }
     this.enter("air");
-    this.vel = { x: 0, y: 0 };
     this.mood("surprised", 0.6);
   }
 
+  /** Index of the nearest screen to a point. */
   private screenAt(x: number, y?: number): number {
     const screens = this.surfaces.screens;
     let best = 0;
     let bestD = Infinity;
-    screens.forEach((s, i) => {
+    for (let i = 0; i < screens.length; i++) {
+      const s = screens[i];
       const dx = x < s.bounds.left ? s.bounds.left - x : x > s.bounds.right ? x - s.bounds.right : 0;
       const dy = y === undefined ? 0 : y < s.bounds.top ? s.bounds.top - y : y > s.bounds.bottom ? y - s.bounds.bottom : 0;
       const d = dx + dy;
@@ -171,14 +239,42 @@ export class Brain {
         bestD = d;
         best = i;
       }
-    });
+    }
     return best;
   }
 
+  /** Index of the screen holding a point, or -1. */
+  private screenHolding(x: number, y: number): number {
+    const screens = this.surfaces.screens;
+    for (let i = 0; i < screens.length; i++) {
+      const b = screens[i].bounds;
+      if (x >= b.left && x < b.right && y >= b.top && y <= b.bottom) return i;
+    }
+    return -1;
+  }
+
+  /** Like `screenHolding`, but a point above a screen (a high throw) counts as on it. */
+  private screenUnder(x: number, y: number): number {
+    const held = this.screenHolding(x, y);
+    if (held >= 0) return held;
+    const screens = this.surfaces.screens;
+    for (let i = 0; i < screens.length; i++) {
+      const b = screens[i].bounds;
+      if (x >= b.left && x < b.right && y < b.top && y >= b.top - this.H * 2) return i;
+    }
+    return -1;
+  }
+
+  private sizeOn(s: Screen): number {
+    return Math.max(40, Math.round((s.work.bottom - s.work.top) * clamp(this.settings.size, 0.12, 0.85)));
+  }
+
   private relayout(screen?: Screen): void {
-    const s = screen ?? this.surfaces.screens[this.screenAt(this.pos.x, this.pos.y)] ?? fallbackScreen();
+    const index = screen ? this.surfaces.screens.indexOf(screen) : this.windowScreen();
+    const s = screen ?? this.surfaces.screens[index] ?? fallbackScreen();
+    this.layoutScreen = index;
     this.scale = s.scale;
-    this.H = Math.round((s.work.bottom - s.work.top) * clamp(this.settings.size, 0.12, 0.85));
+    this.H = this.sizeOn(s);
     this.win.w = Math.round(this.H * WINDOW_WIDTH);
     this.win.h = Math.round(this.H * WINDOW_HEIGHT);
     const k = 1 / this.scale;
@@ -192,31 +288,193 @@ export class Brain {
       this.scale,
     );
     this.fx.setScale(this.H * k);
-    this.placed = { x: NaN, y: NaN };
+    this.placed.x = NaN;
+    this.placed.y = NaN;
+    // Margins and usable ledges depend on her size.
+    this.rebuildSpots();
+    this.refitSupport();
+  }
+
+  /**
+   * The screen the window is mostly on, which is the one Windows takes the
+   * window's scale from: the window's middle, a little above the anchor.
+   */
+  private windowScreen(): number {
+    const x = this.pos.x + this.win.w * (0.5 - ANCHOR_X);
+    const y = this.pos.y + this.H * (WINDOW_HEIGHT / 2 - ANCHOR_Y);
+    const held = this.screenHolding(x, y);
+    return held >= 0 ? held : this.screenAt(x, y);
+  }
+
+  /** Relayouts when her window moved onto a screen with another size or scale. */
+  private relayoutIfScreenChanged(): void {
+    const screens = this.surfaces.screens;
+    if (screens.length < 2) {
+      if (screens.length === 1 && (this.sizeOn(screens[0]) !== this.H || screens[0].scale !== this.scale)) this.relayout(screens[0]);
+      return;
+    }
+    const i = this.windowScreen();
+    if (i === this.layoutScreen) return;
+    // A little hysteresis, so a window on the seam does not flip back and forth.
+    const old = screens[this.layoutScreen];
+    if (old) {
+      const x = this.pos.x + this.win.w * (0.5 - ANCHOR_X);
+      const y = this.pos.y + this.H * (WINDOW_HEIGHT / 2 - ANCHOR_Y);
+      const m = this.H * 0.08;
+      const b = old.bounds;
+      if (x > b.left - m && x < b.right + m && y > b.top - m && y < b.bottom + m) return;
+    }
+    const s = screens[i];
+    if (this.sizeOn(s) !== this.H || s.scale !== this.scale) this.relayout(s);
+    else this.layoutScreen = i;
   }
 
   private async refresh(force = false): Promise<void> {
-    if (this.refreshing || (!force && this.time - this.surfacesAt < 1.5)) return;
+    // A call the bridge never answers must not stop all later ones.
+    if (this.refreshing && this.time - this.refreshStarted < 5) return;
+    if (!force && this.time - this.surfacesAt < (this.mode === "air" || this.mode === "crouch" ? 0.3 : 1.5)) return;
     this.refreshing = true;
+    this.refreshStarted = this.time;
+    const seq = ++this.refreshSeq;
+    const askedAt = this.time;
     try {
-      this.surfaces = await this.desktop.surfaces();
+      const fresh = await this.desktop.surfaces();
+      if (seq !== this.refreshSeq) return;
+      this.apply(fresh, askedAt);
       this.surfacesAt = this.time;
     } catch {
-      // Keep the last surfaces.
+      // Keep the last surfaces; try again later.
+      this.surfacesAt = this.time;
     } finally {
-      this.refreshing = false;
+      if (seq === this.refreshSeq) this.refreshing = false;
+    }
+  }
+
+  /** Takes new surfaces, keeping the last screens if the new ones make no sense. */
+  private apply(fresh: Surfaces, askedAt: number): void {
+    const screens = (fresh?.screens ?? []).filter(
+      (s) =>
+        s &&
+        finite(s.bounds.left, s.bounds.top, s.bounds.right, s.bounds.bottom, s.work.left, s.work.top, s.work.right, s.work.bottom) &&
+        s.work.right - s.work.left >= 64 &&
+        s.work.bottom - s.work.top >= 64,
+    );
+    for (const s of screens) if (!(s.scale > 0 && s.scale < 16)) s.scale = 1;
+    const ledges = (fresh?.ledges ?? []).filter((l) => l && finite(l.left, l.right, l.top) && l.right > l.left);
+    // The followed window told us where it is since this was asked: that wins.
+    const live = this.liveLedge;
+    if (live && live.at > askedAt && this.support?.kind === "ledge" && live.ledge.window === this.support.window) {
+      for (let i = ledges.length - 1; i >= 0; i--) if (ledges[i].window === live.ledge.window) ledges.splice(i, 1);
+      ledges.push({ ...live.ledge });
+    }
+    const changed = screens.length > 0 && !sameScreens(screens, this.surfaces.screens);
+    this.surfaces = { screens: screens.length ? screens : this.surfaces.screens, ledges };
+    if (changed && this.started) this.screensChanged();
+    else this.rebuildSpots();
+  }
+
+  /** The usable pieces of the ledges: on a screen, below its top, above its floor, wide enough. */
+  private rebuildSpots(): void {
+    this.spots = [];
+    for (const l of this.surfaces.ledges) this.addSpots(l);
+  }
+
+  private addSpots(l: Ledge): void {
+    for (const s of this.surfaces.screens) {
+      const b = s.bounds;
+      if (l.top < b.top || l.top >= b.bottom) continue;
+      const left = Math.max(l.left, b.left);
+      const right = Math.min(l.right, b.right);
+      // Her head would be off the screen, or she would stand in the taskbar.
+      if (right - left < this.H * 0.3 || l.top < s.work.top + this.H * 0.35 || l.top > s.work.bottom - this.H * 0.1) continue;
+      this.spots.push({ window: l.window, left, right, top: l.top, roof: s.work.top });
+    }
+  }
+
+  /** The screens changed (a monitor came or went, a resolution, a taskbar): find her footing again. */
+  private screensChanged(): void {
+    this.relayoutIfScreenChanged();
+    this.rebuildSpots();
+    const s = this.support;
+    const onAScreen = this.screenUnder(this.pos.x, this.pos.y - 1) >= 0;
+    if (!onAScreen && this.mode !== "held") {
+      // Her screen went away: drop in again on the nearest one, at the same share of its width.
+      const i = this.screenAt(this.pos.x, this.pos.y);
+      const screen = this.surfaces.screens[i];
+      const floor = this.floorOf(i);
+      this.setSupport(null);
+      this.plan = [];
+      const across = this.saved?.across ?? 0.5;
+      this.pos.x = clamp(screen.work.left + across * (screen.work.right - screen.work.left), floor.left, floor.right);
+      this.pos.y = screen.work.top;
+      this.vel.x = 0;
+      this.vel.y = 0;
+      this.relayout(screen);
+      this.fall();
+      return;
+    }
+    if (s?.kind === "floor") {
+      const i = this.screenAt(this.pos.x, this.pos.y);
+      const floor = this.floorOf(i);
+      if (floor.top < this.pos.y - 1 || Math.abs(floor.top - this.pos.y) < this.H * 0.1 || this.mode === "tucked") {
+        // Higher (the Dock grew) or about the same: step onto it.
+        this.pos.y = floor.top;
+        this.setSupport(floor);
+        if (this.mode === "tucked") this.pos.x = this.tuckX(i);
+        else this.pos.x = clamp(this.pos.x, floor.left, floor.right);
+      } else if (floor.top > this.pos.y) {
+        // Lower (a taskbar hid): the floor dropped away.
+        this.setSupport(null);
+        this.fall();
+      }
     }
   }
 
   private floorOf(screen: number): Support & { kind: "floor" } {
     const s = this.surfaces.screens[screen] ?? fallbackScreen();
     const margin = this.H * 0.22;
-    return { kind: "floor", screen, left: s.work.left + margin, right: s.work.right - margin, top: s.work.bottom };
+    let left = s.work.left + margin;
+    let right = s.work.right - margin;
+    if (left > right) left = right = (s.work.left + s.work.right) / 2;
+    return { kind: "floor", screen: Math.max(0, screen), left, right, top: s.work.bottom };
   }
 
-  private ledgeSupport(l: Ledge): Support & { kind: "ledge" } {
+  private ledgeSupport(l: Spot, edge: { left: number; right: number } = l): Support & { kind: "ledge" } {
     const margin = this.H * 0.12;
-    return { kind: "ledge", window: l.window, left: l.left + margin, right: l.right - margin, top: l.top };
+    let left = l.left + margin;
+    let right = l.right - margin;
+    if (left > right) left = right = (l.left + l.right) / 2;
+    return { kind: "ledge", window: l.window, left, right, top: l.top, edgeLeft: edge.left, edgeRight: edge.right };
+  }
+
+  /** After a size change the margins differ: recompute her support and stay inside it. */
+  private refitSupport(): void {
+    const s = this.support;
+    if (!s) return;
+    if (s.kind === "floor") {
+      const f = this.floorOf(this.screenAt(this.pos.x, this.pos.y));
+      if (f.top === s.top) this.support = f;
+    } else {
+      const spot = this.spotOf(s.window, this.pos.x, s.top);
+      if (spot) this.support = this.ledgeSupport(spot, { left: s.edgeLeft, right: s.edgeRight });
+    }
+    const n = this.support!;
+    if (this.mode !== "held" && this.mode !== "air" && this.mode !== "tucked") this.pos.x = clamp(this.pos.x, n.left, n.right);
+  }
+
+  /** The usable piece of a window's ledge nearest to x (at a given top, if known). */
+  private spotOf(window: number, x: number, top?: number): Spot | null {
+    let best: Spot | null = null;
+    let bestD = Infinity;
+    for (const s of this.spots) {
+      if (s.window !== window || (top !== undefined && Math.abs(s.top - top) > 1)) continue;
+      const d = x < s.left ? s.left - x : x > s.right ? x - s.right : 0;
+      if (d < bestD) {
+        bestD = d;
+        best = s;
+      }
+    }
+    return best;
   }
 
   private setSupport(s: Support | null): void {
@@ -226,12 +484,25 @@ export class Brain {
       if (was?.kind !== "ledge" || was.window !== s.window) this.desktop.follow(s.window, s.top);
     } else if (was?.kind === "ledge") {
       this.desktop.follow(null, 0);
+      this.liveLedge = null;
     }
   }
 
   private enter(mode: Mode): void {
     this.mode = mode;
     this.modeTime = 0;
+  }
+
+  /** Lost her footing: fall from where she is. */
+  private fall(): void {
+    if (this.mode === "hidden") {
+      this.beforeHidden = "air";
+      return;
+    }
+    if (this.mode === "held") return;
+    this.vel.x = 0;
+    this.vel.y = Math.max(0, this.vel.y);
+    this.enter("air");
   }
 
   private gesture(name: Gesture, seconds: number): void {
@@ -248,77 +519,163 @@ export class Brain {
   // ---------------------------------------------------------------- events
 
   private onCursor(p: Point, buttons = -1): void {
+    if (!finite(p.x, p.y)) return;
     const now = this.time;
     if (buttons >= 0 && !(buttons & 1)) {
       // The button came up somewhere the window did not see it (it can move
       // out from under a fast drag): end the drag or the press here.
       if (this.mode === "held" && this.modeTime > 0.1) {
         this.pressed = null;
-        this.cursor = p;
+        this.cursor.x = p.x;
+        this.cursor.y = p.y;
+        this.addSample(now, p.x, p.y);
         this.drop();
         return;
       }
       if (this.pressed && now - this.pressed.time > 0.4) this.pressed = null;
     }
-    this.samples.push({ t: now, x: p.x, y: p.y });
-    while (this.samples.length > 2 && now - this.samples[0].t > 0.12) this.samples.shift();
+    this.addSample(now, p.x, p.y);
     if (p.x !== this.cursor.x || p.y !== this.cursor.y) this.cursorMovedAt = now;
-    this.cursor = p;
+    this.cursor.x = p.x;
+    this.cursor.y = p.y;
     if (this.pressed && this.mode !== "held") {
       const d = Math.hypot(p.x - this.pressed.at.x, p.y - this.pressed.at.y);
       if (d > 6 * this.scale) this.pickUp();
     }
   }
 
+  private addSample(t: number, x: number, y: number): void {
+    const i = this.sampleHead;
+    this.sampleT[i] = t;
+    this.sampleX[i] = x;
+    this.sampleY[i] = y;
+    this.sampleHead = (i + 1) % SAMPLES;
+    this.sampleCount = Math.min(SAMPLES, this.sampleCount + 1);
+    this.samplesNew = true;
+  }
+
+  /** The pointer's speed over about the last 0.12 s (zero if it was still). */
+  private pointerVelocity(out: Point): void {
+    const n = this.sampleCount;
+    out.x = 0;
+    out.y = 0;
+    if (n < 2) return;
+    const newest = (this.sampleHead - 1 + SAMPLES) % SAMPLES;
+    const t = this.sampleT[newest];
+    let oldest = newest;
+    for (let k = 1; k < n; k++) {
+      oldest = (newest - k + SAMPLES) % SAMPLES;
+      if (t - this.sampleT[oldest] > 0.12) break;
+    }
+    // Several reports can arrive within one frame (same time stamp).
+    const span = Math.max(t - this.sampleT[oldest], this.lastDt);
+    out.x = (this.sampleX[newest] - this.sampleX[oldest]) / span;
+    out.y = (this.sampleY[newest] - this.sampleY[oldest]) / span;
+  }
+
   private onIdle(seconds: number): void {
+    if (!Number.isFinite(seconds)) return;
     this.idleSeconds = seconds;
+    if (this.mode === "hidden") return;
+    // Input after she fell asleep wakes her; the click that chose "nap" in
+    // the menu came before it and does not.
+    if (this.mode === "nap" && seconds < 2 && this.time - seconds > this.napAt + 0.5) {
+      this.wake();
+      return;
+    }
     const napAfter = this.settings.napMinutes * 60;
-    if (napAfter > 0 && seconds >= napAfter && this.calm()) this.napNow();
-    if (seconds < 2 && this.mode === "nap") this.wake();
+    if (napAfter > 0 && seconds >= napAfter && this.calm() && this.time >= this.noNapUntil && this.bubbleUntil < this.time) this.napNow();
   }
 
   private onLedge(l: Ledge | null): void {
-    if (this.support?.kind !== "ledge") return;
-    if (!l) {
-      // The window closed, minimized or was covered: fall.
+    const s = this.support;
+    if (s?.kind !== "ledge") return;
+    if (l && (!finite(l.left, l.right, l.top) || l.window !== s.window)) return;
+    if (l) this.liveLedge = { ledge: { ...l }, at: this.time };
+    // Keep the landing spots in step with the followed window.
+    for (let i = this.surfaces.ledges.length - 1; i >= 0; i--) if (this.surfaces.ledges[i].window === s.window) this.surfaces.ledges.splice(i, 1);
+    for (let i = this.spots.length - 1; i >= 0; i--) if (this.spots[i].window === s.window) this.spots.splice(i, 1);
+    if (l) {
+      this.surfaces.ledges.push({ ...l });
+      this.addSpots(l);
+    }
+    // A move shifts both edges alike; a resize or a window in front moves one.
+    const dl = l ? l.left - s.edgeLeft : 0;
+    const dr = l ? l.right - s.edgeRight : 0;
+    const dx = Math.abs(dl - dr) <= 2 ? (dl + dr) / 2 : 0;
+    const spot = l && this.spotOf(s.window, this.pos.x + dx, l.top);
+    if (!l || !spot) {
+      // The window closed, minimized, was covered, or went where she cannot stand: fall.
       this.setSupport(null);
-      if (this.mode !== "held") {
-        this.enter("air");
-        this.vel = { x: 0, y: 0 };
-        this.mood("surprised", 0.8);
-      }
+      this.plan = [];
+      if (this.mode !== "held" && this.mode !== "hidden") this.mood("surprised", 0.8);
+      this.fall();
       return;
     }
-    const dx = l.left + this.H * 0.12 - this.support.left;
-    const s = this.ledgeSupport(l);
-    this.support = s;
-    if (this.mode !== "held" && this.mode !== "air" && this.mode !== "crouch") {
-      this.pos.x = clamp(this.pos.x + dx, s.left, s.right);
-      this.pos.y = s.top;
+    // Her stretch of the edge moves with the window, inside its new edge.
+    const next = this.ledgeSupport(spot, l);
+    const left = Math.max(next.left, s.left + dx);
+    const right = Math.min(next.right, s.right + dx);
+    if (left <= right) {
+      next.left = left;
+      next.right = right;
     }
+    this.support = next;
+    if (this.mode === "held" || this.mode === "air" || this.mode === "crouch") return;
+    this.pos.x = clamp(this.pos.x + dx, next.left, next.right);
+    this.pos.y = next.top;
+    this.walkTo += dx;
+    for (const step of this.plan) if (step.kind === "walk") step.x += dx;
   }
 
   private onFullscreen(covered: boolean): void {
     if (covered && this.mode !== "hidden") {
-      this.beforeHidden = this.mode === "held" ? "idle" : this.mode;
+      this.pressed = null;
+      if (this.mode === "held") {
+        // Let go of her: she will be standing (falling) when shown again.
+        this.pos.y += this.H * this.body.grip;
+        this.vel.x = 0;
+        this.vel.y = 0;
+        this.beforeHidden = "air";
+      } else this.beforeHidden = this.mode;
       this.enter("hidden");
       this.desktop.show(false);
     } else if (!covered && this.mode === "hidden") {
       this.desktop.show(true);
-      this.enter(this.beforeHidden === "air" ? "air" : this.beforeHidden);
-      this.placed = { x: NaN, y: NaN };
+      let mode = this.beforeHidden;
+      const footed = mode !== "air" && mode !== "crouch" && mode !== "held";
+      if (footed && !this.support) mode = "air";
+      this.enter(mode);
+      this.placed.x = NaN;
+      this.placed.y = NaN;
+      if (mode === "air") this.vel.x = 0;
+      // Things that changed while she was away.
+      if (mode === "tucked" && this.tuckReason === "maximized" && (!this.maximized || !this.settings.tuckWhenMaximized)) this.comeBack();
+      else if (mode !== "tucked" && this.maximized && this.settings.tuckWhenMaximized) this.tuckAway("maximized");
+      const alarm = this.pendingAlarm;
+      this.pendingAlarm = null;
+      if (alarm && this.time - alarm.at < 600) this.onAlarm(alarm.label);
     }
   }
 
   private onMaximized(covered: boolean): void {
     this.maximized = covered;
-    if (!this.settings.tuckWhenMaximized) return;
-    if (covered && this.mode !== "tucked" && this.mode !== "hidden") this.tuckAway();
-    else if (!covered && this.mode === "tucked") this.comeBack();
+    if (!this.settings.tuckWhenMaximized || this.mode === "hidden") return;
+    if (covered && this.mode !== "tucked") this.tuckAway("maximized");
+    else if (!covered && this.mode === "tucked" && this.tuckReason === "maximized") this.comeBack();
+  }
+
+  private onSettings(s: CompanionSettings): void {
+    const before = this.settings;
+    this.settings = s;
+    if (s.size !== before.size || !this.started) this.relayout();
+    if (!s.tuckWhenMaximized && this.mode === "tucked" && this.tuckReason === "maximized") this.comeBack();
+    else if (s.tuckWhenMaximized && !before.tuckWhenMaximized && this.maximized && this.mode !== "hidden") this.tuckAway("maximized");
   }
 
   private onCommand(name: "tuck" | "return" | "nap" | "wake" | "time"): void {
-    if (name === "tuck") this.tuckAway();
+    if (this.mode === "hidden") return;
+    if (name === "tuck") this.tuckAway("asked");
     else if (name === "return") this.comeBack();
     else if (name === "nap") this.napNow();
     else if (name === "wake") this.wake();
@@ -326,11 +683,15 @@ export class Brain {
   }
 
   private onAlarm(label: string): void {
-    if (this.mode === "hidden") return;
+    if (this.mode === "hidden") {
+      this.pendingAlarm = { label: String(label ?? ""), at: this.time };
+      return;
+    }
     if (this.mode === "tucked") this.comeBack();
     if (this.mode === "nap") this.wake();
     const time = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    const short = label.length > 28 ? `${label.slice(0, 27)}…` : label;
+    const text = String(label ?? "");
+    const short = text.length > 28 ? `${text.slice(0, 27)}…` : text;
     this.say(`⏰ ${time}`, short || null, 60);
     this.gesture("wave", 2.2);
     this.mood("happy", 3);
@@ -358,12 +719,13 @@ export class Brain {
   }
 
   pointerDown(screen: Point, button: number): void {
+    if (this.mode === "hidden") return;
     if (button === 2) {
       this.desktop.menu(screen);
       return;
     }
     if (button !== 0) return;
-    this.pressed = { at: screen, time: this.time };
+    this.pressed = { at: { x: screen.x, y: screen.y }, time: this.time };
     this.onCursor(screen);
   }
 
@@ -409,7 +771,8 @@ export class Brain {
       this.fx.bang({ x: head.x + head.r * 0.9, y: head.y - head.r * 1.4 });
       if (this.support && (this.mode === "idle" || this.mode === "walk")) {
         // A little startled hop.
-        this.vel = { x: 0, y: -1.5 * this.H };
+        this.vel.x = 0;
+        this.vel.y = -1.5 * this.H;
         this.setSupport(null);
         this.enter("air");
       }
@@ -425,6 +788,7 @@ export class Brain {
       if (this.support) {
         const away = this.pos.x + (this.cursor.x > this.pos.x ? -1 : 1) * this.H * 1.4;
         this.plan = [{ kind: "walk", x: clamp(away, this.support.left, this.support.right) }];
+        if (this.mode === "walk") this.enter("idle");
         this.ideaIn = 2.6;
       }
     }
@@ -435,12 +799,18 @@ export class Brain {
     if (this.mode === "nap") this.mood("surprised", 1);
     // The anchor moves from the feet (or seat) up to the grip, where she hangs.
     const lift = this.H * this.body.grip - (this.isSeated() ? this.H * this.body.seat : 0);
-    this.pos = { x: this.pos.x, y: this.pos.y - lift };
-    this.grabOffset = { x: this.cursor.x - this.pos.x, y: this.cursor.y - this.pos.y };
+    this.pos.y -= lift;
+    this.grabOffset.x = this.cursor.x - this.pos.x;
+    this.grabOffset.y = this.cursor.y - this.pos.y;
     this.setSupport(null);
     this.plan = [];
+    this.jumpTarget = null;
     this.swing = 0;
     this.swingVel = 0;
+    this.gripVel = 0;
+    this.vel.x = 0;
+    this.vel.y = 0;
+    this.sitAfterLanding = false;
     this.enter("held");
     this.gesture("none", 0);
     this.mood("surprised", 0.7);
@@ -448,21 +818,30 @@ export class Brain {
 
   private drop(): void {
     // Throw with the pointer's recent speed.
-    const s = this.samples;
-    let vx = 0;
-    let vy = 0;
-    if (s.length >= 2) {
-      const a = s[0];
-      const b = s[s.length - 1];
-      const dt = Math.max(0.016, b.t - a.t);
-      vx = (b.x - a.x) / dt;
-      vy = (b.y - a.y) / dt;
-    }
+    this.pointerVelocity(this.vel);
     const limit = this.H * 4;
-    this.vel = { x: clamp(vx, -limit, limit), y: clamp(vy, -limit, limit) };
-    this.pos = { x: this.pos.x, y: this.pos.y + this.H * this.body.grip };
+    this.vel.x = clamp(this.vel.x, -limit, limit);
+    this.vel.y = clamp(this.vel.y, -limit, limit);
+    this.pos.y += this.H * this.body.grip;
+    const speed = Math.hypot(this.vel.x, this.vel.y);
+    this.placedByHand = speed < GENTLE_DROP * this.H;
     this.enter("air");
     void this.refresh(true);
+    // Put down onto a window: people aim at the window, not at its exact top
+    // line, so feet a little inside it still mean "on it".
+    if (speed < 2 * this.H && this.vel.y > -0.6 * this.H) {
+      let best: Spot | null = null;
+      for (const s of this.spots) {
+        const t = this.ledgeSupport(s);
+        if (this.pos.x < t.left - this.H * 0.1 || this.pos.x > t.right + this.H * 0.1) continue;
+        if (s.top > this.pos.y + 1 || s.top < this.pos.y - this.H * DROP_REACH) continue;
+        if (!best || s.top < best.top) best = s;
+      }
+      if (best) {
+        this.pos.y = best.top;
+        this.land(this.ledgeSupport(best), Math.max(0, this.vel.y));
+      }
+    }
   }
 
   // ------------------------------------------------------------- actions
@@ -476,9 +855,10 @@ export class Brain {
   }
 
   private napNow(): void {
-    if (!this.support || this.mode === "hidden" || this.mode === "held") return;
+    if (!this.support || this.mode === "hidden" || this.mode === "held" || this.mode === "air") return;
     this.plan = [];
     this.enter("nap");
+    this.napAt = this.time;
     this.gesture("none", 0);
   }
 
@@ -486,6 +866,7 @@ export class Brain {
     if (this.mode !== "nap") return;
     this.enter(this.support?.kind === "ledge" ? "sit" : "idle");
     this.ideaIn = 3;
+    this.noNapUntil = this.time + 30;
     this.mood("surprised", 0.5);
     this.gesture("stretch", 2.3);
   }
@@ -506,20 +887,32 @@ export class Brain {
     this.fx.bubble(text, detail, { x: head.x, y: head.y - head.r * 1.5 });
   }
 
-  private tuckAway(): void {
+  /** Where she peeks from at a screen's edge. */
+  private tuckX(screen: number): number {
+    const s = this.surfaces.screens[screen] ?? fallbackScreen();
+    return this.tuckSide < 0 ? s.work.left + this.H * 0.1 : s.work.right - this.H * 0.1;
+  }
+
+  private tuckAway(reason: TuckReason): void {
     if (this.mode === "hidden" || this.mode === "held") return;
-    const screen = this.surfaces.screens[this.screenAt(this.pos.x, this.pos.y)] ?? fallbackScreen();
+    if (this.mode === "tucked") {
+      // Asked while already tucked for a maximized window: stay, for the stronger reason.
+      if (reason === "asked") this.tuckReason = reason;
+      return;
+    }
+    const i = this.screenAt(this.pos.x, this.pos.y);
+    const screen = this.surfaces.screens[i] ?? fallbackScreen();
     const mid = (screen.work.left + screen.work.right) / 2;
     const side: -1 | 1 = this.pos.x < mid ? -1 : 1;
-    const floor = this.floorOf(this.screenAt(this.pos.x, this.pos.y));
+    const floor = this.floorOf(i);
     this.plan = [];
     if (this.support?.kind === "ledge") {
       // Hop down first.
       const x = clamp(this.pos.x + side * this.H * 0.6, floor.left, floor.right);
       this.plan.push({ kind: "jump", to: { x, y: floor.top }, ledge: null });
     }
-    this.plan.push({ kind: "walk", x: side < 0 ? floor.left : floor.right, fast: true }, { kind: "tuck", side });
-    if (this.mode === "nap" || this.mode === "sit" || this.mode === "rest") this.enter("idle");
+    this.plan.push({ kind: "walk", x: side < 0 ? floor.left : floor.right, fast: true }, { kind: "tuck", side, reason });
+    if (this.mode === "nap" || this.mode === "sit" || this.mode === "rest" || this.mode === "walk") this.enter("idle");
     this.ideaIn = 0;
   }
 
@@ -528,6 +921,7 @@ export class Brain {
     const floor = this.floorOf(this.screenAt(this.pos.x, this.pos.y));
     this.enter("idle");
     this.setSupport(floor);
+    this.pos.y = floor.top;
     this.plan = [{ kind: "walk", x: clamp(this.pos.x - this.tuckSide * this.H * 1.5, floor.left, floor.right) }];
     this.gesture("wave", 1.6);
     this.ideaIn = 0;
@@ -538,7 +932,7 @@ export class Brain {
     const s = this.support;
     if (!s) return;
     if (this.maximized && this.settings.tuckWhenMaximized) {
-      this.tuckAway();
+      this.tuckAway("maximized");
       return;
     }
     this.ideaIn = 4 + Math.random() * 8;
@@ -575,30 +969,35 @@ export class Brain {
     const s = this.support;
     if (!s) return null;
     const H = this.H;
-    const options: { to: Point; ledge: Ledge | null; takeoff: number; score: number }[] = [];
-    for (const l of this.surfaces.ledges) {
+    let best: { to: Point; ledge: Ledge | null; takeoff: number } | null = null;
+    let bestScore = -1;
+    for (const l of this.spots) {
       if (s.kind === "ledge" && l.window === s.window) continue;
+      // Of her own accord, only where all of her stays on screen.
+      if (l.top < l.roof + H * 0.9) continue;
       const t = this.ledgeSupport(l);
       if (t.right - t.left < H * 0.3) continue;
       const rise = s.top - t.top; // positive: higher than here
-      if (rise > H * 1.6 || rise < -H * 4) continue;
+      if (rise > H * 1.6 || rise < -H * 4 || Math.abs(rise) < H * 0.05) continue;
       const x = clamp(this.pos.x, t.left, t.right);
       const takeoff = clamp(x, s.left, s.right);
       const gap = Math.abs(x - takeoff);
       if (gap > H * 2.6) continue;
-      options.push({ to: { x: x + Math.sign(x - takeoff || 1) * H * 0.25, y: t.top }, ledge: l, takeoff, score: Math.random() + (rise > 0 ? 0.3 : 0) });
+      const score = Math.random() + (rise > 0 ? 0.3 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        const to = clamp(x + Math.sign(x - takeoff || 1) * H * 0.25, t.left, t.right);
+        best = { to: { x: to, y: t.top }, ledge: { window: l.window, left: l.left, right: l.right, top: l.top }, takeoff };
+      }
     }
     if (s.kind === "ledge") {
       // Down to the floor.
       const floor = this.floorOf(this.screenAt(this.pos.x, this.pos.y));
       const edge = Math.random() < 0.5 ? s.left : s.right;
       const x = clamp(edge + Math.sign(edge - this.pos.x || 1) * H * 0.7, floor.left, floor.right);
-      options.push({ to: { x, y: floor.top }, ledge: null, takeoff: edge, score: Math.random() * 0.8 });
+      const score = Math.random() * 0.8;
+      if (score > bestScore) best = { to: { x, y: floor.top }, ledge: null, takeoff: edge };
     }
-    if (!options.length) return null;
-    options.sort((a, b) => b.score - a.score);
-    const best = options[0];
-    if (best.ledge) best.to.x = clamp(best.to.x, this.ledgeSupport(best.ledge).left, this.ledgeSupport(best.ledge).right);
     return best;
   }
 
@@ -612,11 +1011,16 @@ export class Brain {
     } else if (step.kind === "jump") {
       this.jumpTarget = { to: step.to, ledge: step.ledge };
       this.enter("crouch");
+      // Look again just before jumping: the target may have moved or gone.
+      void this.refresh(true);
     } else if (step.kind === "tuck") {
       this.tuckSide = step.side;
-      const screen = this.surfaces.screens[this.screenAt(this.pos.x, this.pos.y)] ?? fallbackScreen();
-      this.pos.x = step.side < 0 ? screen.work.left + this.H * 0.1 : screen.work.right - this.H * 0.1;
+      this.tuckReason = step.reason;
+      const i = this.screenAt(this.pos.x, this.pos.y);
+      const screen = this.surfaces.screens[i] ?? fallbackScreen();
+      this.pos.x = this.tuckX(i);
       this.pos.y = screen.work.bottom;
+      this.setSupport(this.floorOf(i));
       this.enter("tucked");
     } else if (step.kind === "sit") {
       this.enter(this.support?.kind === "ledge" ? "sit" : "rest");
@@ -624,18 +1028,46 @@ export class Brain {
     return true;
   }
 
+  /** Where a planned jump lands now, from fresh surfaces; null if it can no longer be made. */
+  private jumpGoal(target: { to: Point; ledge: Ledge | null }): Point | null {
+    const H = this.H;
+    let to: Point;
+    if (target.ledge) {
+      const spot = this.spotOf(target.ledge.window, target.to.x);
+      if (!spot) return null;
+      const t = this.ledgeSupport(spot);
+      // A window that moved keeps her landing point on it.
+      const dx = spot.left - target.ledge.left === spot.right - target.ledge.right ? spot.left - target.ledge.left : 0;
+      to = { x: clamp(target.to.x + dx, t.left, t.right), y: spot.top };
+    } else {
+      const floor = this.floorOf(this.screenAt(target.to.x, this.pos.y));
+      to = { x: clamp(target.to.x, floor.left, floor.right), y: floor.top };
+    }
+    const rise = this.pos.y - to.y;
+    if (rise > H * 1.8 || Math.abs(to.x - this.pos.x) > H * 3.2) return null;
+    return to;
+  }
+
   private launch(): void {
     const target = this.jumpTarget;
-    if (!target) {
+    const to = target && this.jumpGoal(target);
+    if (!to) {
+      // Nothing to jump to any more: shrug it off.
+      this.jumpTarget = null;
+      this.plan = [];
       this.enter("idle");
+      this.ideaIn = 1 + Math.random() * 2;
+      this.mood("surprised", 0.6);
       return;
     }
+    target!.to = to;
     const g = GRAVITY * this.H;
-    const apex = Math.min(this.pos.y, target.to.y) - this.H * 0.38;
+    const apex = Math.min(this.pos.y, to.y) - this.H * 0.38;
     const up = Math.sqrt(2 * g * Math.max(1, this.pos.y - apex));
     const t1 = up / g;
-    const t2 = Math.sqrt((2 * Math.max(1, target.to.y - apex)) / g);
-    this.vel = { x: (target.to.x - this.pos.x) / (t1 + t2), y: -up };
+    const t2 = Math.sqrt((2 * Math.max(1, to.y - apex)) / g);
+    this.vel.x = (to.x - this.pos.x) / (t1 + t2);
+    this.vel.y = -up;
     this.setSupport(null);
     this.enter("air");
   }
@@ -643,50 +1075,87 @@ export class Brain {
   // ------------------------------------------------------------- physics
 
   private stepAir(dt: number): void {
-    const g = GRAVITY * this.H;
+    const H = this.H;
+    const g = GRAVITY * H;
+    const beforeX = this.pos.x;
     const before = this.pos.y;
     this.vel.y += g * dt;
     this.pos.x += this.vel.x * dt;
     this.pos.y += this.vel.y * dt;
-    // Screen sides bounce.
     const screens = this.surfaces.screens;
-    if (screens.length) {
-      const left = Math.min(...screens.map((s) => s.bounds.left)) + this.H * 0.2;
-      const right = Math.max(...screens.map((s) => s.bounds.right)) - this.H * 0.2;
-      if (this.pos.x < left || this.pos.x > right) {
-        this.pos.x = clamp(this.pos.x, left, right);
+    if (!screens.length) {
+      // No screens known yet: just the fallback's floor.
+      const floor = this.floorOf(-1);
+      if (this.pos.y >= floor.top) this.land(floor, this.vel.y);
+      return;
+    }
+    // Walls: the outer sides of the screens, and the gaps beside a screen
+    // that sits higher or lower than its neighbor.
+    const m = H * 0.2;
+    let i = this.screenUnder(this.pos.x, this.pos.y);
+    if (i < 0) {
+      i = this.screenUnder(beforeX, before);
+      if (i < 0) i = this.screenAt(beforeX, before);
+      const b = screens[i].bounds;
+      this.pos.x = clamp(this.pos.x, b.left + m, b.right - m);
+      this.vel.x *= -0.35;
+    } else {
+      const b = screens[i].bounds;
+      const y = clamp(this.pos.y, b.top, b.bottom);
+      if (this.pos.x < b.left + m && this.vel.x <= 0 && this.screenUnder(b.left - 1, y) < 0) {
+        this.pos.x = b.left + m;
+        this.vel.x *= -0.35;
+      } else if (this.pos.x > b.right - m && this.vel.x >= 0 && this.screenUnder(b.right + 1, y) < 0) {
+        this.pos.x = b.right - m;
         this.vel.x *= -0.35;
       }
     }
+    const s = screens[i];
+    // Ceiling: a high throw stops while her body is still mostly on screen
+    // (a planned jump is aimed and needs no ceiling).
+    if (!this.jumpTarget && this.vel.y < 0 && this.pos.y < s.bounds.top + H * 0.6 && this.screenHolding(this.pos.x, s.bounds.top - 1) < 0) {
+      this.vel.y = 0;
+    }
     if (this.vel.y <= 0) return;
     // Landing: the highest support crossed this frame under her.
-    let land: Support | null = null;
-    for (const l of this.surfaces.ledges) {
-      const s = this.ledgeSupport(l);
-      if (this.pos.x < s.left - this.H * 0.1 || this.pos.x > s.right + this.H * 0.1) continue;
-      if (s.top >= before - 1 && s.top <= this.pos.y && (!land || s.top < land.top)) land = s;
+    let land: Spot | null = null;
+    const tolerance = H * LAND_TOLERANCE;
+    const margin = H * 0.12;
+    for (const l of this.spots) {
+      if (l.top < before - tolerance || l.top > this.pos.y || (land && l.top >= land.top)) continue;
+      const mid = (l.left + l.right) / 2;
+      if (this.pos.x < Math.min(l.left + margin, mid) - H * 0.1 || this.pos.x > Math.max(l.right - margin, mid) + H * 0.1) continue;
+      land = l;
     }
-    const floor = this.floorOf(this.screenAt(this.pos.x, before));
-    if (!land && this.pos.y >= floor.top) land = floor;
     if (land) {
-      const impact = this.vel.y / this.H;
       this.pos.y = land.top;
-      this.pos.x = clamp(this.pos.x, land.left, land.right);
-      this.vel = { x: 0, y: 0 };
-      this.setSupport(land);
-      this.crouch = clamp(impact / 4, 0.15, 0.85);
-      if (impact > 3.2) this.mood("surprised", 0.8);
-      this.enter("land");
-      this.jumpTarget = null;
-      this.relayoutIfScreenChanged();
+      this.land(this.ledgeSupport(land), this.vel.y);
+      return;
+    }
+    // The floor of the screen she is over, unless it has no taskbar at its
+    // bottom and another screen lies below: then she falls through to it.
+    const throughTo = s.work.bottom >= s.bounds.bottom - 1 ? this.screenHolding(this.pos.x, s.bounds.bottom + 1) : -1;
+    if ((throughTo < 0 || throughTo === i) && this.pos.y >= s.work.bottom) {
+      this.pos.y = s.work.bottom;
+      this.land(this.floorOf(i), this.vel.y);
     }
   }
 
-  private relayoutIfScreenChanged(): void {
-    const s = this.surfaces.screens[this.screenAt(this.pos.x, this.pos.y)];
-    if (!s) return;
-    const H = Math.round((s.work.bottom - s.work.top) * clamp(this.settings.size, 0.12, 0.85));
-    if (H !== this.H || s.scale !== this.scale) this.relayout(s);
+  private land(on: Support, fallSpeed: number): void {
+    const impact = fallSpeed / this.H;
+    this.pos.x = clamp(this.pos.x, on.left, on.right);
+    this.pos.y = on.top;
+    this.vel.x = 0;
+    this.vel.y = 0;
+    this.setSupport(on);
+    this.crouch = clamp(impact / 4, 0.15, 0.85);
+    if (impact > 3.2) this.mood("surprised", 0.8);
+    // Put gently on a window by hand: sit on its edge, legs over the side.
+    this.sitAfterLanding = this.placedByHand && on.kind === "ledge";
+    this.placedByHand = false;
+    this.enter("land");
+    this.jumpTarget = null;
+    this.relayoutIfScreenChanged();
   }
 
   private stepHeld(dt: number): void {
@@ -697,15 +1166,26 @@ export class Brain {
     this.grabOffset.y = this.grabOffset.y * k + -0.03 * H * (1 - k);
     const x = this.cursor.x - this.grabOffset.x;
     const y = this.cursor.y - this.grabOffset.y;
-    const ax = (x - this.pos.x) / dt - this.vel.x;
-    this.vel = { x: (x - this.pos.x) / Math.max(dt, 1e-3), y: (y - this.pos.y) / Math.max(dt, 1e-3) };
-    this.pos = { x, y };
-    // A pendulum from the grip: feet trail the pointer's acceleration.
+    const vx = (x - this.pos.x) / dt;
+    this.vel.x = vx;
+    this.vel.y = (y - this.pos.y) / dt;
+    this.pos.x = x;
+    this.pos.y = y;
+    // A pendulum from the grip: the feet trail the grip's acceleration. The
+    // grip's speed is smoothed first, so uneven pointer reports (two in one
+    // frame, none in the next) do not shake her.
+    const smooth = 1 - Math.exp(-dt / 0.05);
+    const gripVel = this.gripVel + (vx - this.gripVel) * smooth;
+    const acc = clamp((gripVel - this.gripVel) / dt, -60 * H, 60 * H);
+    this.gripVel = gripVel;
     const L = 0.55 * H;
     const g = GRAVITY * H;
-    const acc = clamp(ax / Math.max(dt, 1e-3), -60 * H, 60 * H);
-    this.swingVel += (-(g / L) * Math.sin(this.swing) - 3.2 * this.swingVel - (acc / L) * Math.cos(this.swing) * 0.02) * dt;
-    this.swing = clamp(this.swing + this.swingVel * dt, -1.1, 1.1);
+    this.swingVel += (-(g / L) * Math.sin(this.swing) - 2.6 * this.swingVel - (acc / L) * Math.cos(this.swing) * SWING_GAIN) * dt;
+    this.swing += this.swingVel * dt;
+    if (Math.abs(this.swing) > 1.1) {
+      this.swing = Math.sign(this.swing) * 1.1;
+      this.swingVel *= -0.3;
+    }
     const shaking = Math.abs(this.swingVel) > 5;
     if (this.modeTime > 0.7 && this.moodUntil < this.time) this.mood(shaking ? "sad" : "relaxed", 0.4);
   }
@@ -713,18 +1193,21 @@ export class Brain {
   // ------------------------------------------------------------- frame
 
   tick(dt: number): void {
+    // A zero or broken frame time would divide by zero below.
+    if (!(dt > 0)) return;
     dt = Math.min(dt, 0.1);
+    this.lastDt = dt;
     this.time += dt;
     this.modeTime += dt;
     this.hopCooldown -= dt;
     this.reachCooldown -= dt;
     this.chaseCooldown -= dt;
     if (this.mode === "hidden") return;
-    if (this.mode === "air" || this.time - this.surfacesAt > 2.5) void this.refresh();
+    if (this.mode === "air" || this.mode === "crouch" || this.time - this.surfacesAt > 2.5) void this.refresh();
     this.trackPointer(dt);
     this.step(dt);
     this.interact(dt);
-    this.compose(dt);
+    this.compose();
     this.body.update(dt, this.motion);
     this.placeWindow();
     if (this.bubbleText) {
@@ -740,28 +1223,30 @@ export class Brain {
     const i = this.screenAt(this.pos.x, this.pos.y);
     const s = this.surfaces.screens[i];
     if (!s) return;
-    this.desktop.save({ screen: i, across: clamp((this.pos.x - s.work.left) / (s.work.right - s.work.left), 0, 1) });
+    const across = clamp((this.pos.x - s.work.left) / (s.work.right - s.work.left), 0, 1);
+    // Only when she really moved: it is written to disk.
+    if (this.saved && this.saved.screen === i && Math.abs(this.saved.across - across) < 0.01) return;
+    this.saved = { screen: i, across };
+    this.desktop.save({ screen: i, across });
   }
 
   private step(dt: number): void {
     const H = this.H;
+    // Standing modes need something to stand on.
+    if (!this.support && this.mode !== "air" && this.mode !== "held" && this.mode !== "hidden") this.fall();
     switch (this.mode) {
       case "idle":
         this.ideaIn -= dt;
         if (this.ideaIn <= 0 && !this.nextStep()) this.think();
         break;
       case "walk": {
-        const s = this.support;
-        if (!s) {
-          this.enter("air");
-          break;
-        }
+        const s = this.support!;
         const target = clamp(this.walkTo, s.left, s.right);
         const dx = target - this.pos.x;
         const speed = (this.walkFast ? 1.25 : WALK_SPEED) * H;
         const stepX = Math.sign(dx) * Math.min(Math.abs(dx), speed * dt);
         this.pos.x += stepX;
-        this.walkPhase += (Math.abs(stepX) / (STRIDE * H)) * Math.PI * 2;
+        this.walkPhase = (this.walkPhase + (Math.abs(stepX) / (STRIDE * H)) * Math.PI * 2) % (Math.PI * 64);
         this.facing += (Math.sign(dx) * 1.15 - this.facing) * (1 - Math.exp(-8 * dt));
         if (Math.abs(dx) < 1) {
           this.enter("idle");
@@ -788,19 +1273,23 @@ export class Brain {
         break;
       case "land":
         if (this.modeTime > 0.38) {
-          this.enter("idle");
-          this.ideaIn = this.plan.length ? 0.2 : 1.5 + Math.random() * 3;
+          if (this.sitAfterLanding && this.support?.kind === "ledge" && !this.plan.length) {
+            this.enter("sit");
+            this.ideaIn = 18 + Math.random() * 40;
+          } else {
+            this.enter("idle");
+            this.ideaIn = this.plan.length ? 0.2 : 1.5 + Math.random() * 3;
+          }
+          this.sitAfterLanding = false;
         }
         break;
       case "held":
         this.stepHeld(dt);
         break;
-      case "nap":
-      case "tucked":
-        break;
       default:
         break;
     }
+    if (this.mode === "held" || this.mode === "air") this.relayoutIfScreenChanged();
     if (this.mode !== "crouch" && this.mode !== "land") this.crouch = Math.max(0, this.crouch - dt * 2.6);
     if (this.mode !== "held") {
       this.swingVel += (-30 * this.swing - 5 * this.swingVel) * dt;
@@ -813,16 +1302,26 @@ export class Brain {
   }
 
   private trackPointer(dt: number): void {
-    const s = this.samples;
-    if (s.length >= 2) {
-      const a = s[0];
-      const b = s[s.length - 1];
-      const span = Math.max(0.016, b.t - a.t);
-      this.cursorVel = { x: (b.x - a.x) / span, y: (b.y - a.y) / span };
-    }
-    if (this.time - this.cursorMovedAt > 0.15) {
-      this.cursorVel.x *= Math.exp(-10 * dt);
-      this.cursorVel.y *= Math.exp(-10 * dt);
+    if (this.samplesNew) {
+      this.samplesNew = false;
+      this.pointerVelocity(this.cursorVel);
+      // Turns in direction tell a wiggle (teasing) from a pointer going somewhere.
+      const fast = this.H * 0.8;
+      const dx = this.cursorVel.x > fast ? 1 : this.cursorVel.x < -fast ? -1 : 0;
+      const dy = this.cursorVel.y > fast ? 1 : this.cursorVel.y < -fast ? -1 : 0;
+      if (dx !== 0) {
+        if (this.wiggleX !== 0 && dx !== this.wiggleX) this.turnedAt = this.time;
+        this.wiggleX = dx;
+      }
+      if (dy !== 0) {
+        if (this.wiggleY !== 0 && dy !== this.wiggleY) this.turnedAt = this.time;
+        this.wiggleY = dy;
+      }
+    } else if (this.time - this.cursorMovedAt > 0.15) {
+      // No reports: the pointer stopped.
+      const k = Math.exp(-10 * dt);
+      this.cursorVel.x *= k;
+      this.cursorVel.y *= k;
     }
   }
 
@@ -832,7 +1331,10 @@ export class Brain {
 
   private headScreen(): { x: number; y: number; r: number } {
     const h = this.body.head();
-    return { x: this.win.x + h.x * this.scale, y: this.win.y + h.y * this.scale, r: h.r * this.scale };
+    this.headAt.x = this.win.x + h.x * this.scale;
+    this.headAt.y = this.win.y + h.y * this.scale;
+    this.headAt.r = h.r * this.scale;
+    return this.headAt;
   }
 
   private interact(dt: number): void {
@@ -879,12 +1381,13 @@ export class Brain {
       }
     }
 
-    // Playing: a fast pointer near her makes her chase it along her support.
+    // Playing: a pointer wiggled fast near her makes her chase it along her support.
     const speed = Math.hypot(this.cursorVel.x, this.cursorVel.y);
     const seated = this.mode === "sit" || this.mode === "rest";
     const canPlay =
       this.settings.play && this.support && (this.mode === "idle" || this.mode === "walk" || seated) && !patting;
-    if (canPlay && nearBody && speed > H * 1.4) this.excitement = Math.min(1.5, this.excitement + (speed / (H * 3)) * dt * 2);
+    const teasing = this.time - this.turnedAt < 1.2;
+    if (canPlay && nearBody && teasing && speed > H * 1.4) this.excitement = Math.min(1.5, this.excitement + (speed / (H * 3)) * dt * 2);
     else this.excitement = Math.max(0, this.excitement - dt * 0.35);
     if (canPlay && seated && this.excitement > 0.45 && this.chaseCooldown <= 0) {
       // Something to play with: get up first.
@@ -902,7 +1405,8 @@ export class Brain {
       if (Math.abs(dx) < H * 0.5) this.gesture("reach", 0.5);
       // Jump at a pointer just above her head.
       if (Math.abs(dx) < H * 0.45 && c.y < head.y - head.r && c.y > head.y - H * 0.9 && this.mode !== "walk" && this.hopCooldown < 18) {
-        this.vel = { x: dx * 1.5, y: -2.5 * H };
+        this.vel.x = dx * 1.5;
+        this.vel.y = -2.5 * H;
         this.setSupport(null);
         this.enter("air");
         this.hopCooldown = 19;
@@ -925,10 +1429,11 @@ export class Brain {
     const still = speed < H * 0.15 && this.time - this.cursorMovedAt > 0.6;
     const reachable = Math.abs(dx) < H * 0.9 && c.y > head.y && c.y < this.pos.y - H * 0.2;
     if (still && reachable && !overHead && this.reachCooldown <= 0 && this.gestureName === "none" && (this.mode === "idle" || this.mode === "sit")) {
+      // The hit test can read a pixel back from the GPU: not every frame.
       if (!this.hits(c)) {
         this.gesture("reach", 1.8);
         this.reachCooldown = 9;
-      }
+      } else this.reachCooldown = 1.5;
     }
 
     // Napping: Zs drifting up.
@@ -942,7 +1447,7 @@ export class Brain {
     }
   }
 
-  private compose(dt: number): void {
+  private compose(): void {
     const m = this.motion;
     m.time = this.time;
     const seated = this.support?.kind === "ledge" ? "sit" : "floorSit";
@@ -986,11 +1491,11 @@ export class Brain {
     // Look at the pointer when it is near, otherwise ahead.
     const c = this.cursor;
     const near = Math.abs(c.x - this.pos.x) < this.H * 3.2 && Math.abs(c.y - this.pos.y) < this.H * 2.6;
-    m.look =
-      near && this.mode !== "nap"
-        ? { x: (c.x - this.win.x) / this.scale, y: (c.y - this.win.y) / this.scale }
-        : null;
-    void dt;
+    if (near && this.mode !== "nap") {
+      this.lookAt.x = (c.x - this.win.x) / this.scale;
+      this.lookAt.y = (c.y - this.win.y) / this.scale;
+      m.look = this.lookAt;
+    } else m.look = null;
   }
 
   private placeWindow(): void {
@@ -998,7 +1503,8 @@ export class Brain {
     const y = Math.round(this.pos.y - this.H * ANCHOR_Y);
     if (x === this.placed.x && y === this.placed.y) return;
     if (!Number.isNaN(this.placed.x)) this.body.carry((x - this.placed.x) / this.scale, (y - this.placed.y) / this.scale);
-    this.placed = { x, y };
+    this.placed.x = x;
+    this.placed.y = y;
     this.win.x = x;
     this.win.y = y;
     this.desktop.place(x, y, this.win.w, this.win.h);
@@ -1035,7 +1541,7 @@ export class Brain {
 
   /** Whether anything moves enough to need the full frame rate. */
   get busy(): boolean {
-    return this.mode !== "idle" && this.mode !== "sit" && this.mode !== "rest" && this.mode !== "nap" && this.mode !== "tucked";
+    return this.mode !== "idle" && this.mode !== "sit" && this.mode !== "rest" && this.mode !== "nap" && this.mode !== "tucked" && this.mode !== "hidden";
   }
 
   get hidden(): boolean {
@@ -1043,8 +1549,30 @@ export class Brain {
   }
 }
 
+function sameScreens(a: Screen[], b: Screen[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const p = a[i];
+    const q = b[i];
+    if (
+      p.scale !== q.scale ||
+      p.bounds.left !== q.bounds.left ||
+      p.bounds.top !== q.bounds.top ||
+      p.bounds.right !== q.bounds.right ||
+      p.bounds.bottom !== q.bounds.bottom ||
+      p.work.left !== q.work.left ||
+      p.work.top !== q.work.top ||
+      p.work.right !== q.work.right ||
+      p.work.bottom !== q.work.bottom
+    )
+      return false;
+  }
+  return true;
+}
+
 function fallbackScreen(): Screen {
-  const w = window.screen.width * devicePixelRatio;
-  const h = window.screen.height * devicePixelRatio;
-  return { bounds: { left: 0, top: 0, right: w, bottom: h }, work: { left: 0, top: 0, right: w, bottom: h }, scale: devicePixelRatio };
+  const ratio = typeof devicePixelRatio === "number" && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  const w = (window.screen?.width || 1920) * ratio;
+  const h = (window.screen?.height || 1080) * ratio;
+  return { bounds: { left: 0, top: 0, right: w, bottom: h }, work: { left: 0, top: 0, right: w, bottom: h }, scale: ratio };
 }

@@ -146,6 +146,12 @@ mod tests {
         let place = |screen, across| SavedPlace { screen, across }.sanitized();
         assert_eq!(place(0, f64::NAN), None);
         assert_eq!(place(64, 0.5), None);
-        assert_eq!(place(2, -1.0), Some(SavedPlace { screen: 2, across: 0.0 }));
+        assert_eq!(
+            place(2, -1.0),
+            Some(SavedPlace {
+                screen: 2,
+                across: 0.0
+            })
+        );
     }
 }

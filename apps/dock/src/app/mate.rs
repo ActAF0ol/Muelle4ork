@@ -1,0 +1,63 @@
+//! The desktop companions live in their own process, `muelle-mate.exe`,
+//! installed beside the Dock. The Dock starts it while they are on, at its
+//! own start and when the configuration changes. It ends by itself: with
+//! the Dock (it waits on this process) or when companions are turned off.
+
+use std::{
+    cell::Cell,
+    env,
+    os::windows::process::CommandExt,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use muelle_shell::dock_link;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// A companion process that cannot start, or quits at once, must not turn
+/// every configuration change into another launch.
+const RETRY_AFTER: Duration = Duration::from_secs(10);
+
+thread_local! {
+    static LAST_START: Cell<Option<Instant>> = const { Cell::new(None) };
+    static MISSING_LOGGED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Starts the companions if they are on and not running. Called on the UI
+/// thread at start and on each configuration reload, never in a loop.
+pub(super) fn sync(enabled: bool) {
+    if !enabled || dock_link::mate_is_running() {
+        return;
+    }
+    if LAST_START
+        .get()
+        .is_some_and(|at| at.elapsed() < RETRY_AFTER)
+    {
+        return;
+    }
+    let Ok(dock) = env::current_exe() else {
+        return;
+    };
+    let mate = dock.with_file_name("muelle-mate.exe");
+    if !mate.is_file() {
+        if !MISSING_LOGGED.replace(true) {
+            muelle_shell::log::line(&format!("compañeros: no está {}", mate.display()));
+        }
+        return;
+    }
+    LAST_START.set(Some(Instant::now()));
+    let started = Command::new(&mate)
+        .arg("--dock-pid")
+        .arg(std::process::id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    match started {
+        Ok(_) => muelle_shell::log::line("compañeros: iniciados"),
+        Err(error) => {
+            muelle_shell::log::line(&format!("compañeros: no se pudieron iniciar: {error}"));
+        }
+    }
+}
