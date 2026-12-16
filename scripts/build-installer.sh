@@ -33,7 +33,7 @@ step "Checking tools and sources"
 for tool in cargo rustup pnpm node makensis 7z strings sha256sum python3 x86_64-w64-mingw32-gcc; do
     command -v "$tool" >/dev/null || fail "missing tool: $tool"
 done
-rustup target list --installed | grep -qx "$triple" ||
+rustup target list --installed | grep -xF -- "$triple" >/dev/null ||
     fail "missing Rust target $triple (rustup target add $triple)"
 
 settings="$root/apps/settings"
@@ -163,9 +163,18 @@ for line in "${expected[@]}"; do
 done
 grep -qF -- 'FindProcessCurrentUser "muelle-mate.exe"' "$settings/src-tauri/installer/hooks.nsh" ||
     fail "the installer hooks do not close muelle-mate.exe"
-# Every program must carry the workspace version.
+# Lists a program's 8-bit and UTF-16 strings. grep reads them all (no -q):
+# with pipefail, a grep that quits early would fail the pipe.
+program_strings() { strings -a -- "$1" && strings -a -el -- "$1"; }
+# The Dock tells the companions about settings changes through their window
+# class; both programs must agree on it.
+for program in muelle.exe muelle-mate.exe; do
+    program_strings "$extracted/$program" | grep -F -- MuelleMateWindow >/dev/null ||
+        fail "$program lacks the companions' window class MuelleMateWindow"
+done
+# Every program must carry the workspace version (its Windows version info).
 for program in muelle-settings.exe muelle.exe muelle-mate.exe; do
-    strings -a -el -- "$extracted/$program" | grep -qx -- "$version" ||
+    program_strings "$extracted/$program" | grep -xF -- "$version" >/dev/null ||
         fail "$program does not carry version $version"
 done
 

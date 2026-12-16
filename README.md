@@ -51,9 +51,10 @@ stand on the desktop, sit on top of your windows with their legs dangling and
 ride along when a window moves, and hop from window to window. Drag one and it
 dangles and swings from the pointer; drop it on a window to sit it there. Rub
 its head for a pat (with hearts), click to poke it, double-click for the time
-and right-click for options. They play with the pointer, nap when you're away,
-tuck away at the edge of the screen while a window is maximized, hide while an
-app is full screen, and can show your alarms in a speech bubble.
+and right-click for options. Wiggle the pointer and they play with it. They
+nap when you're away, tuck away at the edge of the screen while a window is
+maximized, hide while an app is full screen, and can show your alarms in a
+speech bubble.
 
 - **Turn them on** in Settings → **Companions** → *Desktop companions*, then
   check up to four characters to put them out together. The same page sets

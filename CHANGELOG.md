@@ -21,8 +21,8 @@ copia la sección de la versión que se publica a la release de GitHub.
     window.
   - Drag one anywhere: it dangles and swings from the pointer. Drop it on a
     window to sit it there. Rub its head for a pat (with hearts), click to
-    poke it, double-click for the time, right-click for options. Move the
-    pointer quickly nearby and they play with it.
+    poke it, double-click for the time, right-click for options. Wiggle the
+    pointer near them and they play with it.
   - They nap when you're away (after 5 minutes, or the time you choose),
     tuck away at the edge of the screen while a window is maximized, and
     hide while an app is full screen.
@@ -53,8 +53,8 @@ copia la sección de la versión que se publica a la release de GitHub.
   - Arrastra uno a cualquier parte: cuelga del puntero y se balancea.
     Suéltalo sobre una ventana para que se siente ahí. Frótale la cabeza
     para acariciarlo (con corazones), haz clic para darle un toque, doble
-    clic para que te diga la hora y clic derecho para ver opciones. Mueve el
-    puntero rápido cerca de ellos y juegan con él.
+    clic para que te diga la hora y clic derecho para ver opciones. Agita el
+    puntero cerca de ellos y juegan con él.
   - Duermen la siesta cuando no estás (a los 5 minutos, o al tiempo que
     elijas), se apartan al borde de la pantalla mientras una ventana está
     maximizada y se esconden mientras una app está en pantalla completa.
