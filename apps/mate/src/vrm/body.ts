@@ -166,6 +166,8 @@ const S = {
 };
 const REST_X = new THREE.Vector3(1, 0, 0);
 /** Floor height that never touches anything. */
+/** How much harder hair and clothes feel the window's moves than they are. */
+const SWING_GAIN = 1.8;
 const NO_FLOOR = -1e4;
 const UP = new THREE.Vector3(0, 1, 0);
 const AXIS_X = new THREE.Vector3(1, 0, 0);
@@ -227,7 +229,12 @@ export class VrmBody implements Body {
   private lastAnchor: Anchor = "feet";
   /** Window movement since the last frame, in world units. */
   private readonly moved = new THREE.Vector2();
-  private lastStep = 1 / 30;
+  /** Window moves not yet felt by the springs, and the push they feel (world units per second). */
+  private readonly push = new THREE.Vector2();
+  private readonly pushVel = new THREE.Vector2();
+  /** After a pick-up or a drop the brain moves the window right after the frame: the settle that keeps her still, before that move. */
+  private readonly expect = new THREE.Vector2();
+  private expecting = false;
   private readonly pixel = new Uint8Array(4);
   /** The ground under her, for hair, tails and skirts to rest on (null without springs). */
   private readonly floor: VRMSpringBoneCollider | null = null;
@@ -369,26 +376,55 @@ export class VrmBody implements Body {
   }
 
   carry(dx: number, dy: number): void {
-    // Move the world under a camera that moves with it: the character keeps
-    // her place in the window, but hair and clothes feel the push. The push
-    // is capped at a brisk speed so a jump of the window (a fast throw, a
-    // ledge snapping into place) swings them without flinging them.
     const mx = dx / this.ppm;
     const my = -dy / this.ppm;
+    if (this.expecting) {
+      // The move that goes with a pick-up or a drop: she stays where she is
+      // on screen, so hair and clothes feel nothing. Any difference from the
+      // anchor she was put on eases out.
+      this.expecting = false;
+      this.settle.set(this.expect.x + mx, this.expect.y + my);
+      return;
+    }
     this.moved.x += mx;
     this.moved.y += my;
-    const limit = 5 * this.measure.height * this.lastStep;
-    const len = Math.hypot(mx, my);
-    const k = len > limit ? limit / len : 1;
-    this.root.position.x += mx * k;
-    this.root.position.y += my * k;
-    this.cameraAt.x += mx * k;
-    this.cameraAt.y += my * k;
+    // The world moves with the window under a camera that follows it (see
+    // swing()): she keeps her place, but hair and clothes feel the push.
+    this.push.x += mx;
+    this.push.y += my;
+  }
+
+  /** Moves the world by the window's recent moves, smoothed and capped so a
+   *  jump of the window (a fast throw, a ledge snapping into place) swings
+   *  hair and clothes without flinging them. */
+  private swing(dt: number): void {
+    const limit = 4 * this.measure.height;
+    let vx = this.push.x / dt;
+    let vy = this.push.y / dt;
+    const speed = Math.hypot(vx, vy);
+    if (speed > limit) {
+      vx *= limit / speed;
+      vy *= limit / speed;
+    }
+    this.push.set(0, 0);
+    const k = 1 - Math.exp(-dt / 0.05);
+    this.pushVel.x += (vx - this.pushVel.x) * k;
+    this.pushVel.y += (vy - this.pushVel.y) * k;
+    if (Math.abs(this.pushVel.x) + Math.abs(this.pushVel.y) < 1e-6) return;
+    // Felt a little stronger than it is: at desktop speeds real cloth would
+    // hardly stir, and a companion's hair and skirt should.
+    const mx = SWING_GAIN * this.pushVel.x * dt;
+    const my = SWING_GAIN * this.pushVel.y * dt;
+    this.root.position.x += mx;
+    this.root.position.y += my;
+    this.cameraAt.x += mx;
+    this.cameraAt.y += my;
     if (Math.abs(this.root.position.x) > 500 || Math.abs(this.root.position.y) > 500) {
       // Far from the origin precision suffers: recentre and settle the springs.
       this.cameraAt.x -= this.root.position.x;
       this.cameraAt.y -= this.root.position.y;
       this.root.position.set(0, 0, 0);
+      this.pushVel.set(0, 0);
       this.vrm.springBoneManager?.reset();
     }
   }
@@ -404,11 +440,11 @@ export class VrmBody implements Body {
 
   update(dt: number, motion: Motion): void {
     const step = Math.min(dt, 0.1);
-    this.lastStep = Math.max(step, 1 / 120);
     const target = targetPose(motion, this.lastLook, this.proportions, this.target);
     this.trackHead(target, motion);
     this.blend(target, step);
     this.expressions(target, motion, step);
+    this.swing(step);
     if (this.floor) {
       this.floor.position.y = this.floorY;
       this.floor.updateWorldMatrix(false, false);
@@ -625,6 +661,12 @@ export class VrmBody implements Body {
     const ground = kind === "feet" || kind === "floor";
     this.floorY = ground ? S.v.y + 0.004 : NO_FLOOR;
     this.clip.constant = ground ? -(S.v.y - 0.006) : -NO_FLOOR;
+    if (this.expecting) {
+      // The window did not move after a pick-up or drop after all: keep her
+      // still and ease onto the anchor.
+      this.expecting = false;
+      this.settle.copy(this.expect);
+    }
     if (!this.cameraReady) {
       this.settle.set(0, 0);
       this.settleVel.set(0, 0);
@@ -632,10 +674,21 @@ export class VrmBody implements Body {
     } else {
       if (kind !== this.lastAnchor) {
         // Switching what rests on the anchor (feet to seat, seat to grip…):
-        // keep her still on screen this frame, wherever the brain moved the
-        // window, then ease onto the new anchor. A pick-up, where the brain
-        // moved the window by the right amount, then needs no easing at all.
+        // keep her still on screen, wherever the brain moved the window,
+        // then ease onto the new anchor.
         this.settle.set(this.cameraAt.x + this.moved.x - goal.x, this.cameraAt.y + this.moved.y - goal.y);
+        if (kind === "grip" || this.lastAnchor === "grip") {
+          // Picked up or let go: right after this frame the brain moves the
+          // window up by grip (less the seat when seated) or down by grip, in
+          // rest-pose units. Show her where that move will leave her; carry()
+          // corrects for any other move.
+          this.expect.copy(this.settle);
+          this.expecting = true;
+          const h = this.measure.height;
+          const lift = kind === "grip" ? (this.lastAnchor === "feet" ? this.grip : this.grip - this.seat) : -this.grip;
+          this.settle.y += lift * h;
+          this.settleVel.set(0, 0);
+        }
       }
       // A critically damped spring: she starts moving gently (sitting down,
       // getting up) and arrives without overshooting.
