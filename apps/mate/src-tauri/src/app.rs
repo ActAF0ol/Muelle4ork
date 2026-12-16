@@ -541,11 +541,14 @@ pub fn poll_follows(
     {
         let seen: Vec<(usize, isize, Option<Ledge>, bool)> = looks
             .iter()
-            .map(|&(index, window, at, last)| {
+            .map(|&(index, window, _at, last)| {
                 let now = desktop::top_edge(window);
                 let tell = match last {
-                    // The first look: only news the front end lacks.
-                    None => now.is_none_or(|ledge| ledge.top != at),
+                    // The first look always reports the window's whole top
+                    // edge once: the front end stood on a piece of it (the
+                    // part not covered) and needs the window's own ends to
+                    // ride it without guessing.
+                    None => true,
                     Some(last) => last != now,
                 };
                 (index, window, now, tell)
