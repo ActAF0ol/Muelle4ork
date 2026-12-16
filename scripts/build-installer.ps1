@@ -1,5 +1,6 @@
 # Builds the one-step installer: Muelle_<version>_x64-setup.exe.
 # Usage: scripts/build-installer.ps1   (from any folder)
+# From Linux, scripts/build-installer.sh cross-compiles the same installer.
 #
 # With TAURI_SIGNING_PRIVATE_KEY (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD) set,
 # it also writes the updater signature (<installer>.sig). Without them it
@@ -17,10 +18,24 @@ try {
     cargo build --release -p muelle
     if ($LASTEXITCODE) { throw 'cargo build muelle failed' }
 
+    # The desktop companions: their front end is embedded in muelle-mate.exe,
+    # so it is built first.
+    $mate = Join-Path $root 'apps/mate'
+    if (-not (Test-Path (Join-Path $mate 'node_modules'))) {
+        pnpm --dir $mate install --frozen-lockfile
+        if ($LASTEXITCODE) { throw 'pnpm install (apps/mate) failed' }
+    }
+    pnpm --dir $mate exec vite build
+    if ($LASTEXITCODE) { throw 'vite build (apps/mate) failed' }
+    cargo build --release -p muelle-mate
+    if ($LASTEXITCODE) { throw 'cargo build muelle-mate failed' }
+
     # Tauri bundles sidecars from src-tauri/binaries/<name>-<target triple>.exe.
     $binaries = Join-Path $root 'apps/settings/src-tauri/binaries'
     New-Item -ItemType Directory -Force $binaries -ErrorAction Stop | Out-Null
-    Copy-Item (Join-Path $target 'release/muelle.exe') (Join-Path $binaries "muelle-$triple.exe") -Force -ErrorAction Stop
+    foreach ($name in @('muelle', 'muelle-mate')) {
+        Copy-Item (Join-Path $target "release/$name.exe") (Join-Path $binaries "$name-$triple.exe") -Force -ErrorAction Stop
+    }
 
     $configs = @('--config', 'src-tauri/tauri.bundle.conf.json')
     if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {

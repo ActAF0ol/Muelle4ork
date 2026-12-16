@@ -59,6 +59,7 @@ import {
 } from "./visuals";
 import { type SectionId, SectionIcon } from "./icons";
 import { SearchSection } from "./SearchSection";
+import { CompanionsSection } from "./CompanionsSection";
 import { UpdateBanner } from "./UpdateBanner";
 import { WallpaperGallery } from "./WallpaperGallery";
 import { CameraSettings } from "./CameraSettings";
@@ -195,12 +196,13 @@ export function App() {
           .catch(() => alive && setUpdateState({ kind: "error" }));
       })
       .catch((error) => alive && setFailed(String(error)));
-    // The search window's "settings" result opens this app at its page.
+    // The search window's "settings" result and the companions' menu open
+    // this app at their page.
     initialSection()
-      .then((wanted) => { if (alive && wanted === "search") setSection("search"); })
+      .then((wanted) => { if (alive && isOpenable(wanted)) setSection(wanted); })
       .catch(() => { });
     const shown = listen<string>("show-section", ({ payload }) => {
-      if (alive && payload === "search") setSection("search");
+      if (alive && isOpenable(payload)) setSection(payload);
     });
     getVersion()
       .then((current) => alive && setVersion(current))
@@ -336,16 +338,19 @@ export function App() {
     setConfirmingReset(false);
     defaultConfig()
       .then(({ pinned: _pinned, recent: _recent, shortcutsFolder: _folder, ...defaults }) =>
-        // The folders and keywords the user added are theirs, too.
-        update(config?.search ? {
+        // The folders, keywords and alarms the user added are theirs, too.
+        update({
           ...defaults,
-          search: {
-            ...defaults.search,
-            folders: config.search.folders,
-            excludedFolders: config.search.excludedFolders,
-            keywords: config.search.keywords,
-          },
-        } : defaults),
+          ...(config?.search ? {
+            search: {
+              ...defaults.search,
+              folders: config.search.folders,
+              excludedFolders: config.search.excludedFolders,
+              keywords: config.search.keywords,
+            },
+          } : {}),
+          ...(config?.companionAlarms ? { companionAlarms: config.companionAlarms } : {}),
+        }),
       )
       .catch((error) => setFailed(String(error)));
   }, [confirmingReset, update]);
@@ -1123,6 +1128,8 @@ export function App() {
                 </>
               ) : null}
             </>
+          ) : section === "companions" ? (
+            <CompanionsSection t={t} config={config} onChange={update} />
           ) : section === "search" ? (
             <SearchSection
               t={t}
@@ -1230,7 +1237,11 @@ function updateHint(t: Texts, state: UpdateState, version: string): string {
   }
 }
 
-const SECTIONS: readonly SectionId[] = ["appearance", "dock", "windows", "menubar", "search", "system"];
+const SECTIONS: readonly SectionId[] = ["appearance", "dock", "windows", "menubar", "companions", "search", "system"];
+/** The sections another program may open Settings at (`search::section_from`). */
+const OPENABLE: readonly SectionId[] = ["search", "companions"];
+const isOpenable = (section: string | null): section is SectionId =>
+  OPENABLE.some((openable) => openable === section);
 
 const ICON_PROBLEMS: readonly IconProblem[] = ["format", "size", "square", "dimensions", "save"];
 /** What each refusal says. */
@@ -1313,6 +1324,8 @@ function sectionTitle(t: Texts, section: SectionId): string {
       return t.windows;
     case "menubar":
       return t.menuBar;
+    case "companions":
+      return t.companions;
     case "search":
       return t.search;
     case "system":

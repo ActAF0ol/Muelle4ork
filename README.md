@@ -35,11 +35,49 @@ What this fork adds or changes:
 - Quit Muelle from the menu bar's circle menu, live notification icons (such as
   OneDrive's sync status), and fixes for full-screen video on multiple
   monitors.
+- Desktop companions: anime characters and a black cat who live on your
+  desktop, sit on your windows and keep you company
+  ([below](#desktop-companions)).
 
 Get this fork's installer from its
 [Releases](https://github.com/derekdraiz-svg/Muelle4ork/releases) page. The
 Install section below is the original's and installs the original Muelle.
 Every change is listed in [CHANGELOG.md](CHANGELOG.md).
+
+### Desktop companions
+
+Characters that live on your desktop, as in the Steam app Desktop Mate. They
+stand on the desktop, sit on top of your windows with their legs dangling and
+ride along when a window moves, and hop from window to window. Drag one and it
+dangles and swings from the pointer; drop it on a window to sit it there. Rub
+its head for a pat (with hearts), click to poke it, double-click for the time
+and right-click for options. They play with the pointer, nap when you're away,
+tuck away at the edge of the screen while a window is maximized, hide while an
+app is full screen, and can show your alarms in a speech bubble.
+
+- **Turn them on** in Settings → **Companions** → *Desktop companions*, then
+  check up to four characters to put them out together. The same page sets
+  their size, what they do (hop between windows, play with the pointer, nap,
+  tuck away, smooth motion) and the alarms.
+- **Add your own characters** with *Add character (.vrm)…*: any VRM model up
+  to 128 MB, such as the ones on [VRoid Hub](https://hub.vroid.com/). Muelle
+  keeps its copy in `%APPDATA%\Muelle\companions`. Use only models whose
+  license allows it, and respect each author's terms.
+- **Light on your PC:** they run in a small program of their own,
+  `muelle-mate.exe`, that the Dock starts only while they are turned on. They
+  draw nothing while hidden and never go online.
+
+The characters that come with Muelle, with thanks to their creators:
+
+| Character | Creator | Terms |
+|---|---|---|
+| [Cute Girl](https://hub.vroid.com/en/characters/6361440505033342561/models/8330639398849826207) | Mijuuri | Credit required; free to share |
+| [Donny](https://hub.vroid.com/en/characters/5604575714637601129/models/5402433006084271686) | 不沈空母 | Free to share |
+| [Plu](https://hub.vroid.com/en/characters/1416176228034151785/models/4797271034321882642) | Plu | Included with the creator's permission; no changes allowed |
+| Kuro, the black cat | Drawn in code by Muelle | MIT, like Muelle |
+
+The three 3D models ship unchanged under their own terms, not Muelle's MIT
+license: see [apps/mate/characters/CREDITS.md](apps/mate/characters/CREDITS.md).
 
 <img width="1500" height="436" alt="Frame 1116606780" src="https://github.com/user-attachments/assets/3c91b488-214d-453d-a8c2-a9e0dc7f245e" />
 
@@ -208,6 +246,7 @@ pnpm build
 |---|---|
 | `apps/dock` | Native Windows dock |
 | `apps/settings` | Tauri desktop settings app |
+| `apps/mate` | Desktop companions, run by the dock as a process of its own |
 | `crates/muelle-core` | Platform-independent layout and animation logic |
 | `crates/muelle-shell` | Windows shell integration |
 | `crates/muelle-config` | Shared settings and persistence |

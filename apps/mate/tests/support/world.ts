@@ -1,0 +1,499 @@
+// A fake desktop for driving the behavior engine headless: screens, windows
+// with ledges, a body with fixed geometry and effects that only count. Time
+// moves in fixed 30 Hz ticks; `surfaces()` is async, so pending calls are let
+// through between ticks like the real bridge.
+
+import { Brain } from "../../src/brain";
+import type { Effects } from "../../src/fx";
+import {
+  DEFAULT_SETTINGS,
+  type CompanionSettings,
+  type Desktop,
+  type DesktopEvents,
+  type Ledge,
+  type Rect,
+  type SavedPlace,
+  type Screen,
+  type Surfaces,
+} from "../../src/desktop";
+import type { Body, Frame, Motion, Point } from "../../src/types";
+
+export { Brain, DEFAULT_SETTINGS };
+
+// ------------------------------------------------------------------ random
+
+/** Repeatable Math.random, so a failing run can be replayed by its seed. */
+export function seedRandom(seed: number): void {
+  let s = seed % 2147483647 || 7;
+  Math.random = () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
+// ------------------------------------------------------------------ globals
+
+const g = globalThis as unknown as { window?: unknown; devicePixelRatio?: number };
+g.window ??= { screen: { width: 1920, height: 1080 } };
+g.devicePixelRatio ??= 1;
+
+// ------------------------------------------------------------------ body
+
+export class FakeBody implements Body {
+  readonly kind = "cat" as const;
+  readonly grip = 0.72;
+  readonly seat = 0.05;
+  readonly element = {} as HTMLElement;
+  frame: Frame = { width: 100, height: 200, character: 100, anchor: { x: 55, y: 130 } };
+  ratio = 1;
+  layouts = 0;
+  carried = { x: 0, y: 0 };
+  motion: Motion | null = null;
+  updates = 0;
+  private readonly headPoint = { x: 0, y: 0, r: 0 };
+
+  layout(frame: Frame, pixelRatio: number): void {
+    this.frame = { ...frame, anchor: { ...frame.anchor } };
+    this.ratio = pixelRatio;
+    this.layouts += 1;
+  }
+  carry(dx: number, dy: number): void {
+    this.carried.x += dx;
+    this.carried.y += dy;
+  }
+  update(_dt: number, motion: Motion): void {
+    this.motion = { ...motion, look: motion.look && { ...motion.look } };
+    this.updates += 1;
+  }
+  /** Top and bottom of the drawn character in window CSS pixels, by pose. */
+  extent(): { top: number; bottom: number } {
+    const { anchor, character: c } = this.frame;
+    switch (this.motion?.base) {
+      case "dangle":
+        return { top: anchor.y - (1 - this.grip) * c, bottom: anchor.y + this.grip * c };
+      case "sit":
+        return { top: anchor.y - 0.55 * c, bottom: anchor.y + 0.4 * c };
+      case "floorSit":
+        return { top: anchor.y - 0.62 * c, bottom: anchor.y };
+      default:
+        return { top: anchor.y - c, bottom: anchor.y };
+    }
+  }
+  hit(p: Point): boolean {
+    const { top, bottom } = this.extent();
+    const cx = this.frame.anchor.x;
+    const cy = (top + bottom) / 2;
+    const rx = this.frame.character * 0.2;
+    const ry = (bottom - top) / 2;
+    return ((p.x - cx) / rx) ** 2 + ((p.y - cy) / ry) ** 2 <= 1;
+  }
+  head(): { x: number; y: number; r: number } {
+    const r = this.frame.character * 0.09;
+    this.headPoint.x = this.frame.anchor.x;
+    this.headPoint.y = this.extent().top + r;
+    this.headPoint.r = r;
+    return this.headPoint;
+  }
+  dispose(): void {}
+}
+
+// ------------------------------------------------------------------ effects
+
+export class FakeFx {
+  hearts = 0;
+  zs = 0;
+  bangs = 0;
+  bubbles = 0;
+  bubble_: { text: string; detail: string | null } | null = null;
+  scale = 0;
+  setScale(character: number): void {
+    this.scale = character;
+  }
+  heart(): void {
+    this.hearts += 1;
+  }
+  z(): void {
+    this.zs += 1;
+  }
+  bang(): void {
+    this.bangs += 1;
+  }
+  bubble(text: string | null, detail: string | null): void {
+    if (text === null) {
+      this.bubble_ = null;
+      return;
+    }
+    if (!this.bubble_) this.bubbles += 1;
+    this.bubble_ = { text, detail };
+  }
+  moveBubble(): void {}
+}
+
+// ------------------------------------------------------------------ desktop
+
+export interface FakeWindow {
+  id: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  minimized?: boolean;
+}
+
+type Handlers = { [K in keyof DesktopEvents]?: DesktopEvents[K][] };
+
+export class FakeDesktop implements Desktop {
+  screens: Screen[];
+  /** Front first. */
+  windows: FakeWindow[];
+  private readonly handlers: Handlers = {};
+  following: number | null = null;
+  followAt = 0;
+  follows: (number | null)[] = [];
+  places: [number, number, number, number][] = [];
+  shows: boolean[] = [];
+  saves: SavedPlace[] = [];
+  menus: Point[] = [];
+  catching = false;
+  surfaceCalls = 0;
+  pending = 0;
+  /** When set, surfaces() fails (the bridge can drop a call). */
+  failSurfaces = false;
+
+  constructor(screens: Screen[], windows: FakeWindow[] = []) {
+    this.screens = screens;
+    this.windows = windows;
+  }
+
+  /** The visible pieces of each window's top edge, like the mate process reports them. */
+  ledges(): Ledge[] {
+    const out: Ledge[] = [];
+    const shown = this.windows.filter((w) => !w.minimized);
+    shown.forEach((win, i) => {
+      let pieces: [number, number][] = [[win.x, win.x + win.w]];
+      for (const above of shown.slice(0, i)) {
+        if (above.y > win.y || above.y + above.h <= win.y) continue;
+        const a = above.x;
+        const b = above.x + above.w;
+        pieces = pieces.flatMap(([l, r]): [number, number][] =>
+          b <= l || a >= r
+            ? [[l, r]]
+            : ([
+                [l, Math.min(r, a)],
+                [Math.max(l, b), r],
+              ] as [number, number][]).filter(([x, y]) => y - x > 0),
+        );
+      }
+      for (const [left, right] of pieces) if (right - left >= 40) out.push({ window: win.id, left, right, top: win.y });
+    });
+    return out;
+  }
+
+  surfaces(): Promise<Surfaces> {
+    this.surfaceCalls += 1;
+    this.pending += 1;
+    const snapshot: Surfaces = {
+      screens: this.screens.map((s) => ({ bounds: { ...s.bounds }, work: { ...s.work }, scale: s.scale })),
+      ledges: this.ledges(),
+    };
+    const fail = this.failSurfaces;
+    return Promise.resolve().then(() => {
+      this.pending -= 1;
+      if (fail) throw new Error("bridge dropped the call");
+      return snapshot;
+    });
+  }
+  place(x: number, y: number, width: number, height: number): void {
+    this.places.push([x, y, width, height]);
+  }
+  show(visible: boolean): void {
+    this.shows.push(visible);
+  }
+  catchPointer(on: boolean): void {
+    this.catching = on;
+  }
+  follow(window: number | null, at: number): void {
+    this.following = window;
+    this.followAt = at;
+    this.follows.push(window);
+  }
+  menu(at: Point): void {
+    this.menus.push(at);
+  }
+  save(place: SavedPlace): void {
+    this.saves.push(place);
+  }
+  on<K extends keyof DesktopEvents>(event: K, handler: DesktopEvents[K]): void {
+    ((this.handlers[event] ??= []) as DesktopEvents[K][]).push(handler);
+  }
+  emit<K extends keyof DesktopEvents>(event: K, ...args: Parameters<DesktopEvents[K]>): void {
+    for (const h of this.handlers[event] ?? []) (h as (...a: Parameters<DesktopEvents[K]>) => void)(...args);
+  }
+  get lastPlace(): [number, number, number, number] | undefined {
+    return this.places[this.places.length - 1];
+  }
+}
+
+// ------------------------------------------------------------------ screens
+
+export function screen(left: number, top: number, width: number, height: number, scale = 1, work?: Partial<Rect>): Screen {
+  const bounds = { left, top, right: left + width, bottom: top + height };
+  // Muelle's menu bar on top and the Dock's reserved space at the bottom, in physical pixels.
+  const w = { left, top: top + Math.round(28 * scale), right: left + width, bottom: top + height - Math.round(48 * scale), ...work };
+  return { bounds, work: w, scale };
+}
+
+// ------------------------------------------------------------------ world
+
+/** Internal state the tests peek at (TypeScript privates are plain properties at run time). */
+interface BrainInside {
+  pos: Point;
+  vel: Point;
+  mode: string;
+  support: { kind: "floor" | "ledge"; left: number; right: number; top: number; window?: number; screen?: number } | null;
+  H: number;
+  scale: number;
+  plan: unknown[];
+  samples: unknown[];
+  clicks: unknown[];
+  surfaces: Surfaces;
+  swing: number;
+  excitement: number;
+  chaseTime: number;
+  chaseCooldown: number;
+  time: number;
+}
+
+export interface WorldOptions {
+  screens: Screen[];
+  windows?: FakeWindow[];
+  settings?: Partial<CompanionSettings>;
+  index?: number;
+  seed?: number;
+}
+
+const DT = 1 / 30;
+
+export class World {
+  readonly desktop: FakeDesktop;
+  readonly body = new FakeBody();
+  readonly fx = new FakeFx();
+  readonly brain: Brain;
+  readonly settings: CompanionSettings;
+  cursorAt: Point = { x: -5000, y: -5000 };
+  buttons = 0;
+  /** Problems seen by `check()` on any tick. */
+  problems: string[] = [];
+  ticks = 0;
+
+  constructor(opts: WorldOptions) {
+    seedRandom(opts.seed ?? 7);
+    this.desktop = new FakeDesktop(opts.screens, opts.windows ?? []);
+    this.settings = { ...DEFAULT_SETTINGS, ...opts.settings };
+    this.brain = new Brain(this.body, this.desktop, this.fx as unknown as Effects, { ...this.settings }, opts.index ?? 0);
+  }
+
+  get in(): BrainInside {
+    return this.brain as unknown as BrainInside;
+  }
+  get pos(): Point {
+    return this.in.pos;
+  }
+  get mode(): string {
+    return this.in.mode;
+  }
+  get H(): number {
+    return this.in.H;
+  }
+  get motion(): Motion {
+    if (!this.body.motion) throw new Error("no frame drawn yet");
+    return this.body.motion;
+  }
+  get support(): BrainInside["support"] {
+    return this.in.support;
+  }
+
+  async start(saved: SavedPlace | null = null): Promise<void> {
+    await this.brain.start(saved);
+  }
+
+  async flush(): Promise<void> {
+    // Let a pending surfaces() call resolve (a few microtask turns).
+    for (let i = 0; i < 6 && this.desktop.pending > 0; i++) await Promise.resolve();
+    if (this.desktop.pending > 0) await new Promise((r) => setImmediate(r));
+  }
+
+  /** One 30 Hz frame. */
+  async tick(dt = DT): Promise<void> {
+    this.brain.tick(dt);
+    this.ticks += 1;
+    this.check();
+    await this.flush();
+  }
+
+  /** Runs for a while; `each` runs before every frame with the elapsed seconds. */
+  async run(seconds: number, each?: (t: number) => void | boolean, dt = DT): Promise<number> {
+    const n = Math.round(seconds / dt);
+    for (let i = 0; i < n; i++) {
+      if (each && each(i * dt) === true) return i * dt;
+      await this.tick(dt);
+    }
+    return n * dt;
+  }
+
+  /** Runs until a condition holds (checked after each frame), or fails after `limit` seconds. */
+  async until(cond: () => boolean, limit: number, what = "condition", each?: (t: number) => void): Promise<number> {
+    const n = Math.round(limit / DT);
+    for (let i = 0; i < n; i++) {
+      each?.(i * DT);
+      await this.tick();
+      if (cond()) return (i + 1) * DT;
+    }
+    throw new Error(`timed out after ${limit}s waiting for ${what} (mode ${this.mode}, pos ${fmt(this.pos)})`);
+  }
+
+  async settle(limit = 6): Promise<void> {
+    await this.until(() => this.support !== null && ["idle", "walk", "sit", "rest"].includes(this.mode), limit, "standing");
+  }
+
+  // ---------------------------------------------------------------- input
+
+  cursor(x: number, y: number, buttons = this.buttons): void {
+    if (x === this.cursorAt.x && y === this.cursorAt.y && buttons === this.buttons) return;
+    this.cursorAt = { x, y };
+    this.buttons = buttons;
+    this.desktop.emit("cursor", { x, y }, buttons);
+  }
+  down(x = this.cursorAt.x, y = this.cursorAt.y): void {
+    this.cursor(x, y, 1);
+    this.brain.pointerDown({ x, y }, 0);
+  }
+  up(x = this.cursorAt.x, y = this.cursorAt.y): void {
+    this.cursor(x, y, 0);
+    this.brain.pointerUp({ x, y });
+  }
+  /** Head center and radius in screen pixels, from the last frame. */
+  head(): { x: number; y: number; r: number } {
+    const h = this.body.head();
+    const w = this.brain.window;
+    const k = this.in.scale;
+    return { x: w.x + h.x * k, y: w.y + h.y * k, r: h.r * k };
+  }
+  /** A point on her chest, in screen pixels. */
+  chest(): Point {
+    const h = this.head();
+    return { x: h.x, y: h.y + h.r * 2.6 };
+  }
+  async click(at: Point = this.chest()): Promise<void> {
+    this.down(at.x, at.y);
+    await this.tick();
+    await this.tick();
+    this.up(at.x, at.y);
+  }
+
+  // ---------------------------------------------------------------- windows
+
+  window(id: number): FakeWindow {
+    const w = this.desktop.windows.find((x) => x.id === id);
+    if (!w) throw new Error(`no window ${id}`);
+    return w;
+  }
+  /** Reports the followed window's ledge, like the mate process does when it moves. */
+  reportLedge(): void {
+    const id = this.desktop.following;
+    if (id === null) return;
+    const pieces = this.desktop.ledges().filter((l) => l.window === id);
+    if (!pieces.length) {
+      this.desktop.emit("ledge", null);
+      return;
+    }
+    // The piece under her (or the nearest one).
+    const x = this.pos.x;
+    pieces.sort((a, b) => dist(a, x) - dist(b, x));
+    this.desktop.emit("ledge", { ...pieces[0] });
+  }
+  moveWindow(id: number, dx: number, dy: number): void {
+    const w = this.window(id);
+    w.x += dx;
+    w.y += dy;
+    this.reportLedge();
+  }
+  resizeWindow(id: number, left: number, right: number): void {
+    const w = this.window(id);
+    w.x = left;
+    w.w = right - left;
+    this.reportLedge();
+  }
+  closeWindow(id: number): void {
+    this.desktop.windows = this.desktop.windows.filter((w) => w.id !== id);
+    if (this.desktop.following === id) this.desktop.emit("ledge", null);
+  }
+
+  // ---------------------------------------------------------------- checks
+
+  /** The virtual desktop's outer box. */
+  virtual(): Rect {
+    const s = this.desktop.screens;
+    return {
+      left: Math.min(...s.map((x) => x.bounds.left)),
+      top: Math.min(...s.map((x) => x.bounds.top)),
+      right: Math.max(...s.map((x) => x.bounds.right)),
+      bottom: Math.max(...s.map((x) => x.bounds.bottom)),
+    };
+  }
+  /** The screen whose bounds hold a point, if any. */
+  screenOf(p: Point): Screen | undefined {
+    return this.desktop.screens.find((s) => p.x >= s.bounds.left && p.x <= s.bounds.right && p.y >= s.bounds.top - 2 && p.y <= s.bounds.bottom + 2);
+  }
+
+  check(): void {
+    const i = this.in;
+    const bad = (what: string) => {
+      if (this.problems.length < 20) this.problems.push(`t=${i.time.toFixed(2)} ${what}`);
+    };
+    const nums: [string, number][] = [
+      ["pos.x", i.pos.x],
+      ["pos.y", i.pos.y],
+      ["vel.x", i.vel.x],
+      ["vel.y", i.vel.y],
+      ["H", i.H],
+      ["swing", i.swing],
+    ];
+    const m = this.body.motion;
+    if (m) {
+      nums.push(["walkPhase", m.walkPhase], ["airLift", m.airLift], ["crouch", m.crouch], ["swing", m.swing], ["facing", m.facing]);
+      nums.push(["gestureTime", m.gestureTime], ["time", m.time]);
+      if (m.look) nums.push(["look.x", m.look.x], ["look.y", m.look.y]);
+      if (Math.abs(m.swing) > 1.2) bad(`swing out of range ${m.swing}`);
+      if (m.crouch < 0 || m.crouch > 1) bad(`crouch out of range ${m.crouch}`);
+      if (m.airLift < -1 || m.airLift > 1) bad(`airLift out of range ${m.airLift}`);
+    }
+    for (const [name, v] of nums) if (!Number.isFinite(v)) bad(`${name} is ${v}`);
+    const p = this.desktop.lastPlace;
+    if (p) {
+      for (const v of p) if (!Number.isInteger(v)) bad(`place(${p.join(", ")}) not whole`);
+      if (p[2] <= 0 || p[3] <= 0) bad(`place size ${p[2]}×${p[3]}`);
+    }
+    if (this.mode !== "hidden") {
+      const v = this.virtual();
+      const slack = i.H * 0.25;
+      // The anchor (feet, seat or grip) stays on the virtual desktop; while held it follows the pointer.
+      if (this.mode !== "held") {
+        if (i.pos.x < v.left - 1 || i.pos.x > v.right + 1) bad(`x ${i.pos.x.toFixed(1)} off the desktop`);
+        if (i.pos.y > v.bottom + 1 || i.pos.y < v.top - slack * 4) bad(`y ${i.pos.y.toFixed(1)} off the desktop`);
+      }
+      if (i.support && this.mode !== "held" && !this.screenOf(i.pos)) bad(`standing off every screen at ${fmt(i.pos)}`);
+    }
+  }
+  assertClean(): void {
+    if (this.problems.length) throw new Error(`invariants broken:\n  ${this.problems.join("\n  ")}`);
+  }
+}
+
+function dist(l: Ledge, x: number): number {
+  return x < l.left ? l.left - x : x > l.right ? x - l.right : 0;
+}
+
+export function fmt(p: Point): string {
+  return `(${p.x.toFixed(1)}, ${p.y.toFixed(1)})`;
+}

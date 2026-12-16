@@ -6,6 +6,71 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.57]
+
+### English
+
+- New: **desktop companions**, as in Desktop Mate. Characters live on your
+  desktop and keep you company. Turn them on in Settings → **Companions**;
+  they are off until you do.
+  - Three 3D anime characters, Cute Girl (by Mijuuri), Donny (by 不沈空母)
+    and Plu (by Plu, included with the creator's permission), and Kuro, a
+    black cat drawn by Muelle. Put out up to four at once.
+  - They stand on the desktop, sit on top of windows with their legs
+    dangling and ride along when a window moves, and hop from window to
+    window.
+  - Drag one anywhere: it dangles and swings from the pointer. Drop it on a
+    window to sit it there. Rub its head for a pat (with hearts), click to
+    poke it, double-click for the time, right-click for options. Move the
+    pointer quickly nearby and they play with it.
+  - They nap when you're away (after 5 minutes, or the time you choose),
+    tuck away at the edge of the screen while a window is maximized, and
+    hide while an app is full screen.
+  - Alarms: at the time and on the days you choose, a companion wakes up,
+    waves and shows your label in a speech bubble.
+  - Settings for their size and for hopping, playing with the pointer,
+    napping, tucking away and smooth motion (60 frames a second instead of
+    30).
+  - Add your own characters with **Add character (.vrm)…**: VRM models, such
+    as those from VRoid Hub, up to 128 MB. Respect each model's license and
+    its author's terms.
+- The companions run in a small program of their own, muelle-mate.exe, that
+  the Dock starts only while they are turned on. Nothing is drawn while
+  they are hidden, and they never go online.
+- The installer is about 35 MB bigger: it carries the three characters.
+
+### Español
+
+- Nuevo: **acompañantes de escritorio**, como en Desktop Mate. Personajes
+  que viven en tu escritorio y te hacen compañía. Actívalos en
+  Configuración → **Acompañantes**; están apagados hasta que lo hagas.
+  - Tres personajes de anime en 3D, Cute Girl (de Mijuuri), Donny (de
+    不沈空母) y Plu (de Plu, incluida con permiso de su creador), y Kuro, una
+    gata negra dibujada por Muelle. Saca hasta cuatro a la vez.
+  - Se paran en el escritorio, se sientan encima de las ventanas con las
+    piernas colgando y viajan con ellas cuando se mueven, y saltan de
+    ventana en ventana.
+  - Arrastra uno a cualquier parte: cuelga del puntero y se balancea.
+    Suéltalo sobre una ventana para que se siente ahí. Frótale la cabeza
+    para acariciarlo (con corazones), haz clic para darle un toque, doble
+    clic para que te diga la hora y clic derecho para ver opciones. Mueve el
+    puntero rápido cerca de ellos y juegan con él.
+  - Duermen la siesta cuando no estás (a los 5 minutos, o al tiempo que
+    elijas), se apartan al borde de la pantalla mientras una ventana está
+    maximizada y se esconden mientras una app está en pantalla completa.
+  - Alarmas: a la hora y los días que elijas, un acompañante se despierta,
+    saluda y muestra tu etiqueta en un bocadillo.
+  - Opciones para su tamaño y para saltar entre ventanas, jugar con el
+    puntero, la siesta, apartarse y el movimiento fluido (60 imágenes por
+    segundo en vez de 30).
+  - Añade tus propios personajes con **Añadir personaje (.vrm)…**: modelos
+    VRM, como los de VRoid Hub, de hasta 128 MB. Respeta la licencia de cada
+    modelo y las condiciones de su autor.
+- Los acompañantes funcionan en un pequeño programa propio, muelle-mate.exe,
+  que el Dock inicia solo mientras están activados. No se dibuja nada
+  mientras están ocultos, y nunca se conectan a internet.
+- El instalador pesa unos 35 MB más: lleva los tres personajes.
+
 ## [0.1.56]
 
 ### English

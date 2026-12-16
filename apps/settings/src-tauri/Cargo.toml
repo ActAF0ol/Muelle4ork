@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 muelle-config.workspace = true
 muelle-protect.workspace = true
 muelle-shell.workspace = true
+muelle-vrm.workspace = true
 serde.workspace = true
 tauri = { version = "2", features = [] }
 tauri-plugin-updater = "2"
@@ -27,7 +28,7 @@ png = "0.18"
 # Reuse the Dock's HTTP/TLS stack; instantiated only for an uncached choice.
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
 sha2 = "0.10"
-windows = { workspace = true, features = ["Devices_Geolocation", "Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
+windows = { workspace = true, features = ["Devices_Geolocation", "Foundation", "Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 windows-core.workspace = true
 windows-future = "0.3"
 

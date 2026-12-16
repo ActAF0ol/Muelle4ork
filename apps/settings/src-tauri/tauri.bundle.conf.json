@@ -11,8 +11,15 @@
     "shortDescription": "Dock estilo macOS para Windows",
     "category": "Utility",
     "externalBin": [
-      "binaries/muelle"
+      "binaries/muelle",
+      "binaries/muelle-mate"
     ],
+    "resources": {
+      "../../mate/characters/cutegirl.vrm": "companions/cutegirl.vrm",
+      "../../mate/characters/donny.vrm": "companions/donny.vrm",
+      "../../mate/characters/plu.vrm": "companions/plu.vrm",
+      "../../mate/characters/CREDITS.md": "companions/CREDITS.md"
+    },
     "windows": {
       "nsis": {
         "template": "installer/installer.nsi",

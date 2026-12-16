@@ -2367,6 +2367,7 @@ dependencies = [
  "muelle-config",
  "muelle-protect",
  "muelle-shell",
+ "muelle-vrm",
  "png",
  "reqwest",
  "serde",
@@ -2391,6 +2392,14 @@ dependencies = [
  "thiserror 2.0.21",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "muelle-vrm"
+version = "0.1.56"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -1,5 +1,6 @@
-; The dock (muelle.exe) is a bundled sidecar, not the Tauri main binary, so the
-; installer stops and starts it itself.
+; The dock (muelle.exe) and the desktop companions (muelle-mate.exe) are bundled
+; sidecars, not the Tauri main binary, so the installer stops them itself and
+; starts the dock, which starts the companions when they are turned on.
 !include "${__FILEDIR__}\taskbar.nsh"
 !define MUELLE_INSTALLER_DIRECTORY "${__FILEDIR__}"
 !include "${__FILEDIR__}\privacy-preferences.nsh"
@@ -40,8 +41,34 @@
   ${EndIf}
 !macroend
 
+; The companions process exits by itself once the dock is gone (it waits on
+; the dock's process), but it may still be closing its windows: wait for every
+; muelle-mate.exe to exit, then force any that remain, so the file and the
+; models beside it can be replaced or removed. Run after MUELLE_STOP_DOCK, or
+; the dock would start the companions again.
+!macro MUELLE_STOP_MATE
+  StrCpy $R8 0
+  ${Do}
+    nsis_tauri_utils::FindProcessCurrentUser "muelle-mate.exe"
+    Pop $R9
+    ${If} $R9 <> 0
+      ${Break}
+    ${EndIf}
+    ${If} $R8 >= 30
+      ; Still running after 3 s: force it.
+      nsis_tauri_utils::KillProcessCurrentUser "muelle-mate.exe"
+      Pop $R9
+      Sleep 300
+      ${Break}
+    ${EndIf}
+    Sleep 100
+    IntOp $R8 $R8 + 1
+  ${Loop}
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro MUELLE_STOP_DOCK
+  !insertmacro MUELLE_STOP_MATE
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
@@ -62,6 +89,7 @@
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro MUELLE_STOP_DOCK
+  !insertmacro MUELLE_STOP_MATE
   ${If} $MuelleTaskbarRestored <> 1
     SetErrorLevel 2
     Abort "Windows taskbar restoration could not be verified. Uninstall stopped before removing Muelle or recovery data. Retry when Explorer is responding."

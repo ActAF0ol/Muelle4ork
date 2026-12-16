@@ -1,0 +1,311 @@
+import { useEffect, useState } from "react";
+import {
+  type CompanionAlarm,
+  type CompanionEntry,
+  type CompanionProblem,
+  type Config,
+  COMPANIONS,
+  addCompanion,
+  listCompanions,
+  logError,
+  removeCompanion,
+} from "./config";
+import { Card, Row, Select, Slider, Toggle } from "./controls";
+import type { Texts } from "./i18n";
+
+const builtIn = (id: string, name: string, author: string, kind: CompanionEntry["kind"] = "vrm"): CompanionEntry => ({
+  id, name, author, credit: null, license: "", redistribution: null, builtIn: true, kind, thumbnail: null, missing: false,
+});
+
+/** The characters that ship with Muelle, in `muelle_config::BUILT_IN_COMPANIONS`
+ * order: shown at once, and replaced by what the files say once listed. */
+const BUILT_IN: readonly CompanionEntry[] = [
+  builtIn("cutegirl", "Cute Girl", "Mijuuri"),
+  builtIn("donny", "Donny", "不沈空母"),
+  builtIn("plu", "Plu", "Plu"),
+  builtIn("kuro", "Kuro", "Muelle", "cat"),
+];
+
+/** Plu's creator lets Muelle ship her; the credit says so. */
+const WITH_PERMISSION = new Set(["plu"]);
+
+const PROBLEMS: readonly CompanionProblem[] = ["format", "size", "save"];
+const PROBLEM_TEXTS = {
+  format: "companionsAddFormat",
+  size: "companionsAddSize",
+  save: "companionsAddSave",
+} as const satisfies Record<CompanionProblem, keyof Texts>;
+
+/** As `muelle_config::CompanionAlarm::minutes` accepts it. */
+export const ALARM_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** The characters out after a check changes: never more than
+ * `COMPANIONS.atOnce`, and never none, so turning companions on always
+ * shows someone. */
+export function chooseCompanion(out: readonly string[], id: string, on: boolean): string[] {
+  if (on) return out.includes(id) || out.length >= COMPANIONS.atOnce ? [...out] : [...out, id];
+  const rest = out.filter((other) => other !== id);
+  return rest.length > 0 ? rest : [...out];
+}
+
+/** An alarm's days with one flipped; the last day cannot be taken away,
+ * since `muelle_config` drops an alarm that never goes off. */
+export function toggleDay(days: number, day: number): number {
+  const next = (days ^ (1 << day)) & COMPANIONS.everyDay;
+  return next === 0 ? days : next;
+}
+
+export const newAlarm = (): CompanionAlarm => ({ time: "09:00", label: "", days: COMPANIONS.everyDay, enabled: true });
+
+interface CompanionsSectionProps {
+  t: Texts;
+  config: Config;
+  onChange: (patch: Partial<Config>) => void;
+}
+
+export function CompanionsSection({ t, config, onChange }: CompanionsSectionProps) {
+  const [entries, setEntries] = useState<readonly CompanionEntry[]>(BUILT_IN);
+  const [listed, setListed] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [notice, setNotice] = useState<CompanionProblem | "remove" | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    listCompanions()
+      .then((list) => {
+        if (!alive) return;
+        setEntries(list);
+        setListed(true);
+      })
+      .catch(logError("companions list"));
+    return () => { alive = false; };
+  }, []);
+
+  const enabled = config.companions ?? false;
+  const saved = config.companionCharacters ?? [COMPANIONS.default];
+  // A character whose file was deleted no longer counts once the list is in.
+  const out = listed ? saved.filter((id) => entries.some((entry) => entry.id === id)) : saved;
+  const alarms = config.companionAlarms ?? [];
+  const nap = config.companionNapMinutes ?? COMPANIONS.nap.default;
+
+  const turn = (companions: boolean) => {
+    const first = entries.find((entry) => !entry.missing)?.id ?? COMPANIONS.default;
+    onChange(companions && out.length === 0 ? { companions, companionCharacters: [first] } : { companions });
+  };
+
+  const add = () => {
+    setAdding(true);
+    setNotice(null);
+    addCompanion(t.companionsModels)
+      .then((entry) => {
+        if (entry) setEntries((list) => [...list.filter((other) => other.id !== entry.id), entry]);
+      })
+      .catch((code) => setNotice(PROBLEMS.find((problem) => problem === code) ?? "save"))
+      .finally(() => setAdding(false));
+  };
+
+  const remove = (entry: CompanionEntry) => {
+    setNotice(null);
+    removeCompanion(entry.id)
+      .then(() => {
+        setEntries((list) => list.filter((other) => other.id !== entry.id));
+        if (saved.includes(entry.id)) {
+          const rest = saved.filter((id) => id !== entry.id);
+          onChange({ companionCharacters: rest.length > 0 ? rest : [COMPANIONS.default] });
+        }
+      })
+      .catch((error) => {
+        setNotice("remove");
+        logError("remove companion")(error);
+      });
+  };
+
+  const setAlarms = (companionAlarms: CompanionAlarm[]) => onChange({ companionAlarms });
+  const setAlarm = (index: number, patch: Partial<CompanionAlarm>) =>
+    setAlarms(alarms.map((alarm, other) => (other === index ? { ...alarm, ...patch } : alarm)));
+
+  const toggle = (
+    key: "companionHop" | "companionPlay" | "companionTuckWhenMaximized" | "companionSmooth",
+    label: string,
+    fallback: boolean,
+    hint?: string,
+  ) => (
+    <Row label={label} hint={hint}>
+      <Toggle label={label} checked={config[key] ?? fallback} onChange={(on) => onChange({ [key]: on })} />
+    </Row>
+  );
+
+  const card = (entry: CompanionEntry) => {
+    const isOut = out.includes(entry.id);
+    const blocked = isOut ? out.length <= 1 : out.length >= COMPANIONS.atOnce || entry.missing;
+    const byline = entry.author ? t.companionsBy.replace("{author}", entry.author) : "";
+    return (
+      <div className="companion-card" key={entry.id} data-out={isOut ? "" : undefined}>
+        <label className="companion-pick" title={!isOut && blocked && !entry.missing ? t.companionsCharactersHint : undefined}>
+          <span className="companion-picture" data-missing={entry.missing ? "" : undefined} aria-hidden="true">
+            {entry.kind === "cat" ? KURO_FACE : entry.thumbnail ? <img src={entry.thumbnail} alt="" draggable={false} /> : FIGURE}
+          </span>
+          <input
+            type="checkbox"
+            className="companion-check"
+            aria-label={t.companionsPutOut.replace("{name}", entry.name)}
+            checked={isOut}
+            disabled={blocked}
+            onChange={(event) => onChange({ companionCharacters: chooseCompanion(out, entry.id, event.target.checked) })}
+          />
+          <span className="companion-name" dir="auto">{entry.name}</span>
+        </label>
+        {entry.builtIn ? <span className="companion-badge">{t.companionsBuiltIn}</span> : null}
+        {byline ? <span className="companion-detail" dir="auto">{byline}</span> : null}
+        {!entry.builtIn && entry.license ? <span className="companion-detail" dir="auto">{entry.license}</span> : null}
+        {entry.missing ? <span className="companion-detail companion-warning">{t.companionsMissing}</span> : null}
+        {entry.redistribution === false ? <span className="companion-detail">{t.companionsNoSharing}</span> : null}
+        {entry.builtIn ? null : (
+          <button type="button" className="push companion-remove" aria-label={`${t.companionsRemove}: ${entry.name}`}
+            onClick={() => remove(entry)}>
+            {t.companionsRemove}
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const napChoices = [...new Set<number>([...COMPANIONS.nap.choices, nap])].sort((a, b) => a - b);
+
+  return (
+    <>
+      <Card>
+        <Row label={t.companionsEnabled} hint={t.companionsEnabledHint}>
+          <Toggle label={t.companionsEnabled} checked={enabled} onChange={turn} />
+        </Row>
+      </Card>
+      <Card title={t.companionsCharacters}>
+        <p className="row-hint companion-intro">{t.companionsCharactersHint}</p>
+        <div className="companion-grid">{entries.map(card)}</div>
+        <Row label={t.companionsOwn} hint={t.companionsOwnHint}>
+          <button type="button" className="push" disabled={adding} onClick={add}>{t.companionsAdd}</button>
+        </Row>
+        {notice ? (
+          <p className="error companion-notice" role="alert">
+            {notice === "remove" ? t.companionsRemoveError : t[PROBLEM_TEXTS[notice]]}
+          </p>
+        ) : null}
+      </Card>
+      <Card title={t.companionsBehavior}>
+        <Row label={t.companionsSize} hint={t.companionsSizeHint}>
+          <Slider
+            label={t.companionsSize}
+            value={config.companionSize ?? COMPANIONS.size.default}
+            min={COMPANIONS.size.min}
+            max={COMPANIONS.size.max}
+            unit="%"
+            onChange={(companionSize) => onChange({ companionSize })}
+          />
+        </Row>
+        {toggle("companionHop", t.companionsHop, true)}
+        {toggle("companionPlay", t.companionsPlay, true)}
+        {toggle("companionTuckWhenMaximized", t.companionsTuck, true)}
+        {toggle("companionSmooth", t.companionsSmooth, false, t.companionsSmoothHint)}
+        <Row label={t.companionsNap} hint={t.companionsNapHint}>
+          <Select
+            label={t.companionsNap}
+            value={String(nap)}
+            options={napChoices.map((minutes) => ({
+              value: String(minutes),
+              label: minutes === 0 ? t.companionsNapNever : t.companionsNapMinutes.replace("{minutes}", String(minutes)),
+            }))}
+            onChange={(minutes) => onChange({ companionNapMinutes: Number(minutes) })}
+          />
+        </Row>
+      </Card>
+      <Card>
+        <Row label={t.companionsAlarms} hint={t.companionsAlarmsHint}>
+          <button type="button" className="push" disabled={alarms.length >= COMPANIONS.alarms}
+            onClick={() => setAlarms([...alarms, newAlarm()])}>
+            {t.companionsAlarmAdd}
+          </button>
+        </Row>
+        {alarms.map((alarm, index) => (
+          // Alarms have no identity of their own; their place is it.
+          <div className="list-item companion-alarm" key={index}>
+            <input
+              type="time"
+              className="text-input companion-time"
+              aria-label={t.companionsAlarmTime}
+              step={60}
+              required
+              value={alarm.time}
+              // A half-typed time reads as empty; the saved one stays.
+              onChange={(event) => { if (ALARM_TIME.test(event.target.value)) setAlarm(index, { time: event.target.value }); }}
+            />
+            <input
+              type="text"
+              className="text-input companion-label"
+              aria-label={t.companionsAlarmLabel}
+              placeholder={t.companionsAlarmPlaceholder}
+              maxLength={COMPANIONS.label}
+              spellCheck={false}
+              value={alarm.label}
+              onChange={(event) => setAlarm(index, { label: event.target.value.slice(0, COMPANIONS.label) })}
+            />
+            <span className="day-chips" role="group" aria-label={t.companionsAlarmDays}>
+              {t.companionsWeekdays.map((day, bit) => (
+                <button type="button" key={bit} className="day-chip" aria-pressed={(alarm.days & (1 << bit)) !== 0}
+                  onClick={() => setAlarm(index, { days: toggleDay(alarm.days, bit) })}>
+                  {day}
+                </button>
+              ))}
+            </span>
+            <Toggle label={t.companionsAlarmOn} checked={alarm.enabled} onChange={(on) => setAlarm(index, { enabled: on })} />
+            <button type="button" className="push" aria-label={`${t.companionsAlarmDelete}: ${alarm.time}`}
+              onClick={() => setAlarms(alarms.filter((_, other) => other !== index))}>
+              {t.companionsAlarmDelete}
+            </button>
+          </div>
+        ))}
+      </Card>
+      <Card title={t.companionsHowTo}>
+        <ul className="companion-list">
+          {t.companionsTips.map((tip) => <li key={tip}>{tip}</li>)}
+        </ul>
+      </Card>
+      <Card title={t.companionsCredits}>
+        <ul className="companion-list companion-credits">
+          {BUILT_IN.map(({ id, name, author }) => {
+            const line = t.companionsCredit.replace("{name}", name).replace("{author}", author);
+            return <li key={id} dir="auto">{WITH_PERMISSION.has(id) ? `${line}, ${t.companionsPermission}` : line}</li>;
+          })}
+        </ul>
+      </Card>
+    </>
+  );
+}
+
+/** Kuro, drawn in code like her body on the desktop: a black cat's face. */
+const KURO_FACE = (
+  <svg className="companion-art" viewBox="0 0 64 64">
+    <path d="M13 30 11 7l17 11z" fill="#1c1c1e" />
+    <path d="M51 30 53 7 36 18z" fill="#1c1c1e" />
+    <path d="M16 24 15 13l8 6z" fill="#ff8fab" opacity="0.55" />
+    <path d="M48 24 49 13l-8 6z" fill="#ff8fab" opacity="0.55" />
+    <ellipse cx="32" cy="37" rx="23" ry="19" fill="#1c1c1e" />
+    <ellipse cx="23" cy="35" rx="5" ry="6" fill="#f5d547" />
+    <ellipse cx="41" cy="35" rx="5" ry="6" fill="#f5d547" />
+    <ellipse cx="23" cy="35.5" rx="1.7" ry="4.6" fill="#111" />
+    <ellipse cx="41" cy="35.5" rx="1.7" ry="4.6" fill="#111" />
+    <circle cx="24.6" cy="32.8" r="1.2" fill="#fff" />
+    <circle cx="42.6" cy="32.8" r="1.2" fill="#fff" />
+    <path d="M29.6 43h4.8L32 45.8z" fill="#ff8fab" />
+    <g stroke="#8e8e93" strokeWidth="0.9" strokeLinecap="round">
+      <path d="M20 44 7 42M20 46.5 8 48M44 44l13-2M44 46.5l12 1.5" />
+    </g>
+  </svg>
+);
+
+/** A model whose picture is not there: a plain figure. */
+const FIGURE = (
+  <svg className="companion-art companion-figure" viewBox="0 0 64 64">
+    <circle cx="32" cy="24" r="11" fill="currentColor" />
+    <path d="M12 58c1.5-12 9.5-19 20-19s18.5 7 20 19z" fill="currentColor" />
+  </svg>
+);

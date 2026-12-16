@@ -61,8 +61,9 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
   const gallery = section === "gallery";
   const weather = section === "weather";
   const camera = section === "camera";
-  const direct = gallery || weather || camera;
-  const weatherCalls = [], cameraCalls = [];
+  const companionCards = section === "companionCards";
+  const direct = gallery || weather || camera || companionCards;
+  const weatherCalls = [], cameraCalls = [], companionCalls = [];
   const wallpaperCalls = [], wallpaperPreviews = [], slideshowCalls = [], clockPicks = [], mascotPreviews = [], iconPicks = [];
   const browser = {
     addEventListener(event, callback) { assert.ok(!listeners.has(event)); listeners.set(event, callback); },
@@ -109,6 +110,9 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
         case "camera_cloud_connect": cameraCalls.push({ cloudConnect: { ...args } }); return galleryNative.connectCloud?.(args);
         case "camera_cloud_list": cameraCalls.push({ cloudList: { ...args } }); return galleryNative.listCloudCameras?.(args) ?? { version: "", cameras: [] };
         case "camera_cloud_forget": cameraCalls.push("cloudForget"); return galleryNative.forgetCloud?.();
+        case "companions_list": companionCalls.push("list"); return galleryNative.companions ?? [];
+        case "companions_add": companionCalls.push({ add: args.models }); if (galleryNative.addProblem) throw galleryNative.addProblem; return galleryNative.added ?? null;
+        case "companions_remove": companionCalls.push({ remove: args.id }); return;
         case "get_config": return { ...loaded };
         case "settings_target": { const target = settingsTarget; settingsTarget = null; return target; }
         case "get_autostart": return false;
@@ -141,7 +145,7 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
     const module = { exports: {} };
     modules.set(filename, module);
     compiled.get(filename)((id) => {
-      if (id === "react" && (filename === path.join(source, "App.tsx") || gallery && filename === path.join(source, "WallpaperGallery.tsx") || weather && filename === path.join(source, "WeatherSettings.tsx") || camera && filename === path.join(source, "CameraSettings.tsx"))) return hooks;
+      if (id === "react" && (filename === path.join(source, "App.tsx") || gallery && filename === path.join(source, "WallpaperGallery.tsx") || weather && filename === path.join(source, "WeatherSettings.tsx") || camera && filename === path.join(source, "CameraSettings.tsx") || companionCards && filename === path.join(source, "CompanionsSection.tsx"))) return hooks;
       if (id in mocks) return mocks[id];
       if (!id.startsWith(".")) return require(id);
       const resolved = path.resolve(path.dirname(filename), id);
@@ -153,18 +157,21 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
   const { WallpaperGallery } = load(path.join(source, "WallpaperGallery.tsx"));
   const { WeatherSettings } = load(path.join(source, "WeatherSettings.tsx"));
   const { CameraSettings } = load(path.join(source, "CameraSettings.tsx"));
+  const { CompanionsSection } = load(path.join(source, "CompanionsSection.tsx"));
   function render() {
     stateIndex = refIndex = 0; effects.length = 0;
     return gallery ? WallpaperGallery({ texts: texts[loaded.language], onApplied: (preview) => wallpaperPreviews.push(preview) })
       : weather ? WeatherSettings({ config: loaded, texts: texts[loaded.language], onChange: (patch) => { Object.assign(loaded, patch); calls.push(patch); } })
-        : camera ? CameraSettings({ config: loaded, texts: texts[loaded.language], locale: loaded.language, onChange: (patch) => { Object.assign(loaded, patch); calls.push(patch); } }) : App();
+        : camera ? CameraSettings({ config: loaded, texts: texts[loaded.language], locale: loaded.language, onChange: (patch) => { Object.assign(loaded, patch); calls.push(patch); } })
+          : companionCards ? CompanionsSection({ config: loaded, t: texts[loaded.language], onChange: (patch) => { Object.assign(loaded, patch); calls.push(patch); } }) : App();
   }
   function find(predicate) { const node = [...elements(render())].find(predicate); assert.ok(node); return node; }
   return {
-    calls, timers, render, module: (name) => load(path.join(source, name)), themes: nativeWindow.themes, wallpaperCalls, wallpaperPreviews, slideshowCalls, clockPicks, mascotPreviews, iconPicks, weatherCalls, cameraCalls,
+    calls, timers, render, module: (name) => load(path.join(source, name)), themes: nativeWindow.themes, wallpaperCalls, wallpaperPreviews, slideshowCalls, clockPicks, mascotPreviews, iconPicks, weatherCalls, cameraCalls, companionCalls,
     external(patch) { Object.assign(loaded, patch); },
     async focus() { listeners.get("focus")?.(); await settle(); },
     async weatherTarget() { settingsTarget = "weather"; nativeEvents.get("settings-navigation")?.(); await settle(); },
+    async showSection(payload) { nativeEvents.get("show-section")?.({ payload }); await settle(); },
     async mount() { render(); const cleanup = effects.map((effect) => effect()); await settle(); return () => cleanup.forEach((fn) => fn?.()); },
     change(label, value) { find((node) => node.props.label === label && typeof node.props.onChange === "function").props.onChange(value); },
     button(text) { find((node) => node.type === "button" && node.props.children === text).props.onClick(); },
@@ -208,7 +215,7 @@ test("desktop previews retry on focus and follow a changed Windows wallpaper", a
 });
 
 test("each section renders only its own controls, in every language and visibility state", () => {
-  const markers = { appearance: "themeHint", dock: "size", windows: "genie", menubar: "menuBarShow", search: "searchEnabledHint", system: "autostart" };
+  const markers = { appearance: "themeHint", dock: "size", windows: "genie", menubar: "menuBarShow", companions: "companionsEnabledHint", search: "searchEnabledHint", system: "autostart" };
   for (const language of Object.keys(texts)) for (const menuBar of [true, false]) {
     for (const section of Object.keys(markers)) {
       const view = fixture(section, { language, menuBar });
@@ -1245,6 +1252,15 @@ test("search settings save the whole search group and leave the dock's alone", a
   assert.deepEqual(view.calls.at(-1), { search: { ...base.search, maxRows: 6 } });
 });
 
+test("reset keeps the companions' alarms", async () => {
+  const alarms = [{ time: "07:30", label: "Stretch", days: 31, enabled: true }];
+  const view = fixture("system", { companionAlarms: alarms, companionSize: 50 });
+  view.button(texts.en.resetButton);
+  view.button(texts.en.resetConfirm);
+  await settle(); view.fire(32); await settle();
+  assert.deepEqual(view.calls.at(-1).companionAlarms, alarms);
+});
+
 test("reset keeps the folders and keywords the user added to search", async () => {
   const added = { ...base.search, width: 900, folders: ["D:\\Work"], excludedFolders: ["D:\\Old"], keywords: [] };
   const view = fixture("system", { search: added });
@@ -1258,13 +1274,21 @@ test("reset keeps the folders and keywords the user added to search", async () =
   assert.deepEqual(saved.keywords, []);
 });
 
-test("Settings opens at the search page only when asked to", async () => {
-  for (const [wanted, title] of [["search", "search"], ["elsewhere", "dock"], [null, "dock"]]) {
+test("Settings opens at the search or companions page only when asked to", async () => {
+  for (const [wanted, title] of [["search", "search"], ["companions", "companions"], ["elsewhere", "dock"], [null, "dock"]]) {
     const view = fixture("dock", {}, async () => {}, { section: wanted });
     const cleanup = await view.mount();
     assert.equal(view.body().key, title, String(wanted));
     cleanup();
   }
+  // An open window follows a second launch's --section.
+  const view = fixture("dock");
+  const cleanup = await view.mount();
+  await view.showSection("companions");
+  assert.equal(view.body().key, "companions");
+  await view.showSection("elsewhere");
+  assert.equal(view.body().key, "companions");
+  cleanup();
 });
 
 test("a recorded shortcut needs Ctrl, Alt or Win and a nameable key", () => {
@@ -2071,4 +2095,101 @@ test("camera through ui.com: forgetting the key clears the console and camera, a
     assert.ok(cameraHtml(view).includes(`aria-label="${texts.en.cameraCloudKey}"`));
     assert.ok(!view.cameraCalls.includes("forget"), "the console's own key stays");
   } finally { cleanup(); }
+});
+
+const companionList = [
+  { id: "cutegirl", name: "Cute Girl", author: "Mijuuri", credit: "Cute Girl by Mijuuri", license: "VRoid Hub license", redistribution: true, builtIn: true, kind: "vrm", thumbnail: "data:image/png;base64,AAAA", missing: false },
+  { id: "donny", name: "Donny", author: "不沈空母", credit: "Donny by 不沈空母", license: "", redistribution: true, builtIn: true, kind: "vrm", thumbnail: null, missing: true },
+  { id: "plu", name: "Plu", author: "Plu", credit: "Plu by Plu, used with the creator's permission", license: "", redistribution: false, builtIn: true, kind: "vrm", thumbnail: null, missing: false },
+  { id: "kuro", name: "Kuro", author: "Muelle", credit: "Kuro by Muelle", license: "", redistribution: null, builtIn: true, kind: "cat", thumbnail: null, missing: false },
+  { id: "user-mika", name: "Mika", author: "Ana", credit: null, license: "CC BY", redistribution: null, builtIn: false, kind: "vrm", thumbnail: null, missing: false },
+  { id: "user-robo", name: "Robo", author: "", credit: null, license: "", redistribution: null, builtIn: false, kind: "vrm", thumbnail: null, missing: false },
+];
+const companionCheck = (view, name) => [...elements(view.body())].find((node) =>
+  node.type === "input" && node.props["aria-label"] === texts.en.companionsPutOut.replace("{name}", name));
+
+test("companion cards put characters out, at most four and never none", async () => {
+  const view = fixture("companionCards", { companions: true, companionCharacters: ["cutegirl"] }, undefined, { companions: companionList });
+  // The built-in characters show before the list arrives.
+  assert.ok(companionCheck(view, "Kuro"));
+  await view.mount();
+  assert.deepEqual(view.companionCalls, ["list"]);
+  const html = renderToStaticMarkup(view.body());
+  for (const text of ["Mika", texts.en.companionsBy.replace("{author}", "Ana"), "CC BY", texts.en.companionsMissing, texts.en.companionsNoSharing, "data:image/png;base64,AAAA"]) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.equal((html.match(new RegExp(`>${texts.en.companionsBuiltIn}<`, "g")) ?? []).length, 4);
+  assert.equal(companionCheck(view, "Cute Girl").props.disabled, true, "the last one out stays");
+  assert.equal(companionCheck(view, "Donny").props.disabled, true, "a missing model cannot come out");
+  for (const name of ["Plu", "Kuro", "Mika"]) {
+    companionCheck(view, name).props.onChange({ target: { checked: true } });
+  }
+  assert.deepEqual(view.calls.at(-1), { companionCharacters: ["cutegirl", "plu", "kuro", "user-mika"] });
+  assert.equal(companionCheck(view, "Robo").props.disabled, true, "four at once");
+  assert.equal(companionCheck(view, "Cute Girl").props.disabled, false);
+  companionCheck(view, "Cute Girl").props.onChange({ target: { checked: false } });
+  assert.deepEqual(view.calls.at(-1), { companionCharacters: ["plu", "kuro", "user-mika"] });
+  const { chooseCompanion, toggleDay } = view.module("CompanionsSection.tsx");
+  assert.deepEqual(chooseCompanion(["kuro"], "kuro", false), ["kuro"]);
+  assert.deepEqual(chooseCompanion(["a", "b", "c", "d"], "e", true), ["a", "b", "c", "d"]);
+  assert.equal(toggleDay(0b1, 0), 0b1);
+  assert.equal(toggleDay(0x7f, 6), 0x3f);
+});
+
+test("removing a character deletes only that user model and keeps someone out", async () => {
+  const view = fixture("companionCards", { companionCharacters: ["user-mika"] }, undefined, { companions: companionList });
+  await view.mount();
+  const removeButtons = [...elements(view.body())].filter((node) => node.type === "button" && node.props.children === texts.en.companionsRemove);
+  assert.deepEqual(removeButtons.map((node) => node.props["aria-label"]), ["Mika", "Robo"].map((name) => `${texts.en.companionsRemove}: ${name}`));
+  removeButtons[0].props.onClick();
+  await settle();
+  assert.deepEqual(view.companionCalls.at(-1), { remove: "user-mika" });
+  assert.deepEqual(view.calls.at(-1), { companionCharacters: ["cutegirl"] });
+  assert.ok(!renderToStaticMarkup(view.body()).includes("Mika"));
+});
+
+test("adding a character asks Windows for a .vrm and explains a refusal", async () => {
+  const added = { ...companionList[5], id: "user-new", name: "Newcomer" };
+  const view = fixture("companionCards", {}, undefined, { companions: companionList, added });
+  await view.mount();
+  view.button(texts.en.companionsAdd);
+  await settle();
+  assert.deepEqual(view.companionCalls.at(-1), { add: texts.en.companionsModels });
+  assert.ok(renderToStaticMarkup(view.body()).includes("Newcomer"));
+  assert.deepEqual(view.calls, [], "adding does not put a character out by itself");
+  const refused = fixture("companionCards", {}, undefined, { companions: companionList, addProblem: "format" });
+  await refused.mount();
+  refused.button(texts.en.companionsAdd);
+  await settle();
+  assert.ok(renderToStaticMarkup(refused.body()).includes(texts.en.companionsAddFormat));
+});
+
+test("companion alarms are added, edited and removed within the shared limits", async () => {
+  const view = fixture("companionCards", { companionAlarms: [] }, undefined, { companions: companionList });
+  await view.mount();
+  view.button(texts.en.companionsAlarmAdd);
+  assert.deepEqual(view.calls.at(-1), { companionAlarms: [{ time: "09:00", label: "", days: 127, enabled: true }] });
+  view.input(texts.en.companionsAlarmTime, "07:45");
+  view.input(texts.en.companionsAlarmTime, "");
+  view.input(texts.en.companionsAlarmLabel, "x".repeat(60));
+  const days = [...elements(view.body())].filter((node) => node.type === "button" && node.props.className === "day-chip");
+  assert.deepEqual(days.map((node) => node.props.children), texts.en.companionsWeekdays);
+  days[5].props.onClick();
+  assert.deepEqual(view.calls.at(-1).companionAlarms, [{ time: "07:45", label: "x".repeat(40), days: 0b101_1111, enabled: true }]);
+  view.change(texts.en.companionsAlarmOn, false);
+  assert.equal(view.calls.at(-1).companionAlarms[0].enabled, false);
+  view.button(texts.en.companionsAlarmDelete);
+  assert.deepEqual(view.calls.at(-1), { companionAlarms: [] });
+  const full = fixture("companionCards", { companionAlarms: Array.from({ length: 20 }, () => ({ time: "08:00", label: "", days: 1, enabled: true })) });
+  const add = [...elements(full.body())].find((node) => node.type === "button" && node.props.children === texts.en.companionsAlarmAdd);
+  assert.equal(add.props.disabled, true);
+});
+
+test("every language names the companions' weekdays and tips", () => {
+  for (const [language, t] of Object.entries(texts)) {
+    assert.equal(t.companionsWeekdays.length, 7, language);
+    assert.equal(t.companionsTips.length, 5, language);
+    assert.ok(t.companionsPutOut.includes("{name}") && t.companionsBy.includes("{author}"), language);
+    assert.ok(t.companionsNapMinutes.includes("{minutes}"), language);
+  }
 });

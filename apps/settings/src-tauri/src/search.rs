@@ -1,4 +1,5 @@
-//! What the Search page asks of the running search process.
+//! What the Search page asks of the running search process, and which
+//! section a command line opens.
 
 use std::{env, fs, io};
 
@@ -8,12 +9,16 @@ use serde::Serialize;
 /// The argument that opens Settings at a section, followed by its name.
 pub const SECTION_ARG: &str = "--section";
 
+/// The sections a command line may open: the search window's "settings"
+/// result opens Search, the companions' menu opens Companions.
+const SECTIONS: [&str; 2] = ["search", "companions"];
+
 /// The section asked for on a command line, if it is one the window has.
 pub fn section_from(args: impl IntoIterator<Item = String>) -> Option<String> {
     args.into_iter()
         .skip_while(|arg| arg != SECTION_ARG)
         .nth(1)
-        .filter(|section| section == "search")
+        .filter(|section| SECTIONS.contains(&section.as_str()))
 }
 
 #[derive(Serialize)]
@@ -102,6 +107,10 @@ mod tests {
         assert_eq!(
             section_from(args("app --section search")).as_deref(),
             Some("search")
+        );
+        assert_eq!(
+            section_from(args("app --dock-pid 4 --section companions")).as_deref(),
+            Some("companions")
         );
         for other in ["app", "app --section", "app --section other", "app search"] {
             assert_eq!(section_from(args(other)), None, "{other}");

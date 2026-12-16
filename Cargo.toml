@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/dock", "apps/settings/src-tauri", "spikes"]
+members = ["crates/*", "apps/dock", "apps/settings/src-tauri", "apps/mate/src-tauri", "spikes"]
 
 [workspace.package]
-version = "0.1.56"
+version = "0.1.57"
 edition = "2024"
 license = "MIT"
 
@@ -20,6 +20,7 @@ muelle-protect = { path = "crates/muelle-protect" }
 muelle-rtsp = { path = "crates/muelle-rtsp" }
 muelle-search = { path = "crates/muelle-search" }
 muelle-shell = { path = "crates/muelle-shell" }
+muelle-vrm = { path = "crates/muelle-vrm" }
 
 [workspace.lints.clippy]
 perf = { level = "deny", priority = -1 }

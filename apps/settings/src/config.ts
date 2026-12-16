@@ -263,7 +263,69 @@ export interface Config {
   dockEffectColor?: DockEffectColor;
   /** In percent, within `DOCK_EFFECT_STRENGTH`. */
   dockEffectStrength?: number;
+  /** Desktop companions: characters on the desktop (`muelle-mate.exe`). */
+  companions?: boolean;
+  /** The characters out, by id, at most `COMPANIONS.atOnce`. */
+  companionCharacters?: string[];
+  /** Height in percent of the screen's working height, within `COMPANIONS.size`. */
+  companionSize?: number;
+  companionHop?: boolean;
+  companionPlay?: boolean;
+  /** Minutes without input before they nap; 0 never. */
+  companionNapMinutes?: number;
+  companionTuckWhenMaximized?: boolean;
+  /** 60 fps instead of 30. */
+  companionSmooth?: boolean;
+  companionAlarms?: CompanionAlarm[];
 }
+
+/** Mirrors `muelle_config::CompanionAlarm`. */
+export interface CompanionAlarm {
+  /** `HH:MM` on a 24-hour clock. */
+  time: string;
+  label: string;
+  /** Bit 0 is Monday … bit 6 Sunday. */
+  days: number;
+  enabled: boolean;
+}
+
+/** The limits and defaults `muelle_config::companions` keeps. */
+export const COMPANIONS = {
+  atOnce: 4,
+  alarms: 20,
+  label: 40,
+  size: { min: 15, max: 60, default: 36 },
+  nap: { default: 5, choices: [0, 1, 2, 5, 10, 15, 30, 60] },
+  everyDay: 0x7f,
+  default: "cutegirl",
+} as const;
+
+/** A character Settings can put out (`companions::CompanionEntry`). */
+export interface CompanionEntry {
+  id: string;
+  name: string;
+  author: string;
+  /** The credit line a built-in character's author asked for. */
+  credit: string | null;
+  license: string;
+  /** Whether its author allows sharing it; null if the file does not say. */
+  redistribution: boolean | null;
+  builtIn: boolean;
+  kind: "vrm" | "cat";
+  /** A small picture as a data URL. */
+  thumbnail: string | null;
+  /** The model file is not installed or cannot be read. */
+  missing: boolean;
+}
+/** Why a model was refused (`companions::Problem` codes). */
+export type CompanionProblem = "format" | "size" | "save";
+export const listCompanions = () => invoke<CompanionEntry[]>("companions_list");
+/** Asks for a .vrm file and keeps a copy; null if the user cancels. Fails
+ * with a `CompanionProblem` code. `models` names the dialog's file type. */
+export const addCompanion = (models: string) =>
+  invoke<CompanionEntry | null>("companions_add", { models });
+/** Deletes a character the user added (`user-` ids only). */
+export const removeCompanion = (id: string) => invoke<void>("companions_remove", { id });
 
 export const ICON_SIZE = { min: 24, max: 96 } as const;
 export const DOCK_EDGE_GAP = { min: 0, max: 32 } as const;

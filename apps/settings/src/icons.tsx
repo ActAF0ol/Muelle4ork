@@ -6,13 +6,14 @@
 
 import type { ReactNode } from "react";
 
-export type SectionId = "appearance" | "dock" | "windows" | "menubar" | "search" | "system";
+export type SectionId = "appearance" | "dock" | "windows" | "menubar" | "companions" | "search" | "system";
 
 const TILES: Record<SectionId, [string, string]> = {
   appearance: ["#5c5c62", "#1c1c1e"],
   dock: ["#4aa3ff", "#0a6cf0"],
   windows: ["#b57bff", "#7d3ff0"],
   menubar: ["#ff9f45", "#f0640a"],
+  companions: ["#ff7eb6", "#e0407f"],
   search: ["#4fd08a", "#17944f"],
   system: ["#a1a1a6", "#6e6e73"],
 };
@@ -48,6 +49,18 @@ const GLYPHS: Record<SectionId, ReactNode> = {
       <rect x="4" y="5" width="16" height="14" rx="2" fill="#fff" opacity="0.55" />
       <rect x="4" y="5" width="16" height="3.6" rx="1.6" fill="#fff" />
       <circle cx="16.8" cy="6.8" r="0.9" fill="#f0640a" />
+    </>
+  ),
+  // A character's head with cat ears, for Kuro and the girls alike.
+  companions: (
+    <>
+      <path
+        fill="#fff"
+        d="M6.6 10.2 6.9 5l4 2.9a7 7 0 0 1 2.2 0l4-2.9.3 5.2a6.4 6.4 0 0 1 1.2 3.8c0 3.5-2.9 5.9-6.6 5.9s-6.6-2.4-6.6-5.9c0-1.4.4-2.7 1.2-3.8z"
+      />
+      <circle cx="9.7" cy="13.4" r="1.15" fill="#e0407f" />
+      <circle cx="14.3" cy="13.4" r="1.15" fill="#e0407f" />
+      <path d="M11.2 15.8q.8.6 1.6 0" fill="none" stroke="#e0407f" strokeWidth="0.9" strokeLinecap="round" />
     </>
   ),
   // A magnifying glass.

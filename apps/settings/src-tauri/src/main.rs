@@ -8,6 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod camera;
+mod companions;
 mod navigation;
 mod search;
 mod wallpapers;
@@ -547,7 +548,10 @@ fn main() {
             search::clear_search_history,
             search::initial_section,
             wallpapers::slideshow::wallpaper_slideshow,
-            wallpapers::slideshow::set_wallpaper_slideshow
+            wallpapers::slideshow::set_wallpaper_slideshow,
+            companions::companions_list,
+            companions::companions_add,
+            companions::companions_remove
         ])
         .run(tauri::generate_context!());
     if let Err(error) = result {
