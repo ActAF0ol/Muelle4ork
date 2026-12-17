@@ -90,39 +90,52 @@ interface SliderProps {
   label: string;
   unit?: string;
   disabled?: boolean;
+  /** Words under the two ends of the track, such as "Lazy" and "Wild". */
+  ends?: readonly [string, string];
   onChange: (value: number) => void;
 }
 
 const SLIDER_TICKS = Array.from({ length: 11 }, (_, index) => index);
 
-export function Slider({ value, min, max, label, unit = "px", disabled, onChange }: SliderProps) {
+export function Slider({ value, min, max, label, unit = "px", disabled, ends, onChange }: SliderProps) {
   const span = max - min;
   const ratio = span > 0 ? Math.min(1, Math.max(0, (value - min) / span)) : 0;
   const formatted = unit === "%" ? `${value}%` : unit ? `${value} ${unit}` : String(value);
   const edge = ratio <= 0 ? "min" : ratio >= 1 ? "max" : undefined;
+  const track = (
+    <div
+      className="slider-track"
+      data-edge={edge}
+      style={{ "--ratio": ratio } as React.CSSProperties}
+    >
+      <span className="slider-fill" aria-hidden="true" />
+      <span className="slider-ticks" aria-hidden="true">
+        {SLIDER_TICKS.map((tick) => <i key={tick} />)}
+      </span>
+      <span className="slider-handle" aria-hidden="true" />
+      <input
+        type="range"
+        aria-label={label}
+        min={min}
+        max={max}
+        value={value}
+        aria-valuetext={formatted}
+        disabled={disabled}
+        onChange={(event) => onChange(Number(event.target.value))}
+      />
+    </div>
+  );
   return (
     <div className="slider">
-      <div
-        className="slider-track"
-        data-edge={edge}
-        style={{ "--ratio": ratio } as React.CSSProperties}
-      >
-        <span className="slider-fill" aria-hidden="true" />
-        <span className="slider-ticks" aria-hidden="true">
-          {SLIDER_TICKS.map((tick) => <i key={tick} />)}
-        </span>
-        <span className="slider-handle" aria-hidden="true" />
-        <input
-          type="range"
-          aria-label={label}
-          min={min}
-          max={max}
-          value={value}
-          aria-valuetext={formatted}
-          disabled={disabled}
-          onChange={(event) => onChange(Number(event.target.value))}
-        />
-      </div>
+      {ends ? (
+        <div className="slider-scale">
+          {track}
+          <div className="slider-ends" aria-hidden="true">
+            <span>{ends[0]}</span>
+            <span>{ends[1]}</span>
+          </div>
+        </div>
+      ) : track}
       <output className="slider-value" aria-hidden="true">{formatted}</output>
     </div>
   );

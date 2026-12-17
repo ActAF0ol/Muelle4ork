@@ -52,10 +52,10 @@ const BUILT_INS: [BuiltIn; 4] = [
         kind: KIND_VRM,
     },
     BuiltIn {
-        id: "donny",
-        name: "Donny",
-        author: "不沈空母",
-        credit: "Donny by 不沈空母",
+        id: "chloe",
+        name: "Chloe",
+        author: "C",
+        credit: "Chloe by C",
         kind: KIND_VRM,
     },
     BuiltIn {
@@ -91,7 +91,8 @@ pub struct CompanionEntry {
     /// A small picture as a `data:` URL.
     thumbnail: Option<String>,
     /// The model file is not there (a development build has no installed
-    /// models) or cannot be read.
+    /// models) or cannot be read, or, for a built-in character, the
+    /// companion process is not installed.
     missing: bool,
 }
 
@@ -179,6 +180,31 @@ fn built_in_folder() -> Option<PathBuf> {
     Some(env::current_exe().ok()?.with_file_name("companions"))
 }
 
+/// The companion process, installed beside the programs unless the user
+/// left the desktop companions out when installing.
+const MATE_EXE: &str = "muelle-mate.exe";
+
+/// Whether the companion process is installed beside Settings. Without it
+/// no character can come out: the installer leaves it out, with the
+/// built-in models, when the user unchecks the desktop companions. A
+/// development build runs from `target`, where nothing is installed, and
+/// counts as installed, as it always has.
+fn mate_installed() -> bool {
+    cfg!(debug_assertions) || env::current_exe().is_ok_and(|exe| mate_beside(&exe))
+}
+
+/// Whether `muelle-mate.exe` is a file in the folder of the program `exe`.
+fn mate_beside(exe: &Path) -> bool {
+    exe.with_file_name(MATE_EXE).is_file()
+}
+
+/// Whether the desktop companions are installed. If not, the page says how
+/// to add them and leaves the saved choices as they are.
+#[tauri::command]
+pub fn companions_installed() -> bool {
+    mate_installed()
+}
+
 /// `%APPDATA%\Muelle\companions`, beside the configuration.
 fn user_folder() -> PathBuf {
     muelle_config::default_path().with_file_name("companions")
@@ -216,7 +242,10 @@ fn user_models() -> Vec<(String, PathBuf)> {
     found
 }
 
-fn built_in_entry(built_in: &BuiltIn, model: Option<Model>) -> CompanionEntry {
+/// A built-in character as listed; `mate` says whether the companion
+/// process is installed, without which none of them can come out, Kuro
+/// included, though she needs no model file.
+fn built_in_entry(built_in: &BuiltIn, model: Option<Model>, mate: bool) -> CompanionEntry {
     let vrm = built_in.kind == KIND_VRM;
     CompanionEntry {
         id: built_in.id.to_owned(),
@@ -231,7 +260,7 @@ fn built_in_entry(built_in: &BuiltIn, model: Option<Model>) -> CompanionEntry {
         redistribution: model.as_ref().and_then(|model| model.redistribution),
         built_in: true,
         kind: built_in.kind,
-        missing: vrm && model.is_none(),
+        missing: !mate || (vrm && model.is_none()),
         thumbnail: model.and_then(|model| model.thumbnail),
     }
 }
@@ -258,6 +287,7 @@ fn user_entry(id: String, model: Option<Model>) -> CompanionEntry {
 
 fn list() -> Vec<CompanionEntry> {
     let installed = built_in_folder();
+    let mate = mate_installed();
     let users = user_models();
     // Each character's file, if it has one, in the order of the list.
     let files: Vec<Option<PathBuf>> = BUILT_INS
@@ -275,7 +305,7 @@ fn list() -> Vec<CompanionEntry> {
         .map(|file| file.as_ref().and_then(|_| read.next().flatten()));
     let mut entries: Vec<CompanionEntry> = BUILT_INS
         .iter()
-        .map(|built_in| built_in_entry(built_in, models.next().flatten()))
+        .map(|built_in| built_in_entry(built_in, models.next().flatten(), mate))
         .collect();
     entries.extend(
         users
@@ -623,15 +653,54 @@ mod tests {
 
     #[test]
     fn a_missing_built_in_model_shows_its_fixed_name_and_credit() {
-        let entry = built_in_entry(&BUILT_INS[0], None);
+        let entry = built_in_entry(&BUILT_INS[0], None, true);
         assert_eq!(entry.name, "Cute Girl");
         assert_eq!(entry.credit.as_deref(), Some("Cute Girl by Mijuuri"));
         assert!(entry.missing && entry.built_in && entry.kind == KIND_VRM);
-        let kuro = built_in_entry(&BUILT_INS[3], None);
+        let kuro = built_in_entry(&BUILT_INS[3], None, true);
         assert!(!kuro.missing && kuro.kind == KIND_CAT);
         let json = serde_json::to_value(&kuro).unwrap_or_default();
         assert_eq!(json["builtIn"], true);
         assert!(json["thumbnail"].is_null());
+    }
+
+    #[test]
+    fn without_the_companion_process_no_built_in_character_is_available() {
+        let model = || Model {
+            name: "Cute Girl".into(),
+            author: "Mijuuri".into(),
+            license: "VRoid Hub".into(),
+            redistribution: Some(true),
+            thumbnail: None,
+        };
+        assert!(!built_in_entry(&BUILT_INS[0], Some(model()), true).missing);
+        for built_in in &BUILT_INS {
+            let entry = built_in_entry(built_in, Some(model()), false);
+            assert!(entry.missing, "{}", built_in.id);
+            // What the page shows of them stays: only coming out is off.
+            assert_eq!(entry.name, built_in.name);
+        }
+        let kuro = built_in_entry(&BUILT_INS[3], None, false);
+        assert!(kuro.missing && kuro.kind == KIND_CAT);
+    }
+
+    #[test]
+    fn the_companion_process_counts_only_as_a_file_beside_the_program() {
+        let folder = scratch("installed");
+        let exe = folder.join("muelle-settings.exe");
+        let _ = fs::write(&exe, b"");
+        let alone = mate_beside(&exe);
+        // A folder of that name is not the program.
+        let _ = fs::create_dir(folder.join(MATE_EXE));
+        let folder_named_like_it = mate_beside(&exe);
+        let _ = fs::remove_dir(folder.join(MATE_EXE));
+        let _ = fs::write(folder.join(MATE_EXE), b"");
+        let installed = mate_beside(&exe);
+        let _ = fs::remove_dir_all(&folder);
+
+        assert!(!alone);
+        assert!(!folder_named_like_it);
+        assert!(installed);
     }
 
     #[test]

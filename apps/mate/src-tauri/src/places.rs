@@ -44,7 +44,8 @@ pub fn default_path() -> PathBuf {
 }
 
 /// The saved places; empty when the file is missing or unreadable (it only
-/// remembers positions, so starting over is harmless).
+/// remembers positions, so starting over is harmless). A retired
+/// character's place passes to her successor, unless she has her own.
 pub fn load(path: &Path) -> Places {
     let Ok(text) = fs::read_to_string(path) else {
         return Places::default();
@@ -52,14 +53,18 @@ pub fn load(path: &Path) -> Places {
     let Ok(read) = serde_json::from_str::<Places>(text.trim_start_matches('\u{feff}')) else {
         return Places::default();
     };
-    Places {
-        places: read
-            .places
-            .into_iter()
-            .filter(|(id, _)| muelle_config::companion_id(id))
-            .filter_map(|(id, place)| Some((id, place.sanitized()?)))
-            .collect(),
+    let mut places = BTreeMap::new();
+    for (id, place) in read.places {
+        let Some(place) = place.sanitized() else {
+            continue;
+        };
+        if let Some(successor) = muelle_config::companion_successor(&id) {
+            places.entry(successor.to_owned()).or_insert(place);
+        } else if muelle_config::companion_id(&id) {
+            places.insert(id, place);
+        }
     }
+    Places { places }
 }
 
 /// Writes the whole file through a temporary one, so a crash or a full disk
@@ -126,7 +131,7 @@ mod tests {
             &path,
             "\u{feff}{\"places\": {\"plu\": {\"screen\": 0, \"across\": 7.5}, \
              \"../evil\": {\"screen\": 0, \"across\": 0.5}, \
-             \"donny\": {\"screen\": 999, \"across\": 0.5}}}",
+             \"chloe\": {\"screen\": 999, \"across\": 0.5}}}",
         )
         .expect("write");
         let read = load(&path);
@@ -153,5 +158,36 @@ mod tests {
                 across: 0.0
             })
         );
+    }
+
+    #[test]
+    fn donnys_place_passes_to_chloe_unless_she_has_one() {
+        let folder = folder("successor");
+        fs::create_dir_all(&folder).expect("folder");
+        let path = folder.join("companions-state.json");
+        let donny = "\"donny\": {\"screen\": 1, \"across\": 0.25}";
+        fs::write(&path, format!("{{\"places\": {{{donny}}}}}")).expect("write");
+        let read = load(&path);
+        assert_eq!(read.places.len(), 1);
+        assert_eq!(
+            read.places.get("chloe"),
+            Some(&SavedPlace {
+                screen: 1,
+                across: 0.25
+            })
+        );
+        fs::write(
+            &path,
+            format!("{{\"places\": {{{donny}, \"chloe\": {{\"screen\": 0, \"across\": 0.75}}}}}}"),
+        )
+        .expect("write");
+        assert_eq!(
+            load(&path).places.get("chloe"),
+            Some(&SavedPlace {
+                screen: 0,
+                across: 0.75
+            })
+        );
+        let _ = fs::remove_dir_all(folder);
     }
 }

@@ -110,6 +110,8 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
         case "camera_cloud_connect": cameraCalls.push({ cloudConnect: { ...args } }); return galleryNative.connectCloud?.(args);
         case "camera_cloud_list": cameraCalls.push({ cloudList: { ...args } }); return galleryNative.listCloudCameras?.(args) ?? { version: "", cameras: [] };
         case "camera_cloud_forget": cameraCalls.push("cloudForget"); return galleryNative.forgetCloud?.();
+        case "companions_installed": return typeof galleryNative.companionsInstalled === "function"
+          ? galleryNative.companionsInstalled() : galleryNative.companionsInstalled ?? true;
         case "companions_list": companionCalls.push("list"); return galleryNative.companions ?? [];
         case "companions_add": companionCalls.push({ add: args.models }); if (galleryNative.addProblem) throw galleryNative.addProblem; return galleryNative.added ?? null;
         case "companions_remove": companionCalls.push({ remove: args.id }); return;
@@ -2099,7 +2101,7 @@ test("camera through ui.com: forgetting the key clears the console and camera, a
 
 const companionList = [
   { id: "cutegirl", name: "Cute Girl", author: "Mijuuri", credit: "Cute Girl by Mijuuri", license: "VRoid Hub license", redistribution: true, builtIn: true, kind: "vrm", thumbnail: "data:image/png;base64,AAAA", missing: false },
-  { id: "donny", name: "Donny", author: "不沈空母", credit: "Donny by 不沈空母", license: "", redistribution: true, builtIn: true, kind: "vrm", thumbnail: null, missing: true },
+  { id: "chloe", name: "Chloe", author: "C", credit: "Chloe by C", license: "", redistribution: true, builtIn: true, kind: "vrm", thumbnail: null, missing: true },
   { id: "plu", name: "Plu", author: "Plu", credit: "Plu by Plu, used with the creator's permission", license: "", redistribution: false, builtIn: true, kind: "vrm", thumbnail: null, missing: false },
   { id: "kuro", name: "Kuro", author: "Muelle", credit: "Kuro by Muelle", license: "", redistribution: null, builtIn: true, kind: "cat", thumbnail: null, missing: false },
   { id: "user-mika", name: "Mika", author: "Ana", credit: null, license: "CC BY", redistribution: null, builtIn: false, kind: "vrm", thumbnail: null, missing: false },
@@ -2120,7 +2122,7 @@ test("companion cards put characters out, at most four and never none", async ()
   }
   assert.equal((html.match(new RegExp(`>${texts.en.companionsBuiltIn}<`, "g")) ?? []).length, 4);
   assert.equal(companionCheck(view, "Cute Girl").props.disabled, true, "the last one out stays");
-  assert.equal(companionCheck(view, "Donny").props.disabled, true, "a missing model cannot come out");
+  assert.equal(companionCheck(view, "Chloe").props.disabled, true, "a missing model cannot come out");
   for (const name of ["Plu", "Kuro", "Mika"]) {
     companionCheck(view, name).props.onChange({ target: { checked: true } });
   }
@@ -2183,6 +2185,161 @@ test("companion alarms are added, edited and removed within the shared limits", 
   const full = fixture("companionCards", { companionAlarms: Array.from({ length: 20 }, () => ({ time: "08:00", label: "", days: 1, enabled: true })) });
   const add = [...elements(full.body())].find((node) => node.type === "button" && node.props.children === texts.en.companionsAlarmAdd);
   assert.equal(add.props.disabled, true);
+});
+
+test("see-through starts off and unfolds its opacity slider; activity, travel and tucking start as the companions do", async () => {
+  const view = fixture("companionCards", {}, undefined, { companions: companionList });
+  await view.mount();
+  const control = (label, prop) => [...elements(view.body())].find((node) =>
+    node.props.label === label && prop in node.props);
+  const en = texts.en;
+  assert.equal(control(en.companionsSeeThrough, "checked").props.checked, false);
+  assert.equal(control(en.companionsOpacity, "open").props.open, false, "the slider folds away while see-through is off");
+  assert.equal(control(en.companionsTuck, "checked").props.checked, false, "they stay out over maximized windows");
+  const activity = control(en.companionsActivity, "min");
+  assert.deepEqual([activity.props.value, activity.props.min, activity.props.max, activity.props.unit], [50, 0, 100, "%"]);
+  assert.deepEqual(activity.props.ends, [en.companionsLazy, en.companionsWild]);
+  const travel = control(en.companionsTravel, "min");
+  assert.deepEqual([travel.props.value, travel.props.min, travel.props.max, travel.props.unit], [30, 0, 100, "%"]);
+  assert.deepEqual(travel.props.ends, [en.companionsStaysPut, en.companionsRoams]);
+  const html = renderToStaticMarkup(view.body());
+  for (const word of [en.companionsLazy, en.companionsWild, en.companionsStaysPut, en.companionsRoams]) {
+    assert.ok(html.includes(`<span>${word}</span>`), word);
+  }
+  view.change(en.companionsSeeThrough, true);
+  assert.deepEqual(view.calls.at(-1), { companionSeeThrough: true });
+  assert.equal(control(en.companionsOpacity, "open").props.open, true);
+  const opacity = control(en.companionsOpacity, "min");
+  assert.deepEqual([opacity.props.value, opacity.props.min, opacity.props.max, opacity.props.unit], [60, 20, 90, "%"]);
+  for (const [label, value, saved] of [
+    [en.companionsOpacity, 35, { companionOpacity: 35 }],
+    [en.companionsActivity, 90, { companionActivity: 90 }],
+    [en.companionsTravel, 0, { companionTravel: 0 }],
+    [en.companionsTuck, true, { companionTuckForMaximized: true }],
+    [en.companionsSeeThrough, false, { companionSeeThrough: false }],
+  ]) {
+    view.change(label, value);
+    assert.deepEqual(view.calls.at(-1), saved, label);
+  }
+  assert.equal(control(en.companionsOpacity, "open").props.open, false);
+});
+
+test("saved companion choices show, and the old tuck switch no longer counts", async () => {
+  const view = fixture("companionCards", {
+    companionSeeThrough: true, companionOpacity: 25, companionActivity: 10, companionTravel: 80, companionTuckWhenMaximized: true,
+  }, undefined, { companions: companionList });
+  await view.mount();
+  const control = (label, prop) => [...elements(view.body())].find((node) =>
+    node.props.label === label && prop in node.props);
+  assert.equal(control(texts.en.companionsSeeThrough, "checked").props.checked, true);
+  assert.equal(control(texts.en.companionsOpacity, "open").props.open, true);
+  assert.equal(control(texts.en.companionsOpacity, "min").props.value, 25);
+  assert.equal(control(texts.en.companionsActivity, "min").props.value, 10);
+  assert.equal(control(texts.en.companionsTravel, "min").props.value, 80);
+  assert.equal(control(texts.en.companionsTuck, "checked").props.checked, false);
+  const chosen = fixture("companionCards", { companionTuckForMaximized: true }, undefined, { companions: companionList });
+  await chosen.mount();
+  assert.equal([...elements(chosen.body())].find((node) =>
+    node.props.label === texts.en.companionsTuck && "checked" in node.props).props.checked, true);
+});
+
+test("every language names the see-through, activity and travel controls", () => {
+  const keys = ["companionsSeeThrough", "companionsSeeThroughHint", "companionsOpacity", "companionsActivity", "companionsActivityHint",
+    "companionsLazy", "companionsWild", "companionsTravel", "companionsTravelHint", "companionsStaysPut", "companionsRoams"];
+  for (const [language, t] of Object.entries(texts)) {
+    for (const key of keys) assert.ok(typeof t[key] === "string" && t[key].trim(), `${language}.${key}`);
+    assert.notEqual(t.companionsLazy, t.companionsWild, language);
+    assert.notEqual(t.companionsStaysPut, t.companionsRoams, language);
+    if (language !== "en") assert.notEqual(t.companionsSeeThroughHint, texts.en.companionsSeeThroughHint, language);
+  }
+});
+
+// As Settings lists them without muelle-mate.exe: the installer left the
+// built-in models out too, and no built-in character can come out.
+const notInstalledList = companionList.map((entry) => entry.builtIn ? { ...entry, missing: true, thumbnail: null, license: "" }
+  : entry.id === "user-robo" ? { ...entry, missing: true } : entry);
+
+test("without the companion program the page says how to add it, and every saved choice shows but stays", async () => {
+  const saved = {
+    companions: true, companionCharacters: ["kuro", "user-mika"], companionSize: 44, companionSeeThrough: true, companionOpacity: 35,
+    companionActivity: 80, companionTravel: 10, companionHop: false, companionPlay: true, companionTuckForMaximized: true,
+    companionSmooth: true, companionNapMinutes: 15,
+    companionAlarms: [{ time: "07:30", label: "Stretch", days: 0b001_1111, enabled: true }],
+  };
+  const view = fixture("companionCards", structuredClone(saved), undefined, { companions: notInstalledList, companionsInstalled: false });
+  const en = texts.en;
+  assert.ok(!renderToStaticMarkup(view.body()).includes(en.companionsNotInstalled), "installed until Settings says otherwise");
+  await view.mount();
+  const body = [...elements(view.body())];
+  const notice = body.find((node) => node.props.className === "companion-unavailable");
+  assert.equal(notice.props.role, "status");
+  assert.ok(renderToStaticMarkup(notice).includes(en.companionsNotInstalled));
+  const html = renderToStaticMarkup(view.body());
+  assert.ok(html.indexOf(en.companionsNotInstalled) < html.indexOf(en.companionsEnabledHint), "the notice comes first");
+
+  const control = (label, prop) => body.find((node) => node.props.label === label && prop in node.props);
+  const main = control(en.companionsEnabled, "checked");
+  assert.equal(main.props.checked, true, "the saved choice still shows");
+  assert.equal(main.props.disabled, true);
+  const button = main.type(main.props);
+  assert.equal(button.props.disabled, true);
+  button.props.onClick();
+
+  // Only adding and removing your own models still work: they need no companion program.
+  const live = body.filter((node) => (typeof node.props.onChange === "function" || typeof node.props.onClick === "function")
+    && !node.props.disabled);
+  assert.deepEqual(live.map((node) => node.props.children), [en.companionsRemove, en.companionsRemove, en.companionsAdd]);
+
+  const names = ["Cute Girl", "Chloe", "Plu", "Kuro", "Mika", "Robo"];
+  assert.deepEqual(names.filter((name) => companionCheck(view, name).props.checked), ["Kuro", "Mika"]);
+  for (const name of names) assert.equal(companionCheck(view, name).props.disabled, true, name);
+  const flagged = body.filter((node) => node.props.className === "companion-card"
+    && [...elements(node.props.children)].some((child) => child.props.children === en.companionsMissing)).map((node) => node.key);
+  assert.deepEqual(flagged, ["user-robo"], "built-in models left out at install are not called damaged");
+
+  for (const [label, prop, value] of [
+    [en.companionsSize, "min", 44], [en.companionsOpacity, "min", 35], [en.companionsActivity, "min", 80], [en.companionsTravel, "min", 10],
+    [en.companionsSeeThrough, "checked", true], [en.companionsHop, "checked", false], [en.companionsPlay, "checked", true],
+    [en.companionsTuck, "checked", true], [en.companionsSmooth, "checked", true], [en.companionsNap, "options", "15"],
+    [en.companionsAlarmOn, "checked", true],
+  ]) {
+    const node = control(label, prop);
+    assert.equal(node.props[prop === "min" || prop === "options" ? "value" : "checked"], value, label);
+    assert.equal(node.props.disabled, true, label);
+  }
+  assert.equal(control(en.companionsOpacity, "open").props.open, true);
+  const field = (label) => body.find((node) => node.type === "input" && node.props["aria-label"] === label);
+  assert.deepEqual([field(en.companionsAlarmTime).props.value, field(en.companionsAlarmLabel).props.value], ["07:30", "Stretch"]);
+  const chips = body.filter((node) => node.props.className === "day-chip");
+  assert.deepEqual(chips.map((node) => node.props["aria-pressed"]), [true, true, true, true, true, false, false]);
+  assert.ok(chips.every((node) => node.props.disabled));
+
+  assert.deepEqual(view.calls, [], "nothing is saved or reset");
+  view.button(en.companionsAdd);
+  await settle();
+  assert.deepEqual(view.companionCalls.at(-1), { add: en.companionsModels });
+  assert.deepEqual(view.calls, []);
+});
+
+test("companions count as installed until Settings says they are not", async () => {
+  for (const companionsInstalled of [undefined, true, () => { throw new Error("unknown command"); }]) {
+    const view = fixture("companionCards", { companions: false }, undefined, { companions: companionList, companionsInstalled });
+    await view.mount();
+    assert.ok(!renderToStaticMarkup(view.body()).includes(texts.en.companionsNotInstalled));
+    const main = [...elements(view.body())].find((node) => node.props.label === texts.en.companionsEnabled && "checked" in node.props);
+    assert.equal(main.props.disabled, false);
+    assert.equal(companionCheck(view, "Kuro").props.disabled, false);
+    view.change(texts.en.companionsEnabled, true);
+    assert.deepEqual(view.calls.at(-1), { companions: true });
+  }
+});
+
+test("every language says the companions aren't installed, naming the option as Settings does", () => {
+  for (const [language, t] of Object.entries(texts)) {
+    assert.ok(t.companionsNotInstalled.includes("Muelle"), language);
+    assert.ok(t.companionsNotInstalled.includes(t.companionsEnabled), language);
+    if (language !== "en") assert.notEqual(t.companionsNotInstalled, texts.en.companionsNotInstalled, language);
+  }
 });
 
 test("every language names the companions' weekdays and tips", () => {

@@ -273,7 +273,17 @@ export interface Config {
   companionPlay?: boolean;
   /** Minutes without input before they nap; 0 never. */
   companionNapMinutes?: number;
-  companionTuckWhenMaximized?: boolean;
+  /** Tuck away while a maximized window covers the screen; off by default.
+   * Replaced `companionTuckWhenMaximized`, whose saved value is ignored. */
+  companionTuckForMaximized?: boolean;
+  /** Draw them see-through, at `companionOpacity`. */
+  companionSeeThrough?: boolean;
+  /** How solid they are while see-through, in percent, within `COMPANIONS.opacity`. */
+  companionOpacity?: number;
+  /** How lively they are, in percent: 0 lazy … 100 wild. */
+  companionActivity?: number;
+  /** How often they wander to another monitor, in percent: 0 stays put … 100 roams. */
+  companionTravel?: number;
   /** 60 fps instead of 30. */
   companionSmooth?: boolean;
   companionAlarms?: CompanionAlarm[];
@@ -296,6 +306,9 @@ export const COMPANIONS = {
   label: 40,
   size: { min: 15, max: 60, default: 36 },
   nap: { default: 5, choices: [0, 1, 2, 5, 10, 15, 30, 60] },
+  opacity: { min: 20, max: 90, default: 60 },
+  activity: { min: 0, max: 100, default: 50 },
+  travel: { min: 0, max: 100, default: 30 },
   everyDay: 0x7f,
   default: "cutegirl",
 } as const;
@@ -314,11 +327,15 @@ export interface CompanionEntry {
   kind: "vrm" | "cat";
   /** A small picture as a data URL. */
   thumbnail: string | null;
-  /** The model file is not installed or cannot be read. */
+  /** The model file is not installed or cannot be read; for a built-in
+   * character, also when the companion program is not installed. */
   missing: boolean;
 }
 /** Why a model was refused (`companions::Problem` codes). */
 export type CompanionProblem = "format" | "size" | "save";
+/** Whether `muelle-mate.exe` is installed beside Settings; the installer can
+ * leave the companions out. Development builds always answer yes. */
+export const companionsInstalled = () => invoke<boolean>("companions_installed");
 export const listCompanions = () => invoke<CompanionEntry[]>("companions_list");
 /** Asks for a .vrm file and keeps a copy; null if the user cancels. Fails
  * with a `CompanionProblem` code. `models` names the dialog's file type. */

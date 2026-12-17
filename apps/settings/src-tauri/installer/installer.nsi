@@ -11,6 +11,11 @@ ManifestDPIAwareness PerMonitorV2
 !else
   ; Set the compression algorithm. We default to LZMA.
   SetCompressor /SOLID "{{compression}}"
+  ; Muelle: a 64 MB window finds the repeats across the large character
+  ; models and programs (about 3 MB smaller); unpacking needs as much memory.
+  !if "{{compression}}" == "lzma"
+    SetCompressorDictSize 64
+  !endif
 !endif
 
 ; Keep above !include to stay ahead of any plugin command
@@ -169,6 +174,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 
 ; Installer pages, must be ordered as they appear
 !include "${MUELLE_INSTALLER_DIRECTORY}\privacy-page.nsh"
+!include "${MUELLE_INSTALLER_DIRECTORY}\companions-page.nsh"
 ; 1. Welcome Page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_WELCOME
@@ -181,6 +187,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 
 ; 3. Install mode (if it is set to `both`)
 Page custom MuellePrivacyPage MuellePrivacyLeave
+; Muelle: the optional desktop companions.
+Page custom MuelleCompanionsPage MuelleCompanionsLeave
 
 !if "${INSTALLMODE}" == "both"
   !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
@@ -514,7 +522,15 @@ LangString choowHowToInstall 0 ""
 
 Function .onInit
   ; Muelle: always passive. Installing is a single double-click: no wizard
-  ; pages, only a progress window.
+  ; pages, only a progress window, after the one question: whether to
+  ; install the desktop companions (companions-page.nsh), not asked with /P.
+  ClearErrors
+  ${GetOptions} $CMDLINE "/P" $R0
+  ${If} ${Errors}
+    StrCpy $MuelleCompanionsAsk 1
+  ${Else}
+    StrCpy $MuelleCompanionsAsk 0
+  ${EndIf}
   StrCpy $PassiveMode 1
 
   ${GetOptions} $CMDLINE "/NS" $NoShortcutMode
@@ -710,13 +726,14 @@ Section Install
   {{#each resources_dirs}}
     CreateDirectory "$INSTDIR\\{{this}}"
   {{/each}}
+  ; Muelle: the companions' files only when they are wanted (companions-page.nsh).
   {{#each resources}}
-    File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
+    !insertmacro MUELLE_RESOURCE "{{this.[1]}}" "{{no-escape @key}}"
   {{/each}}
 
   ; Copy external binaries
   {{#each binaries}}
-    File /a "/oname={{this}}" "{{no-escape @key}}"
+    !insertmacro MUELLE_BINARY "{{this}}" "{{no-escape @key}}"
   {{/each}}
 
   ; Create file associations

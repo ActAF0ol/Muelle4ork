@@ -294,8 +294,22 @@ pub struct Config {
     /// never.
     pub companion_nap_minutes: u8,
     /// They tuck themselves away at the screen's edge while a maximized
-    /// window covers it.
-    pub companion_tuck_when_maximized: bool,
+    /// window covers it. Off by default. It replaced
+    /// `companionTuckWhenMaximized`, on by default until 0.1.58, whose saved
+    /// value is ignored: companions stay out unless this is turned on again.
+    pub companion_tuck_for_maximized: bool,
+    /// Draw them see-through, at `companion_opacity`, so what is behind them
+    /// shows. Off by default.
+    pub companion_see_through: bool,
+    /// How solid they are while see-through, in percent
+    /// (`COMPANION_OPACITY_RANGE`).
+    pub companion_opacity: u8,
+    /// How lively they are, in percent (`COMPANION_ACTIVITY_RANGE`): 0 lazy,
+    /// mostly lounging, … 100 wild, always on the go.
+    pub companion_activity: u8,
+    /// How often they wander to another monitor, in percent
+    /// (`COMPANION_TRAVEL_RANGE`): 0 stays on its own … 100 roams them all.
+    pub companion_travel: u8,
     /// 60 frames a second instead of 30, for smoother motion at a little more
     /// GPU.
     pub companion_smooth: bool,
@@ -776,6 +790,15 @@ impl Config {
         self.companion_nap_minutes = self
             .companion_nap_minutes
             .clamp(COMPANION_NAP_RANGE.0, COMPANION_NAP_RANGE.1);
+        self.companion_opacity = self
+            .companion_opacity
+            .clamp(COMPANION_OPACITY_RANGE.0, COMPANION_OPACITY_RANGE.1);
+        self.companion_activity = self
+            .companion_activity
+            .clamp(COMPANION_ACTIVITY_RANGE.0, COMPANION_ACTIVITY_RANGE.1);
+        self.companion_travel = self
+            .companion_travel
+            .clamp(COMPANION_TRAVEL_RANGE.0, COMPANION_TRAVEL_RANGE.1);
         self.companion_alarms = companion_alarms(self.companion_alarms);
         self.camera_console = self.camera_console.as_deref().and_then(camera_console);
         self.camera_certificate = self
@@ -916,7 +939,11 @@ impl Default for Config {
             companion_hop: true,
             companion_play: true,
             companion_nap_minutes: COMPANION_NAP_DEFAULT,
-            companion_tuck_when_maximized: true,
+            companion_tuck_for_maximized: false,
+            companion_see_through: false,
+            companion_opacity: COMPANION_OPACITY_DEFAULT,
+            companion_activity: COMPANION_ACTIVITY_DEFAULT,
+            companion_travel: COMPANION_TRAVEL_DEFAULT,
             companion_smooth: false,
             companion_alarms: Vec::new(),
             check_updates: false,

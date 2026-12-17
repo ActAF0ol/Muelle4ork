@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { DEFAULT_SETTINGS } from "./desktop";
 import type { Alarm, CompanionSettings, Desktop, DesktopEvents, Ledge, MateInit, SavedPlace, Surfaces } from "./desktop";
 import type { Point } from "./types";
 
@@ -17,7 +18,8 @@ interface Payloads {
   fullscreen: boolean;
   maximized: boolean;
   alarm: Alarm;
-  settings: CompanionSettings;
+  /** Read through `settingsFrom`: an older process may leave fields out. */
+  settings: Partial<CompanionSettings>;
   command: Command;
 }
 
@@ -36,6 +38,34 @@ function call<K extends EventName>(name: K, handler: DesktopEvents[K], payload: 
   } else {
     (handler as (value: Payloads[K]) => void)(payload);
   }
+}
+
+/** A number from the process, kept within `[min, max]`; anything else is `fallback`. */
+function within(value: unknown, fallback: number, min: number, max: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+}
+
+function flag(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+/** The settings as the process sent them (`settings::CompanionSettings`),
+ * with `DEFAULT_SETTINGS` for any field missing or out of shape. */
+export function settingsFrom(sent: Partial<CompanionSettings> | null | undefined): CompanionSettings {
+  const s = sent ?? {};
+  const d = DEFAULT_SETTINGS;
+  return {
+    size: within(s.size, d.size, 0.15, 0.6),
+    hop: flag(s.hop, d.hop),
+    play: flag(s.play, d.play),
+    napMinutes: within(s.napMinutes, d.napMinutes, 0, 60),
+    tuckWhenMaximized: flag(s.tuckWhenMaximized, d.tuckWhenMaximized),
+    frameRate: s.frameRate === 60 || s.frameRate === 30 ? s.frameRate : d.frameRate,
+    seeThrough: flag(s.seeThrough, d.seeThrough),
+    opacity: within(s.opacity, d.opacity, 0.2, 0.9),
+    activity: within(s.activity, d.activity, 0, 1),
+    travel: within(s.travel, d.travel, 0, 1),
+  };
 }
 
 /** A fire-and-forget command: the window never waits on placement. */
@@ -63,7 +93,8 @@ export async function connect(): Promise<{
   const latest = new Map<EventName, unknown>();
   const waiting = new Map<EventName, unknown[]>();
 
-  function deliver<K extends EventName>(name: K, payload: Payloads[K]): void {
+  function deliver<K extends EventName>(name: K, sent: Payloads[K]): void {
+    const payload = (name === "settings" ? settingsFrom(sent as Payloads["settings"]) : sent) as Payloads[K];
     const list = handlers[name] as DesktopEvents[K][];
     if (STATES.has(name)) latest.set(name, payload);
     if (list.length === 0) {
@@ -77,7 +108,8 @@ export async function connect(): Promise<{
   // window has called it, and nothing may be lost in between.
   const me = getCurrentWebviewWindow();
   await Promise.all(EVENTS.map((name) => me.listen<Payloads[typeof name]>(`mate://${name}`, (e) => deliver(name, e.payload))));
-  const init = await invoke<MateInit>("init");
+  const sent = await invoke<Omit<MateInit, "settings"> & { settings?: Partial<CompanionSettings> }>("init");
+  const init: MateInit = { ...sent, settings: settingsFrom(sent.settings) };
 
   const desktop: Desktop = {
     surfaces: () => invoke<Surfaces>("surfaces"),

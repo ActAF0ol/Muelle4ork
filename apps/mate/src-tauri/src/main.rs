@@ -20,6 +20,7 @@ mod characters;
 mod geometry;
 mod menu;
 mod places;
+mod settings;
 
 #[cfg(windows)]
 mod app;

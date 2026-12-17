@@ -7,10 +7,10 @@ import type { Base, Body, Frame, Motion, Point } from "../types";
 import {
   BEANS, BEND, BOUNCE, BRX, BRY, BX, BY, CAT_HEIGHT, CRX, CRY, CX, CY, clamp, EAR_FLAT, EAR_OUT,
   envelope, F_BLUSH, F_CLOSED, F_CROSS, F_EAR_FLAT, F_EAR_OUT, F_FANGS, F_FROWN, F_HAPPY, F_LID,
-  F_LID_TILT, F_MOUTH_W, F_OPEN, F_OPEN_M, F_PUFF, F_ROUND, F_WIDE, F_WIDE_M, FACE_RATE, FACE_SIZE,
-  faceTarget, FAMILIES, type Family, FF, FN, gestures, GESTURES, HX, HY, LEAN, LEG_LENGTH,
-  LEG_SIZE, LEGS, LINE, PAW, POSE_SIZE, POSES, PX, PY, RAISE, RX, RY, SCRUFF, SIDE_ON, SQUISH, TAIL_A,
-  TAIL_SEGMENTS, TAIL_STEP, TAIL_X, TAIL_Y, TILT, TURN, type Ctx,
+  F_LID_TILT, F_MOUTH_W, F_OPEN, F_OPEN_M, F_PUFF, F_ROUND, F_WIDE, F_WIDE_M, F_WINK, FACE_RATE, FACE_SIZE,
+  faceTarget, FAMILIES, type Family, FF, FN, G, gestures, GESTURES, HX, HY, IDLE_FROM, LEAN, LEG_LENGTH,
+  LEG_SIZE, LEGS, LINE, PAW, POSE_SIZE, POSES, PX, PY, RAISE, RX, RY, SCRUFF, SIDE_ON, slowBlink, smooth01,
+  SQUISH, TAIL_A, TAIL_SEGMENTS, TAIL_STEP, TAIL_X, TAIL_Y, tailWave, TILT, TURN, type Ctx,
 } from "./pose";
 
 /** Kuro sitting upright, as a share of a woman companion's height: cat-sized
@@ -70,8 +70,14 @@ const BOW = FAMILY_INDEX.bow;
 const DANGLE = FAMILY_INDEX.dangle;
 const LOAF = FAMILY_INDEX.floorSit;
 const PEEK = FAMILY_INDEX.peek;
-/** Families resting on the ground, where the tail must stay above it. */
-const ON_FLOOR = FAMILIES.map((f) => f !== "sit" && f !== "dangle" && f !== "air");
+const STAND = FAMILY_INDEX.stand;
+const SIT = FAMILY_INDEX.sit;
+const CHIN = FAMILY_INDEX.chin;
+const LIE = FAMILY_INDEX.lie;
+const POUNCE = FAMILY_INDEX.pounce;
+/** Families resting on the ground, where the tail must stay above it. Chin
+ *  and pounce rest on whatever she sits on, so they count by the floor share. */
+const ON_FLOOR = FAMILIES.map((f) => f !== "sit" && f !== "dangle" && f !== "air" && f !== "chin" && f !== "lie" && f !== "pounce");
 
 /** The share of the way an exponential follower moves in `dt` at `rate`. */
 const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
@@ -344,19 +350,26 @@ export class CatBody implements Body {
   /** How far into the stretch gesture (0 … 1), which blends in its own pose. */
   private stretch = 0;
   private readonly weights = new Float64Array(FAMILIES.length);
+  /** What each family adds to the pose this frame, gesture families included. */
+  private readonly eff = new Float64Array(FAMILIES.length);
   private readonly scratch = new Float64Array(POSE_SIZE);
   private readonly pose = new Float64Array(POSE_SIZE);
   private readonly gestureW = new Float64Array(GESTURES.length);
+  /** gestureW with the idle gestures faded out off a resting base. */
+  private readonly gestureEff = new Float64Array(GESTURES.length);
   private readonly face = new Float64Array(FACE_SIZE);
   private readonly faceGoal = new Float64Array(FACE_SIZE);
-  private readonly ctx: Ctx = { t: 0, phase: 0, lift: 0, turn: 0, sleep: 0, swingVel: 0 };
+  private readonly ctx: Ctx = { t: 0, phase: 0, lift: 0, turn: 0, sleep: 0, swingVel: 0, gt: 0, ledge: 0 };
   private side = -1;
   private sideGoal = -1;
   private feature = { x: 0, y: 0 };
   private lastSwing = 0;
   private dangleW = 0;
   private lookTurn = 0;
+  /** -1 looking up … 1 looking down: the face features shift with it. */
+  private lookPitch = 0;
   private pupil = { x: 0, y: 0 };
+  private dt = 0;
   // Springs from window moves (cat units, place-group space).
   private drag = { x: 0, y: 0, vx: 0, vy: 0 };
   private blinkIn = 2;
@@ -364,6 +377,16 @@ export class CatBody implements Body {
   private twitchIn = 3;
   private twitchT = -1;
   private twitchSide = 0;
+  // Idle life: slow blinks, tail-tip curls, an ear swiveling to listen.
+  private slowIn = 6;
+  private slowT = -1;
+  private slow = 0;
+  private curlIn = 2.5;
+  private curlT = -1;
+  private curlDir = 1;
+  private swivelIn = 4;
+  private swivelT = -1;
+  private swivelSide = 0;
 
   // Last frame, for hit tests and head().
   private readonly placeM = affine();
@@ -469,13 +492,14 @@ export class CatBody implements Body {
     this.frown = new Fade(el("path", { ...line, d: "M-8 41Q0 35.5 8 41" }, mouth));
 
     // Front legs start under the head (see render for when they move over
-    // it, so paws can cover the face), then the collar over their shoulders.
+    // it, so paws can cover the face). The collar goes over their shoulders
+    // and under paws raised in front of it.
+    const collar = el("g", {}, place);
+    this.collar = new Xf(collar, svg, m);
     this.front = el("g", {}, place);
     const legFF = new Leg(this.mid, svg, m, FRONT_WIDTH, furPaint);
     const legFN = new Leg(this.mid, svg, m, FRONT_WIDTH, furPaint);
     this.legs = [legFN, legFF, legHN, legHF];
-    const collar = el("g", {}, place);
-    this.collar = new Xf(collar, svg, m);
     el("path", { d: "M-40 -7C-20 5 20 5 40 -7L38 3C20 13 -20 13 -38 3Z", fill: C.collar, stroke: C.collarLine, "stroke-width": 1.6, "stroke-linejoin": "round" }, collar);
     el("circle", { cx: 0, cy: 12, r: 8, fill: C.bell, stroke: C.bellLine, "stroke-width": 1.6 }, collar);
     el("path", { d: "M-4 14h8M0 14v4", stroke: C.bellSlot, "stroke-width": 1.4, fill: "none", "stroke-linecap": "round" }, collar);
@@ -507,6 +531,7 @@ export class CatBody implements Body {
 
   update(dt: number, motion: Motion): void {
     const step = Math.min(Math.max(dt, 0), 0.1);
+    this.dt = step;
     this.blend(step, motion);
     this.springs(step, motion);
     this.expressions(step, motion);
@@ -537,7 +562,7 @@ export class CatBody implements Body {
     c.sleep += ((m.eyesClosed ? 1 : 0) - c.sleep) * ease(m.eyesClosed ? 1.6 : 6, dt);
     c.swingVel += (clamp(sv, -12, 12) - c.swingVel) * ease(10, dt);
 
-    // Family weights follow the base; the stretch gesture is its own family.
+    // Family weights follow the base (the gesture families stay at 0 here).
     const kb = ease(BASE_RATE[m.base], dt);
     const w = this.weights;
     for (let i = 0; i < FAMILIES.length; i++) {
@@ -545,39 +570,69 @@ export class CatBody implements Body {
       w[i] += (goal - w[i]) * kb;
     }
     this.dangleW = w[DANGLE];
-    const stretch = m.gesture === "stretch" ? envelope(m.gestureTime, 0.45, 0.6, 2.3) : 0;
-    const bowI = BOW;
-    w[bowI] = 0;
+
+    // Gestures ease in and out: the idle ones softly, and only on a resting base.
+    const rest = clamp(w[STAND] + w[SIT] + w[LOAF], 0, 1);
+    const ledge = rest > 0.001 ? w[SIT] / rest : 0;
+    const loaf = rest > 0.001 ? w[LOAF] / rest : 0;
+    c.ledge = ledge;
+    c.gt = m.gestureTime;
+    const g = this.gestureW;
+    const ge = this.gestureEff;
+    for (let i = 0; i < GESTURES.length; i++) {
+      const goal = GESTURES[i] === m.gesture ? 1 : 0;
+      const idle = i >= IDLE_FROM;
+      const rate = idle ? (goal ? 4 : 5) : goal ? 9 : 7;
+      g[i] = this.ready ? g[i] + (goal - g[i]) * ease(rate, dt) : goal;
+      ge[i] = idle ? g[i] * rest : g[i];
+    }
+
+    // The stretch, chin, bounce and kick on a ledge are poses of their own.
+    let stretch = m.gesture === "stretch" ? envelope(m.gestureTime, 0.45, 0.6, 2.3) : 0;
+    let chin = ge[G.chin];
+    let pounce = ge[G.bounce];
+    let lie = ge[G.kick] * ledge;
+    let special = stretch + chin + pounce + lie;
+    if (special > 1) {
+      stretch /= special;
+      chin /= special;
+      pounce /= special;
+      lie /= special;
+      special = 1;
+    }
+    const e = this.eff;
+    for (let i = 0; i < FAMILIES.length; i++) e[i] = w[i] * (1 - special);
+    e[BOW] = stretch;
+    e[CHIN] = chin;
+    e[LIE] = lie;
+    e[POUNCE] = pounce;
     const p = this.pose;
     p.fill(0);
+    let total = 0;
     for (let i = 0; i < FAMILIES.length; i++) {
-      const wi = i === bowI ? stretch : w[i] * (1 - stretch);
+      const wi = e[i];
       if (wi < 0.002) continue;
       POSES[FAMILIES[i] as Family](this.scratch, c);
       for (let j = 0; j < POSE_SIZE; j++) p[j] += this.scratch[j] * wi;
+      total += wi;
     }
     // Normalize what was skipped.
-    let total = stretch;
-    for (let i = 0; i < FAMILIES.length; i++) if (i !== bowI && w[i] * (1 - stretch) >= 0.002) total += w[i] * (1 - stretch);
     if (total > 0 && Math.abs(total - 1) > 1e-6) for (let j = 0; j < POSE_SIZE; j++) p[j] /= total;
     this.stretch = stretch;
 
-    // Gestures layer on top, each easing in and out.
-    const g = this.gestureW;
-    for (let i = 0; i < GESTURES.length; i++) {
-      const goal = GESTURES[i] === m.gesture ? 1 : 0;
-      g[i] = this.ready ? g[i] + (goal - g[i]) * ease(goal ? 9 : 7, dt) : goal;
-    }
+    // Gestures layer on top.
     let lx = NaN;
     let ly = NaN;
-    if (m.look && g[1] > 0.001) {
+    if (m.look && (g[G.reach] > 0.001 || ge[G.tilt] > 0.001 || ge[G.search] > 0.001)) {
       // The pointer in authored units (un-mirrored).
       const q = this.toPlace(m.look.x, m.look.y);
       const side = Math.abs(this.side) < 0.3 ? 0.3 * Math.sign(this.side || 1) : this.side;
       lx = q.x / side;
       ly = q.y;
     }
-    gestures(p, g, m.time, m.gestureTime, lx, ly);
+    gestures(p, ge, m.time, m.gestureTime, lx, ly, loaf, ledge);
+    // Now and then the tail tip curls one way and back.
+    if (this.curlT >= 0) tailWave(p, 0, 0, this.curlDir * 0.9 * Math.sin((this.curlT / 1.2) * Math.PI) * (1 - this.dangleW));
 
     // The anchored feature: the scruff while held, the ground otherwise.
     const fy = m.base === "dangle" ? -SCRUFF : 0;
@@ -602,7 +657,11 @@ export class CatBody implements Body {
     }
     if (this.blinkT >= 0) {
       this.blinkT += dt;
-      if (this.blinkT > 0.18) this.blinkT = -1;
+      if (this.blinkT > 0.18) {
+        this.blinkT = -1;
+        // Sometimes a quick double blink.
+        if (this.rand() < 0.2) this.blinkIn = 0.12;
+      }
     }
     this.twitchIn -= dt;
     if (this.twitchT < 0 && this.twitchIn <= 0 && !m.eyesClosed) {
@@ -613,6 +672,47 @@ export class CatBody implements Body {
     if (this.twitchT >= 0) {
       this.twitchT += dt;
       if (this.twitchT > 0.35) this.twitchT = -1;
+    }
+    // Idle life. A slow blink only when calm and awake, on a resting base.
+    const g = m.gesture;
+    const calm = !m.eyesClosed && (m.mood === "neutral" || m.mood === "relaxed" || m.mood === "happy") &&
+      (g === "none" || g === "heart" || g === "chin") && (m.base === "stand" || m.base === "sit" || m.base === "floorSit");
+    this.slowIn -= dt;
+    if (this.slowT < 0 && this.slowIn <= 0) {
+      this.slowIn = 8 + this.rand() * 12;
+      if (calm) this.slowT = 0;
+    }
+    if (this.slowT >= 0) {
+      this.slowT += dt;
+      if (this.slowT > 1.8) this.slowT = -1;
+    }
+    // Content gestures add their own, on a beat.
+    const gt = m.gestureTime;
+    const ge = this.gestureEff;
+    this.slow = Math.max(
+      slowBlink(this.slowT),
+      gt > 1 ? slowBlink((gt - 1) % 4.2) * ge[G.heart] : 0,
+      gt > 1.6 ? slowBlink((gt - 1.6) % 5.2) * ge[G.chin] : 0,
+    );
+    this.curlIn -= dt;
+    if (this.curlT < 0 && this.curlIn <= 0) {
+      this.curlT = 0;
+      this.curlDir = this.rand() < 0.5 ? -1 : 1;
+      this.curlIn = 3.5 + this.rand() * 6;
+    }
+    if (this.curlT >= 0) {
+      this.curlT += dt;
+      if (this.curlT > 1.2) this.curlT = -1;
+    }
+    this.swivelIn -= dt;
+    if (this.swivelT < 0 && this.swivelIn <= 0 && !m.eyesClosed) {
+      this.swivelT = 0;
+      this.swivelSide = this.rand() < 0.5 ? 0 : 1;
+      this.swivelIn = 5 + this.rand() * 9;
+    }
+    if (this.swivelT >= 0) {
+      this.swivelT += dt;
+      if (this.swivelT > 1.7) this.swivelT = -1;
     }
   }
 
@@ -630,13 +730,18 @@ export class CatBody implements Body {
       f[i] += (goal[i] - f[i]) * (1 - Math.exp(-rate * dt));
     }
     this.readyFace = true;
-    // The head turns a little toward the pointer.
+    // The head turns toward what she looks at (more when curious), and the
+    // face tips up or down with it.
     let turn = 0;
+    let pitch = 0;
     if (m.look) {
       const h = this.headPoint;
-      turn = clamp((m.look.x - h.x) / (this.s * 260), -1, 1) * 0.3;
+      const curious = Math.max(this.gestureEff[G.tilt], this.gestureEff[G.search]);
+      turn = clamp((m.look.x - h.x) / (this.s * 260), -1, 1) * (0.3 + 0.4 * curious);
+      pitch = clamp((m.look.y - h.y) / (this.s * 240), -1, 1);
     }
-    this.lookTurn += (turn - this.lookTurn) * (1 - Math.exp(-6 * dt));
+    this.lookTurn += (turn - this.lookTurn) * ease(6, dt);
+    this.lookPitch += (pitch - this.lookPitch) * ease(5, dt);
   }
 
 
@@ -665,7 +770,7 @@ export class CatBody implements Body {
     const sx = 1 + 0.12 * crouch;
     const sy = 1 - 0.2 * crouch;
     const lean = p[LEAN] * side;
-    const purr = this.gestureW[5];
+    const purr = Math.max(this.gestureW[G.pat], this.gestureEff[G.hug]);
     const jx = purr * 0.6 * (Math.sin(m.time * 91.7) + Math.sin(m.time * 57.3));
     const jy = p[BOUNCE] + purr * 0.4 * Math.sin(m.time * 73.1);
     // q = Sq · R(lean) · (p + j): [ma mc; mb md] + (me, mf)
@@ -715,12 +820,12 @@ export class CatBody implements Body {
     // Layering: front legs tuck under the chin, and come over the head when
     // a paw goes up to the face or holds the screen edge; side on, the far
     // front leg goes behind the body. In a loaf the tail wraps around the front.
+    const e = this.eff;
     let sideOn = 0;
-    for (let i = 0; i < FAMILIES.length; i++) if (SIDE_ON[FAMILIES[i] as Family]) sideOn += this.weights[i];
-    sideOn = Math.max(sideOn * (1 - this.stretch), this.stretch);
-    const g = this.gestureW;
-    const both = g[2] > 0.3 || g[3] > 0.3; // shy, cheer
-    const near = both || g[0] > 0.3 || g[1] > 0.3 || this.weights[PEEK] > 0.5; // wave, reach
+    for (let i = 0; i < FAMILIES.length; i++) if (SIDE_ON[FAMILIES[i] as Family]) sideOn += e[i];
+    const g = this.gestureEff;
+    const both = g[G.shy] > 0.3 || g[G.cheer] > 0.3 || g[G.heart] > 0.3 || g[G.waveBoth] > 0.3 || e[CHIN] > 0.5;
+    const near = both || g[G.wave] > 0.3 || g[G.reach] > 0.3 || g[G.fingerHeart] > 0.3 || g[G.peace] > 0.3 || this.weights[PEEK] > 0.5;
     const ffSlot = both ? 2 : sideOn > 0.5 ? 0 : 1;
     const fnSlot = near ? 2 : 1;
     if (ffSlot !== this.legSlot[0] || fnSlot !== this.legSlot[1]) {
@@ -730,7 +835,8 @@ export class CatBody implements Body {
       this.layerOf(ffSlot).appendChild(this.legs[FF].rope.group);
       this.layerOf(fnSlot).appendChild(this.legs[FN].rope.group);
     }
-    const tailFront = this.weights[LOAF] > 0.5 && this.stretch < 0.5;
+    // In a loaf, or hugging herself, the tail wraps round the front.
+    const tailFront = e[LOAF] + e[CHIN] * (1 - this.ctx.ledge) + g[G.hug] > 0.5 && this.stretch < 0.5;
     if (tailFront !== this.tailInFront) {
       this.tailInFront = tailFront;
       if (tailFront) this.tailFrontSlot.appendChild(this.tail.group);
@@ -849,9 +955,10 @@ export class CatBody implements Body {
     const at = this.tailAt;
     // On the ground the tail lies along it rather than through it, even
     // halfway through a blend that swings it down.
-    let floor = 0;
-    for (let i = 0; i < FAMILIES.length; i++) if (ON_FLOOR[i]) floor += this.weights[i];
-    floor = clamp(Math.max(floor * (1 - this.stretch), this.stretch), 0, 1);
+    const e = this.eff;
+    let floor = (e[CHIN] + e[POUNCE]) * (1 - this.ctx.ledge);
+    for (let i = 0; i < FAMILIES.length; i++) if (ON_FLOOR[i]) floor += e[i];
+    floor = clamp(floor, 0, 1);
     const limit = -this.tailWidth / 2 - 1;
     let x = p[TAIL_X];
     let y = p[TAIL_Y];
@@ -885,13 +992,19 @@ export class CatBody implements Body {
       const u = this.twitchT / 0.35;
       twitch = Math.sin(u * Math.PI * 2) * (1 - u) * 0.45;
     }
+    // An ear swivels out to listen, holds, and comes back.
+    let swivel = 0;
+    if (this.swivelT >= 0) {
+      const u = this.swivelT / 1.7;
+      swivel = 0.42 * smooth01(u / 0.2) * (1 - smooth01((u - 0.65) / 0.35));
+    }
     const lookEar = this.lookTurn * 0.25;
     const drag = clamp(this.drag.x * 0.008, -0.3, 0.3);
     for (let i = 0; i < 2; i++) {
       const ear = this.ears[i];
       const s = ear.side;
       const fore = 1 - 0.35 * Math.max(0, s * turn);
-      const rot = s * earOut + (this.twitchSide === i ? s * twitch : 0) + lookEar + drag;
+      const rot = s * earOut + (this.twitchSide === i ? s * twitch : 0) + (this.swivelSide === i ? s * swivel : 0) + lookEar + drag;
       ear.xf.place(ear.pivot.x + turn * 9, ear.pivot.y, rot, fore, earFlat, ear.pivot.x, ear.pivot.y);
       const cos = Math.cos(rot);
       const sin = Math.sin(rot);
@@ -906,11 +1019,13 @@ export class CatBody implements Body {
     this.stripe.place(turn * 8, 0, 0, 1 - 0.1 * Math.abs(turn), 1);
     const talk = this.gestureW[4];
     const whisk = 0.06 * Math.sin(m.time * 1.3) + talk * 0.08 * Math.sin(m.gestureTime * 15) + f[F_OPEN_M] * 0.12;
+    // Looking up or down, the features nearer the front shift more.
+    const pitch = this.lookPitch * 5;
     for (let i = 0; i < 2; i++) {
       const s = i === 0 ? -1 : 1;
       const fore = 1 - 0.4 * Math.max(0, s * turn);
-      this.whiskers[i].place(-64 * s + turn * 12, 17, -s * whisk, fore, 1, -64 * s, 17);
-      this.blushXf[i].place(46 * s + turn * 10, 31, 0, 1 - 0.3 * Math.max(0, s * turn), 1, 46 * s, 31);
+      this.whiskers[i].place(-64 * s + turn * 12, 17 + pitch * 0.7, -s * whisk, fore, 1, -64 * s, 17);
+      this.blushXf[i].place(46 * s + turn * 10, 31 + pitch * 0.7, 0, 1 - 0.3 * Math.max(0, s * turn), 1, 46 * s, 31);
     }
     this.blush.set(f[F_BLUSH]);
 
@@ -923,29 +1038,36 @@ export class CatBody implements Body {
     const prx = 3.6 + (8.5 - 3.6) * round;
     const pry = 13 + (9 - 13) * round;
     this.lookPupil(m, prx, pry);
+    // A slow blink lowers the lids all the way, then the closed curve shows.
+    const slow = this.slow;
+    const slowShut = smooth01((slow - 0.82) / 0.18) * open;
+    // The wink closes the eye away from the near front paw (the one raised).
+    const wink = clamp(f[F_WINK], 0, 1);
+    const winkEye = this.side >= 0 ? 0 : 1;
     for (let i = 0; i < 2; i++) {
       const eye = this.eyes[i];
       const s = eye.side;
+      const wk = i === winkEye ? wink : 0;
       const ex = s * 26 * (1 - 0.12 * Math.abs(turn)) + turn * 14;
       const esx = (1 - 0.24 * Math.max(0, s * turn)) * wide;
-      eye.root.place(ex, 8, 0, esx, wide);
-      eye.open.place(0, 0, 0, 1, (0.1 + 0.9 * open) * (1 - 0.9 * blink));
-      eye.openFade.set(open * 3);
+      eye.root.place(ex, 8 + pitch * 0.8, 0, esx, wide);
+      eye.open.place(0, 0, 0, 1, (0.1 + 0.9 * open * (1 - wk)) * (1 - 0.9 * blink));
+      eye.openFade.set(open * 3 * (1 - wk));
       ellipse(eye.pupil, this.pupil.x * esx, 1 + this.pupil.y, prx, pry);
       eye.shine.cx.baseVal.value = -5 + this.pupil.x * 0.35;
       eye.shine.cy.baseVal.value = -7 + this.pupil.y * 0.35;
       eye.glint.cx.baseVal.value = 5 + this.pupil.x * 0.3;
       eye.glint.cy.baseVal.value = 9 + this.pupil.y * 0.3;
-      const lid = clamp(f[F_LID], 0, 1);
+      const lid = Math.max(clamp(f[F_LID], 0, 1), slow);
       eye.lid.place(0, -21.5 + 41 * lid, -s * f[F_LID_TILT], 1, 1);
-      eye.happy.set(f[F_HAPPY]);
-      eye.closed.set(f[F_CLOSED] + blink * open * 1.2 - 0.1);
-      eye.cross.set(f[F_CROSS]);
+      eye.happy.set(f[F_HAPPY] + wk);
+      eye.closed.set((f[F_CLOSED] + blink * open * 1.2 - 0.1 + slowShut) * (1 - wk));
+      eye.cross.set(f[F_CROSS] * (1 - wk));
     }
     // Nose and mouth sit nearer the front of the face: they shift more.
-    this.nose.place(turn * 18, 0, 0, 1, 1);
-    this.mouth.place(turn * 18, 0, 0, 1 - 0.15 * Math.abs(turn), 1);
-    const openM = clamp(f[F_OPEN_M], 0, 1.2);
+    this.nose.place(turn * 18, pitch, 0, 1, 1);
+    this.mouth.place(turn * 18, pitch, 0, 1 - 0.15 * Math.abs(turn), 1);
+    const openM = clamp(f[F_OPEN_M], 0, 1.5);
     this.mouthOpen.place(0, 35, 0, f[F_WIDE_M], Math.max(0.05, openM), 0, 35);
     this.mouthOpenFade.set(openM * 8 - 0.2);
     this.mouthW.set(f[F_MOUTH_W]);
@@ -977,7 +1099,7 @@ export class CatBody implements Body {
     }
     const maxX = Math.max(0, 15.5 - prx - 2.5);
     const maxY = Math.max(0, 18 - pry - 2.5);
-    const k = 0.35;
+    const k = ease(12, this.dt);
     this.pupil.x += (gx * maxX - this.pupil.x) * k;
     this.pupil.y += (gy * maxY - this.pupil.y) * k;
   }

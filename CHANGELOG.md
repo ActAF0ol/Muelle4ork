@@ -6,6 +6,82 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.59]
+
+### English
+
+- Chloe replaces Donny among the built-in companions. If Donny was one of
+  your companions, Chloe takes her place, keeping her spot on screen.
+- Companions are livelier and more affectionate while you leave them be:
+  they sway, bounce, tilt their head, rest their chin on a hand, swing their
+  legs on a window edge, make little hearts, finger hearts and peace signs,
+  wave with both hands when you come near and yawn before a nap. Kuro the cat
+  has her own versions, with slow "I love you" blinks and a curling tail.
+- They are curious about your screen: they look around, glance at the
+  pointer, notice windows that open or move, tilt their head with a "?" and
+  sometimes walk or hop over for a closer look.
+- Now and then they say something cute, like "Kawaii ne~", "Ehehe~" or
+  "Okaeri~!" when you come back, at most about once every three minutes and
+  only while you are at the computer.
+- They no longer tuck themselves away whenever a window is maximized; they
+  stay out and keep you company. The old behavior is still in Settings.
+- A nap you ask for now lasts until you click or pat her, pick her up, wake
+  her from the menu or an alarm rings. Moving the mouse or typing no longer
+  wakes her.
+- They really hop between windows again instead of standing still, and they
+  can travel to your other monitors: walking across, hopping over or popping
+  out at one edge and in at the other.
+- New in Settings, Companions:
+  - See-through, which reveals an Opacity slider (20–90%) so you can see
+    what is behind them.
+  - Activity, from Lazy to Wild.
+  - Travel between monitors, from Stays put to Roams.
+- The installer has a new page that shows the desktop companions and lets
+  you choose whether to install them. Unchecked, it leaves out the
+  companions program and the three characters (about 40 MB), and removes
+  them if an earlier version installed them; characters you added yourself
+  are kept. The installer remembers your choice, and Settings explains how
+  to add them later.
+- The installer is about 3 MB smaller.
+
+### Español
+
+- Chloe sustituye a Donny entre los acompañantes incluidos. Si Donny era uno
+  de tus acompañantes, Chloe ocupa su lugar y conserva su sitio en pantalla.
+- Los acompañantes son más vivos y cariñosos mientras los dejas tranquilos:
+  se balancean, dan saltitos, ladean la cabeza, apoyan la barbilla en la
+  mano, mueven las piernas sentados en el borde de una ventana, hacen
+  corazones, corazones con los dedos y el signo de la paz, saludan con las
+  dos manos cuando te acercas y bostezan antes de dormir. Kuro, la gata,
+  tiene sus propias versiones, con parpadeos lentos de cariño y la cola
+  enroscada.
+- Sienten curiosidad por tu pantalla: miran alrededor, echan un vistazo al
+  puntero, se fijan en las ventanas que se abren o se mueven, ladean la
+  cabeza con un "?" y a veces se acercan caminando o de un salto.
+- De vez en cuando dicen algo tierno, como "Kawaii ne~", "Ehehe~" u
+  "Okaeri~!" cuando vuelves, como mucho una vez cada tres minutos y solo
+  mientras estás en el ordenador.
+- Ya no se esconden cada vez que una ventana está maximizada; se quedan
+  fuera haciéndote compañía. El comportamiento anterior sigue en Ajustes.
+- Una siesta que pides ahora dura hasta que la tocas o la acaricias, la
+  levantas, la despiertas desde el menú o suena una alarma. Mover el ratón o
+  escribir ya no la despierta.
+- Vuelven a saltar de verdad entre ventanas en lugar de quedarse quietos, y
+  pueden viajar a tus otros monitores: cruzando a pie, de un salto o saliendo
+  por un borde y entrando por el otro.
+- Nuevo en Ajustes, Acompañantes:
+  - Transparentes, que muestra un control de opacidad (20–90 %) para ver lo
+    que hay detrás.
+  - Actividad, de Perezosos a Alocados.
+  - Viajar entre monitores, de Se quedan a Deambulan.
+- El instalador tiene una página nueva que muestra los acompañantes de
+  escritorio y te deja elegir si instalarlos. Si la desmarcas, no instala el
+  programa de los acompañantes ni los tres personajes (unos 40 MB), y los
+  quita si una versión anterior los instaló; los personajes que añadiste tú
+  se conservan. El instalador recuerda tu elección, y Ajustes explica cómo
+  añadirlos después.
+- El instalador pesa unos 3 MB menos.
+
 ## [0.1.58]
 
 ### English

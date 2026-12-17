@@ -11,6 +11,17 @@ pub const COMPANION_SIZE_DEFAULT: u8 = 36;
 /// Minutes without keyboard or mouse input before companions nap; 0 never.
 pub const COMPANION_NAP_RANGE: (u8, u8) = (0, 60);
 pub const COMPANION_NAP_DEFAULT: u8 = 5;
+/// How solid a see-through companion is, in percent: never invisible, and
+/// never quite solid, or see-through would show nothing.
+pub const COMPANION_OPACITY_RANGE: (u8, u8) = (20, 90);
+pub const COMPANION_OPACITY_DEFAULT: u8 = 60;
+/// How lively companions are, in percent: 0 lazy … 100 wild.
+pub const COMPANION_ACTIVITY_RANGE: (u8, u8) = (0, 100);
+pub const COMPANION_ACTIVITY_DEFAULT: u8 = 50;
+/// How often they wander to another monitor, in percent: 0 stays put … 100
+/// roams.
+pub const COMPANION_TRAVEL_RANGE: (u8, u8) = (0, 100);
+pub const COMPANION_TRAVEL_DEFAULT: u8 = 30;
 /// How many companions can be out at once.
 pub const COMPANIONS_AT_ONCE: usize = 4;
 /// How many alarms can be kept.
@@ -20,7 +31,10 @@ pub const COMPANION_LABEL_MAX: usize = 40;
 
 /// The characters that ship with Muelle. `kuro` is drawn in code; the others
 /// are VRM files installed in the `companions` folder beside the programs.
-pub const BUILT_IN_COMPANIONS: [&str; 4] = ["cutegirl", "donny", "plu", "kuro"];
+pub const BUILT_IN_COMPANIONS: [&str; 4] = ["cutegirl", "chloe", "plu", "kuro"];
+/// Built-in characters that left, each with the one who took her place:
+/// Donny (0.1.57 and 0.1.58) gave hers to Chloe in 0.1.59.
+pub const RETIRED_COMPANIONS: [(&str, &str); 1] = [("donny", "chloe")];
 /// The one out when companions are first turned on.
 pub const DEFAULT_COMPANION: &str = "cutegirl";
 /// The start of the id of a character the user added (`user-` and its file
@@ -44,6 +58,16 @@ pub fn companion_id(id: &str) -> bool {
         && !stem.starts_with('-')
         && !stem.ends_with('-')
         && !stem.contains("--")
+}
+
+/// The built-in character who took the place of a retired one, so a choice
+/// saved by an older version keeps someone out.
+#[must_use]
+pub fn companion_successor(id: &str) -> Option<&'static str> {
+    RETIRED_COMPANIONS
+        .iter()
+        .find(|(retired, _)| *retired == id)
+        .map(|(_, successor)| *successor)
 }
 
 /// The id a user's file gets, from its name: lowercase letters and digits,
@@ -123,11 +147,13 @@ pub fn companion_label(text: &str) -> String {
         .collect()
 }
 
-/// The characters out, valid and each once, at most `COMPANIONS_AT_ONCE`.
+/// The characters out, valid and each once, at most `COMPANIONS_AT_ONCE`. A
+/// retired character is replaced by her successor.
 #[must_use]
 pub fn companion_characters(ids: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(COMPANIONS_AT_ONCE);
     for id in ids {
+        let id = companion_successor(&id).map_or(id, str::to_owned);
         if companion_id(&id) && !out.contains(&id) && out.len() < COMPANIONS_AT_ONCE {
             out.push(id);
         }
@@ -153,6 +179,7 @@ pub fn companion_alarms(alarms: Vec<CompanionAlarm>) -> Vec<CompanionAlarm> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Config;
 
     fn alarm(time: &str, days: u8) -> CompanionAlarm {
         CompanionAlarm {
@@ -226,17 +253,135 @@ mod tests {
 
     #[test]
     fn companion_lists_should_drop_bad_and_extra_entries() {
-        let ids = ["kuro", "kuro", "nope", "donny", "plu", "cutegirl", "user-a"]
+        let ids = ["kuro", "kuro", "nope", "chloe", "plu", "cutegirl", "user-a"]
             .map(str::to_owned)
             .to_vec();
         assert_eq!(
             companion_characters(ids),
-            ["kuro", "donny", "plu", "cutegirl"]
+            ["kuro", "chloe", "plu", "cutegirl"]
         );
         let mut many = vec![alarm("25:00", 1)];
         many.extend((0..30).map(|_| alarm("08:00", 0xFF)));
         let kept = companion_alarms(many);
         assert_eq!(kept.len(), COMPANION_ALARMS_MAX);
         assert!(kept.iter().all(|a| a.days == CompanionAlarm::EVERY_DAY));
+    }
+
+    #[test]
+    fn companion_settings_should_start_solid_lively_and_out() -> Result<(), serde_json::Error> {
+        let config = Config::default();
+        assert!(!config.companion_see_through);
+        assert_eq!(config.companion_opacity, 60);
+        assert_eq!(config.companion_activity, 50);
+        assert_eq!(config.companion_travel, 30);
+        assert!(!config.companion_tuck_for_maximized);
+        // A file from before these settings gets the same.
+        let older: Config = serde_json::from_str(r#"{"companions":true}"#)?;
+        assert_eq!(
+            (
+                older.companion_see_through,
+                older.companion_opacity,
+                older.companion_activity,
+                older.companion_travel,
+                older.companion_tuck_for_maximized,
+            ),
+            (false, 60, 50, 30, false)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn companion_percentages_should_stay_in_range() {
+        for (saved, opacity, lively) in [
+            (0, COMPANION_OPACITY_RANGE.0, 0),
+            (19, COMPANION_OPACITY_RANGE.0, 19),
+            (20, 20, 20),
+            (55, 55, 55),
+            (90, 90, 90),
+            (91, COMPANION_OPACITY_RANGE.1, 91),
+            (100, COMPANION_OPACITY_RANGE.1, 100),
+            (101, COMPANION_OPACITY_RANGE.1, 100),
+            (255, COMPANION_OPACITY_RANGE.1, 100),
+        ] {
+            let config = Config {
+                companion_opacity: saved,
+                companion_activity: saved,
+                companion_travel: saved,
+                ..Config::default()
+            }
+            .sanitized();
+            assert_eq!(config.companion_opacity, opacity, "{saved}");
+            assert_eq!(config.companion_activity, lively, "{saved}");
+            assert_eq!(config.companion_travel, lively, "{saved}");
+        }
+    }
+
+    #[test]
+    fn an_old_tuck_choice_should_be_ignored_so_companions_stay_out()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder =
+            std::env::temp_dir().join(format!("muelle-test-{}-old-tuck", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"companions":true,"companionTuckWhenMaximized":true,"companionHop":false}"#,
+        )?;
+        let config = crate::load(&path)?.ok_or("the file was written")?;
+        assert!(!config.companion_tuck_for_maximized);
+        assert!(
+            config.companions && !config.companion_hop,
+            "the rest is kept"
+        );
+        // Saving drops the old key for good.
+        crate::save(&path, &config)?;
+        let text = std::fs::read_to_string(&path)?;
+        assert!(!text.contains("companionTuckWhenMaximized"), "{text}");
+        let _ = std::fs::remove_dir_all(&folder);
+        Ok(())
+    }
+
+    #[test]
+    fn companion_settings_should_round_trip() -> Result<(), serde_json::Error> {
+        let config = Config {
+            companion_tuck_for_maximized: true,
+            companion_see_through: true,
+            companion_opacity: 35,
+            companion_activity: 90,
+            companion_travel: 0,
+            ..Config::default()
+        };
+        let json = serde_json::to_value(&config)?;
+        assert_eq!(json["companionTuckForMaximized"], true);
+        assert_eq!(json["companionSeeThrough"], true);
+        assert_eq!(json["companionOpacity"], 35);
+        assert_eq!(json["companionActivity"], 90);
+        assert_eq!(json["companionTravel"], 0);
+        assert!(json.get("companionTuckWhenMaximized").is_none());
+        let back: Config = serde_json::from_value(json)?;
+        assert_eq!(back.sanitized(), config);
+        Ok(())
+    }
+
+    #[test]
+    fn donny_should_pass_her_place_to_chloe() -> Result<(), serde_json::Error> {
+        assert!(!companion_id("donny"));
+        assert_eq!(companion_successor("donny"), Some("chloe"));
+        assert_eq!(companion_successor("chloe"), None);
+        let list =
+            |ids: &[&str]| companion_characters(ids.iter().map(|&id| id.to_owned()).collect());
+        assert_eq!(list(&["donny"]), ["chloe"]);
+        assert_eq!(list(&["plu", "donny", "kuro"]), ["plu", "chloe", "kuro"]);
+        // Once, where she first appears, and within the limit.
+        assert_eq!(list(&["chloe", "plu", "donny"]), ["chloe", "plu"]);
+        assert_eq!(
+            list(&["cutegirl", "plu", "kuro", "user-a", "donny"]),
+            ["cutegirl", "plu", "kuro", "user-a"]
+        );
+        let saved: Config =
+            serde_json::from_str(r#"{"companions":true,"companionCharacters":["donny","kuro"]}"#)?;
+        assert_eq!(saved.sanitized().companion_characters, ["chloe", "kuro"]);
+        Ok(())
     }
 }

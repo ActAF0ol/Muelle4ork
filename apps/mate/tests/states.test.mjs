@@ -67,8 +67,11 @@ test("a nap from the menu is not cut short by the click that chose it", async ()
     await w.run(1);
   }
   assert.equal(w.mode, "nap", "still asleep");
-  // Back at the computer: wakes.
+  // Back at the computer: a nap she was asked for goes on (0.1.59); a click wakes her.
   w.desktop.emit("idle", 0.1);
+  await w.run(1);
+  assert.equal(w.mode, "nap", "input does not end a nap from the menu");
+  await w.click();
   await w.tick();
   assert.notEqual(w.mode, "nap");
   w.assertClean();
@@ -102,8 +105,11 @@ test("an alarm's long label is shortened", async () => {
 
 // ------------------------------------------------------------------ tuck
 
+// Tucking for a maximized window is a setting, off by default from 0.1.59.
+const TUCK = { tuckWhenMaximized: true };
+
 test("a maximized window tucks her at the nearer edge; un-maximizing brings her back", async () => {
-  const w = await standing({ saved: { screen: 0, across: 0.3 } });
+  const w = await standing({ saved: { screen: 0, across: 0.3 }, settings: TUCK });
   w.desktop.emit("maximized", true);
   await w.until(() => w.mode === "tucked", 12, "tucked");
   assert.equal(w.motion.base, "peek");
@@ -120,7 +126,7 @@ test("a maximized window tucks her at the nearer edge; un-maximizing brings her 
 });
 
 test("tucking from a window ledge hops down first", async () => {
-  const w = new World({ screens: ONE(), windows: [{ id: 2, x: 1100, y: 600, w: 700, h: 400 }] });
+  const w = new World({ screens: ONE(), windows: [{ id: 2, x: 1100, y: 600, w: 700, h: 400 }], settings: TUCK });
   await w.start({ screen: 0, across: 0.7 });
   await w.settle();
   assert.equal(w.desktop.following, 2);
@@ -141,7 +147,7 @@ test("tuckWhenMaximized off: a maximized window is ignored", async () => {
 });
 
 test("turning tuckWhenMaximized off while tucked brings her back", async () => {
-  const w = await standing();
+  const w = await standing({ settings: TUCK });
   w.desktop.emit("maximized", true);
   await w.until(() => w.mode === "tucked", 12, "tucked");
   w.desktop.emit("settings", { ...w.settings, tuckWhenMaximized: false });
@@ -151,7 +157,7 @@ test("turning tuckWhenMaximized off while tucked brings her back", async () => {
 });
 
 test("un-maximized while hidden: comes back out when shown", async () => {
-  const w = await standing();
+  const w = await standing({ settings: TUCK });
   w.desktop.emit("maximized", true);
   await w.until(() => w.mode === "tucked", 12, "tucked");
   w.desktop.emit("fullscreen", true);

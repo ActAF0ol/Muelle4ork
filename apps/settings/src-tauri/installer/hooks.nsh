@@ -69,9 +69,19 @@
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro MUELLE_STOP_DOCK
   !insertmacro MUELLE_STOP_MATE
+  ; Donny shipped in 0.1.57-0.1.58; Chloe took her place in 0.1.59.
+  Delete "$INSTDIR\companions\donny.vrm"
+  ; Silent and update installs skip the companions page: the earlier choice.
+  Call MuelleCompanionsDefault
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ; Remembered for the next install and update (removed with Muelle).
+  WriteRegDWORD SHCTX "${MANUPRODUCTKEY}" "Companions" $MuelleCompanions
+  ${If} $MuelleCompanions <> 1
+    ; Gone only if empty: nothing of the user's is ever kept here.
+    RMDir "$INSTDIR\companions"
+  ${EndIf}
   ${If} $MuellePrivacyOffline = 1
     Push "$APPDATA\Muelle"
     Call MuelleApplyPrivacyPreferences

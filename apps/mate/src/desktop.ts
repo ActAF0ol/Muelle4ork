@@ -45,6 +45,10 @@ export interface CompanionSettings {
   seeThrough: boolean;
   /** How solid they are while `seeThrough` is on: 0.2 (faint) … 0.9 (nearly solid). */
   opacity: number;
+  /** How lively she is: 0 lazy (mostly lounging, rarely moves) … 1 wild (always on the go). */
+  activity: number;
+  /** How often she wanders to another monitor: 0 stays on her own … 1 roams them all. */
+  travel: number;
 }
 
 export const DEFAULT_SETTINGS: CompanionSettings = {
@@ -56,6 +60,8 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
   frameRate: 30,
   seeThrough: false,
   opacity: 0.6,
+  activity: 0.5,
+  travel: 0.3,
 };
 
 export interface Alarm {

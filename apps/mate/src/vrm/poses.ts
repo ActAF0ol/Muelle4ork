@@ -16,7 +16,7 @@
 // A pose is written into a reused PoseTarget every frame: nothing here
 // allocates once the target exists.
 
-import type { Motion } from "../types";
+import type { Gesture, Motion } from "../types";
 
 export const POSE_BONES = [
   "hips", "spine", "chest", "upperChest", "neck", "head",
@@ -29,7 +29,9 @@ export type BoneName = (typeof POSE_BONES)[number];
 export const BONE_INDEX = Object.fromEntries(POSE_BONES.map((b, i) => [b, i])) as Record<BoneName, number>;
 
 /** Expressions a pose can ask for (VRM 1.0 preset names; the body maps them per model). */
-export const FACE = ["happy", "angry", "sad", "relaxed", "surprised", "aa", "ih", "ou", "ee", "oh", "blink"] as const;
+export const FACE = [
+  "happy", "angry", "sad", "relaxed", "surprised", "aa", "ih", "ou", "ee", "oh", "blink", "blinkLeft", "blinkRight",
+] as const;
 export type FaceName = (typeof FACE)[number];
 const F = Object.fromEntries(FACE.map((f, i) => [f, i])) as Record<FaceName, number>;
 const VOWELS = [F.aa, F.ih, F.ou, F.ee, F.oh];
@@ -85,6 +87,10 @@ export class PoseTarget {
   readonly arms: readonly [ArmGoal, ArmGoal] = [new ArmGoal(), new ArmGoal()];
   /** Finger curl per hand, 0 open … 1 fist. */
   readonly curl = new Float64Array(2);
+  /** Per-finger curl, left hand then right (thumb, index, middle, ring, little); NaN follows `curl`. */
+  readonly digits = new Float64Array(10);
+  /** How far the fingers fan apart per hand, 0 … 1. */
+  readonly spread = new Float64Array(2);
   /** Hips offset in units of the character's height. */
   readonly hips = new Float64Array(3);
   anchor: Anchor = "feet";
@@ -98,6 +104,8 @@ export class PoseTarget {
   readonly face = new Float64Array(FACE.length);
   /** 0 … 1, how much the head turns toward the look target. */
   headTrack = 0.55;
+  /** An idle gesture: the body eases into and out of it slowly. */
+  soft = false;
 
   reset(): void {
     this.rot.fill(0);
@@ -107,6 +115,8 @@ export class PoseTarget {
       a.twist = 0;
     }
     this.curl.fill(0.35);
+    this.digits.fill(NaN);
+    this.spread.fill(0);
     this.hips.fill(0);
     this.anchor = "feet";
     this.yaw = 0;
@@ -114,6 +124,7 @@ export class PoseTarget {
     this.follow = 9;
     this.face.fill(0);
     this.headTrack = 0.55;
+    this.soft = false;
   }
 }
 
@@ -149,7 +160,7 @@ export function addRotation(p: PoseTarget, bone: BoneName, x: number, y: number,
 const add = addRotation;
 
 function put(out: Float64Array, x: number, y: number, z: number): void {
-  const n = Math.hypot(x, y, z) || 1;
+  const n = Math.sqrt(x * x + y * y + z * z) || 1;
   out[0] = x / n;
   out[1] = y / n;
   out[2] = z / n;
@@ -255,7 +266,7 @@ const STANCE = 0.54;
 function legTo(P: Proportions, z: number, y: number, out: Float64Array, i: number): void {
   const T = P.thigh;
   const S = P.shin;
-  const d = Math.min(Math.hypot(z, y), (T + S) * 0.9995);
+  const d = Math.min(Math.sqrt(z * z + y * y), (T + S) * 0.9995);
   const knee = Math.acos(clamp((d * d - T * T - S * S) / (2 * T * S), -1, 1));
   const lean = Math.acos(clamp((T * T + d * d - S * S) / (2 * T * d), -1, 1));
   out[i] = -(Math.atan2(z, y) + lean);
@@ -513,6 +524,10 @@ function gesture(p: PoseTarget, m: Motion, look: { side: number; height: number 
   const g = m.gesture;
   const t = m.gestureTime;
   if (g === "none") return;
+  if (IDLE.has(g)) {
+    idle(p, m, look, P);
+    return;
+  }
   const ease = smooth(t / 0.3);
   const seated = m.base === "sit" || m.base === "floorSit";
   if (g === "wave") {
@@ -641,6 +656,465 @@ function gesture(p: PoseTarget, m: Motion, look: { side: number; height: number 
   }
 }
 
+// ---------------------------------------------------------- idle gestures
+
+/** Gestures she does on her own while idle: eased into and out of slowly. */
+const IDLE: ReadonlySet<Gesture> = new Set<Gesture>([
+  "heart", "fingerHeart", "peace", "waveBoth", "hug", "sway", "bounce", "kick", "chin", "tilt", "search", "yawn",
+]);
+
+type Look = { side: number; height: number };
+
+/** Curl per finger on one hand (0 open … 1 curled), and how far they fan apart. */
+function fingers(p: PoseTarget, side: 0 | 1, thumb: number, index: number, middle: number, ring: number, little: number, spread = 0): void {
+  const d = p.digits;
+  const i = side * 5;
+  d[i] = thumb;
+  d[i + 1] = index;
+  d[i + 2] = middle;
+  d[i + 3] = ring;
+  d[i + 4] = little;
+  p.spread[side] = spread;
+}
+
+/** -1 or 1 per gesture, picked by when it started (stable all through it), so sides vary from one time to the next. */
+function coin(m: Motion): number {
+  return Math.round(m.time - m.gestureTime) % 2 === 0 ? 1 : -1;
+}
+
+/**
+ * The hand for a one-handed gesture: the one nearer the viewer when she is
+ * turned, else either. Never the pointer's: it would swap hands mid-gesture.
+ */
+function handFor(m: Motion): 0 | 1 {
+  const turn = m.base === "floorSit" ? Math.sign(m.facing) || 1 : Math.abs(m.facing) > 0.25 ? Math.sign(m.facing) : 0;
+  if (turn) return turn > 0 ? 1 : 0;
+  return coin(m) > 0 ? 1 : 0;
+}
+
+/** Which way (screen right 1, left -1) to lean or tilt, and how far: toward what she looks at, else either. */
+function toward(m: Motion, look: Look): number {
+  return m.look ? clamp(4 * look.side + 0.5 * coin(m), -1, 1) : coin(m);
+}
+
+/** Bends the standing knees by `b`, soles kept flat. */
+function dip(p: PoseTarget, b: number): void {
+  add(p, "leftUpperLeg", -0.5 * b, 0, 0);
+  add(p, "rightUpperLeg", -0.5 * b, 0, 0);
+  add(p, "leftLowerLeg", b, 0, 0);
+  add(p, "rightLowerLeg", b, 0, 0);
+  add(p, "leftFoot", -0.5 * b, 0, 0);
+  add(p, "rightFoot", -0.5 * b, 0, 0);
+}
+
+/** Rises onto the toes by `up` (0 … 1); toes down lifts her off her heels. */
+function tiptoe(p: PoseTarget, up: number): void {
+  add(p, "leftFoot", 0.34 * up, 0, 0);
+  add(p, "rightFoot", 0.34 * up, 0, 0);
+}
+
+/** Sitting on the floor (seen from the side): sits up and turns her shoulders and face toward the viewer. */
+function openUp(p: PoseTarget, m: Motion, k: number, up = 1): void {
+  const s = Math.sign(m.facing) || 1;
+  add(p, "spine", -0.1 * up * k, -0.14 * s * k, 0);
+  add(p, "chest", -0.06 * up * k, -0.14 * s * k, 0);
+  add(p, "upperChest", -0.03 * up * k, -0.1 * s * k, 0);
+  add(p, "neck", 0.06 * up * k, -0.12 * s * k, 0);
+  add(p, "head", 0.06 * up * k, -0.16 * s * k, 0);
+}
+
+/** Hands clasped behind her back (standing). */
+function handsBehind(p: PoseTarget): void {
+  reachArm(p, 0, "hips", 0.035, 0.01, -0.1, 0.5, -0.4, -1, 0.5);
+  reachArm(p, 1, "hips", 0.035, 0.01, -0.1, 0.5, -0.4, -1, 0.5);
+  p.curl.fill(0.45);
+}
+
+/** A double "thump" every 1.2 s, 0 … 1. */
+function heartbeat(t: number): number {
+  const u = (t % 1.2) / 1.2;
+  return Math.exp(-(((u - 0.12) / 0.06) ** 2)) + 0.7 * Math.exp(-(((u - 0.32) / 0.06) ** 2));
+}
+
+/** A soft bump every `period` seconds, 0 … 1, peaking `at` seconds in. */
+function bump(t: number, period: number, at: number, width: number): number {
+  const u = (t % period) - at;
+  return Math.exp(-((u / width) ** 2));
+}
+
+function heartHands(p: PoseTarget, m: Motion, k: number): void {
+  // Wrists at the lower sides of the heart, fingers curled over its top,
+  // thumbs below; the heart thumps now and then.
+  const t = m.gestureTime;
+  const floor = m.base === "floorSit";
+  const beat = heartbeat(t);
+  const sway = Math.sin((t * TAU) / 3.6);
+  for (const side of SIDES) {
+    // Elbows out, forearms level; the wrists bend back so the fingers point
+    // up, and the hands turn palm to palm so the curled fingers meet on top.
+    reachArm(p, side, "upperChest", 0.045, floor ? 0.03 : 0, 0.14 + 0.012 * beat, 1, -0.2, -0.2, -0.4);
+    set(p, side === 0 ? "leftHand" : "rightHand", 0.9, 0, (side === 0 ? 1 : -1) * 1.2);
+    fingers(p, side, -0.4, 0.75, 0.8, 0.85, 0.9);
+  }
+  if (floor) openUp(p, m, k);
+  add(p, "spine", 0.03 * k, 0, 0.03 * sway * k);
+  add(p, "neck", 0, 0, 0.04 * sway * k);
+  add(p, "head", 0.02 * k, 0, 0.1 * sway * k);
+  p.headTrack = 0.3;
+}
+
+function fingerHeart(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
+  // A small finger heart held up by the cheek, offered toward the viewer now and then.
+  const t = m.gestureTime;
+  const side = handFor(m);
+  const sx = side === 0 ? 1 : -1;
+  const h = P.head;
+  const pop = bump(t, 3.2, 0.9, 0.35);
+  reachArm(p, side, "head", 0.72 * h, -0.06 * h, (0.6 + 0.12 * pop) * h, 0.5, -1, -0.1, 0.9);
+  fingers(p, side, 0.1, 0.5, 1, 1, 1);
+  if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "neck", 0, 0, -0.05 * sx * k);
+  add(p, "head", 0.03 * k, 0, (-0.14 - 0.04 * pop) * sx * k);
+  add(p, side === 0 ? "leftShoulder" : "rightShoulder", 0, 0, 0.05 * sx * k);
+  p.headTrack = 0.3;
+}
+
+function peace(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
+  // A peace sign beside the face, the head tilted to it, wiggling a little.
+  const t = m.gestureTime;
+  const side = handFor(m);
+  const sx = side === 0 ? 1 : -1;
+  const h = P.head;
+  const wig = Math.sin(t * 5.5) * k;
+  reachArm(p, side, "head", 0.85 * h, -0.12 * h, 0.42 * h, 0.6, -1, -0.3, 0.6 + 0.12 * wig);
+  fingers(p, side, 0.9, 0, 0, 1, 1, 1.3);
+  if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "neck", 0, 0, -0.05 * sx * k);
+  add(p, "head", 0.02 * k, 0, (-0.16 + 0.03 * wig) * sx * k);
+  p.headTrack = 0.3;
+}
+
+function waveBoth(p: PoseTarget, m: Motion, k: number): void {
+  // Both hands up by the shoulders, palms out, small quick waves.
+  const t = m.gestureTime;
+  const w = Math.sin(t * 12) * k;
+  for (const side of SIDES) {
+    aimArm(p, side, 0.42, -0.8, 0.42, 0.2 + 0.22 * w, 0.96, 0.25, -0.15);
+    p.curl[side] = 0.1;
+    set(p, side === 0 ? "leftHand" : "rightHand", 0, 0, (side === 0 ? 1 : -1) * 0.15 * w);
+  }
+  if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "leftShoulder", 0, 0, 0.05 * k);
+  add(p, "rightShoulder", 0, 0, -0.05 * k);
+  add(p, "head", 0, 0, 0.06 * Math.sin(t * 6) * k);
+  if (m.base === "stand") dip(p, 0.05 * (1 - Math.cos(t * 12)) * k);
+  p.headTrack = 0.3;
+}
+
+function hug(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
+  const t = m.gestureTime;
+  const squeeze = (0.5 - 0.5 * Math.cos((t * TAU) / 1.7)) * k;
+  const rock = Math.sin((t * TAU) / 3.4) * k;
+  if (m.base === "floorSit") {
+    // Hugs her knees tight, cheek resting on them, rocking.
+    const s = Math.sign(m.facing) || 1;
+    reachArm(p, 0, "leftLowerLeg", -0.035, -0.22 * P.shin, 0.06, 1, -0.3, 0.1, 0.4);
+    reachArm(p, 1, "leftLowerLeg", -0.035, -0.22 * P.shin, 0.06, 1, -0.3, 0.1, 0.4);
+    p.curl.fill(0.6);
+    add(p, "spine", 0.06 * k + 0.02 * squeeze, 0, 0.04 * rock);
+    add(p, "neck", 0.1 * k, -0.1 * s * k, 0.05 * s * k);
+    add(p, "head", 0.1 * k, -0.25 * s * k, (0.16 * s + 0.06 * rock) * k);
+  } else {
+    // Arms crossed over her chest, hands on her shoulders, a happy squeeze.
+    reachArm(p, 0, "upperChest", -0.035, 0.025 + 0.004 * squeeze, 0.09, 0.2, -1, 0.6, 0.3);
+    reachArm(p, 1, "upperChest", -0.035, -0.01 + 0.004 * squeeze, 0.075, 0.2, -1, 0.6, 0.3);
+    p.curl.fill(0.4);
+    add(p, "leftShoulder", 0, 0, 0.04 * k + 0.05 * squeeze);
+    add(p, "rightShoulder", 0, 0, -0.04 * k - 0.05 * squeeze);
+    add(p, "spine", 0.04 * k + 0.02 * squeeze, 0.07 * rock, 0.04 * rock);
+    add(p, "head", 0.06 * k, 0.04 * rock, 0.12 * rock);
+  }
+  p.headTrack = 0.1;
+}
+
+function swayHum(p: PoseTarget, m: Motion, k: number): void {
+  // Hands behind her back, swaying side to side and rocking onto her toes,
+  // humming; seated, a soft rock.
+  const t = m.gestureTime;
+  const s = Math.sin((t * TAU) / 3.2) * k;
+  if (m.base === "stand") {
+    handsBehind(p);
+    add(p, "spine", 0, 0.03 * s, -0.06 * s);
+    add(p, "chest", 0, 0, -0.03 * s);
+    add(p, "head", 0, 0, 0.12 * s);
+    tiptoe(p, 0.5 * (0.5 - 0.5 * Math.cos((t * TAU) / 1.6)) * k);
+  } else {
+    add(p, "spine", 0, 0, 0.06 * s);
+    add(p, "chest", 0, 0, 0.03 * s);
+    add(p, "head", 0, 0, 0.1 * s);
+  }
+}
+
+function bounce(p: PoseTarget, m: Motion, k: number): void {
+  const t = m.gestureTime;
+  if (m.base === "stand") {
+    // Little happy bounces on her toes, fists by her chest.
+    const up = (0.5 - 0.5 * Math.cos(t * TAU * 1.9)) * k;
+    tiptoe(p, 0.9 * up);
+    dip(p, 0.16 * (1 - up) * k);
+    for (const side of SIDES) reachArm(p, side, "upperChest", 0.065, -0.025 + 0.012 * up, 0.11, 0.6, -1, -0.2, 0.3);
+    p.curl.fill(0.8);
+    add(p, "head", -0.03 * up, 0, 0.04 * Math.sin(t * TAU * 0.95) * k);
+  } else {
+    // Seated: a little shoulder wiggle, fists by her chest on a ledge.
+    const w = Math.sin(t * TAU * 1.6) * k;
+    if (m.base === "sit") {
+      for (const side of SIDES) reachArm(p, side, "upperChest", 0.065, -0.025 + 0.01 * w * (side === 0 ? 1 : -1), 0.11, 0.6, -1, -0.2, 0.3);
+      p.curl.fill(0.8);
+    }
+    add(p, "leftShoulder", 0, 0, 0.07 * w);
+    add(p, "rightShoulder", 0, 0, 0.07 * w);
+    add(p, "spine", 0, 0.05 * w, 0.03 * w);
+    add(p, "chest", 0, 0.03 * w, 0.02 * w);
+    add(p, "head", 0, -0.04 * w, -0.06 * w);
+  }
+}
+
+function kick(p: PoseTarget, m: Motion, k: number): void {
+  const t = m.gestureTime;
+  if (m.base === "sit") {
+    // Legs swing and kick in turn, hands on the edge beside her, leaning back.
+    const a = t * 4.6;
+    const kl = Math.max(0, Math.sin(a)) ** 1.5 * k;
+    const kr = Math.max(0, -Math.sin(a)) ** 1.5 * k;
+    set(p, "leftLowerLeg", 1.5 - 0.75 * kl, 0, 0);
+    set(p, "rightLowerLeg", 1.5 - 0.75 * kr, 0, 0);
+    set(p, "leftFoot", 0.3 + 0.25 * kl, 0, 0.05);
+    set(p, "rightFoot", 0.3 + 0.25 * kr, 0, -0.05);
+    for (const side of SIDES) reachArm(p, side, "hips", 0.15, -0.05, 0.03, 0.5, 0.2, -1, -0.2);
+    p.curl.fill(0.55);
+    add(p, "spine", -0.06 * k, 0, 0);
+    add(p, "chest", -0.03 * k, 0, 0);
+    add(p, "head", 0.02 * Math.sin(a * 2) * k, 0, 0.05 * Math.sin(a) * k);
+  } else if (m.base === "floorSit") {
+    // Taps her feet in turn, rocking a little.
+    const a = t * 5;
+    add(p, "leftFoot", -0.35 * Math.max(0, Math.sin(a)) * k, 0, 0);
+    add(p, "rightFoot", -0.35 * Math.max(0, -Math.sin(a)) * k, 0, 0);
+    add(p, "spine", 0.03 * Math.sin(a / 2) * k, 0, 0);
+    add(p, "head", 0, 0, 0.05 * Math.sin(a / 2) * k);
+  } else {
+    // Standing: rocks heel to toe, hands clasped in front.
+    const r = Math.sin((t * TAU) / 1.7) * k;
+    add(p, "leftFoot", r > 0 ? 0.3 * r : 0.4 * r, 0, 0);
+    add(p, "rightFoot", r > 0 ? 0.3 * r : 0.4 * r, 0, 0);
+    add(p, "spine", 0.03 * r, 0, 0);
+    add(p, "head", -0.02 * r, 0, 0.04 * Math.sin((t * TAU) / 3.4) * k);
+    for (const side of SIDES) reachArm(p, side, "hips", 0.035, 0.03, 0.12, 0.6, -1, 0, 0.6);
+    p.curl.fill(0.4);
+  }
+}
+
+function chin(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
+  const t = m.gestureTime;
+  const h = P.head;
+  const rest = Math.sin((t * TAU) / 4.6) * k;
+  if (m.base === "sit" || m.base === "floorSit") {
+    // Chin in her hands (cupping her jaw), elbows on her knees, head resting
+    // side to side.
+    for (const side of SIDES) reachArm(p, side, "head", 0.29 * h, -0.5 * h, 0.41 * h, 0.2, -1, 0.6, -0.6);
+    p.curl.fill(0.3);
+    if (m.base === "sit") {
+      // Leaning forward, elbows on her thighs, face up to the viewer.
+      add(p, "spine", 0.24 * k, 0, 0);
+      add(p, "chest", 0.14 * k, 0, 0);
+      add(p, "upperChest", 0.07 * k, 0, 0);
+      add(p, "neck", -0.16 * k, 0, 0);
+      add(p, "head", -0.14 * k, 0, 0);
+    } else {
+      const s = Math.sign(m.facing) || 1;
+      add(p, "neck", 0, -0.12 * s * k, 0);
+      add(p, "head", 0, -0.18 * s * k, 0);
+    }
+    add(p, "head", 0.04 * k, 0, 0.1 * rest);
+  } else {
+    // Standing: a hand to her chin, thinking, the other arm across under its elbow.
+    const side = handFor(m);
+    const sx = side === 0 ? 1 : -1;
+    const tap = bump(t, 2.6, 1.6, 0.12) + bump(t, 2.6, 1.9, 0.12);
+    reachArm(p, side, "head", 0.18 * h, -0.38 * h, 0.55 * h, 0.4, -1, 0.3, -0.4);
+    fingers(p, side, 0.45, 0.25 + 0.2 * tap, 0.75, 0.85, 0.9);
+    reachArm(p, side === 0 ? 1 : 0, "spine", -0.025, 0.06, 0.12, 0.3, -1, 0.2, 0.8);
+    p.curl[side === 0 ? 1 : 0] = 0.4;
+    add(p, "head", -0.06 * k, 0, (-0.1 * sx + 0.04 * rest) * k);
+  }
+  p.headTrack = 0.35;
+}
+
+function tilt(p: PoseTarget, m: Motion, look: Look, k: number): void {
+  // A curious head tilt toward what she looks at, leaning in.
+  const t = m.gestureTime;
+  const dir = toward(m, look);
+  const bob = 1 + 0.15 * Math.sin(t * 2.2) + 0.25 * bump(t, 3.4, 2.2, 0.25);
+  add(p, "spine", 0.05 * k, 0, -0.04 * dir * k);
+  add(p, "chest", 0.03 * k, 0, -0.02 * dir * k);
+  add(p, "neck", 0.03 * k, 0, -0.08 * dir * k);
+  add(p, "head", 0.03 * k, 0, -0.24 * dir * bob * k);
+  if (m.base === "stand") handsBehind(p);
+  p.headTrack = 0.9;
+}
+
+function search(p: PoseTarget, m: Motion, look: Look, P: Proportions, k: number): void {
+  // A hand shading her eyes, looking into the distance; scanning when there
+  // is nothing to look at. She turns her shoulders toward what she looks at
+  // and keeps her head square on them (the eyes do the rest), so the hand
+  // stays over her brows; a head turned on its own would pull it aside. The
+  // hand away from where she looks comes round to the viewer's side as she
+  // turns; the other would go edge-on behind her head.
+  const t = m.gestureTime;
+  const h = P.head;
+  const side: 0 | 1 = m.look ? (look.side >= 0 ? 1 : 0) : handFor(m);
+  // Over her forehead, palm down, the elbow up at the hand's height so the
+  // forearm and hand lie level.
+  reachArm(p, side, "head", 0.6 * h, 0.6 * h, 0.8 * h, 1, 0.15, -0.2, -0.2);
+  set(p, side === 0 ? "leftHand" : "rightHand", 0, 0, (side === 0 ? -1 : 1) * 0.3);
+  fingers(p, side, 0.25, 0.08, 0.06, 0.08, 0.12);
+  const turn = (m.look ? 0.25 * look.side : 0.3 * Math.sin((t * TAU) / 6)) * k;
+  if (m.base === "floorSit") openUp(p, m, k, 0.6);
+  add(p, "spine", 0.04 * k, 0.35 * turn, 0);
+  add(p, "chest", 0.03 * k, 0.35 * turn, 0);
+  add(p, "upperChest", 0, 0.3 * turn, 0);
+  if (!m.look) add(p, "head", -0.04 * k, 0, 0);
+  if (m.base === "stand") tiptoe(p, 0.7 * bump(t, 4, 2.5, 0.6) * k);
+  p.headTrack = 0.15;
+}
+
+function yawn(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
+  // A hand comes up over the mouth as she yawns, head tipping back; then it
+  // rests on her chest, sleepy, until the next one.
+  const t = m.gestureTime;
+  const h = P.head;
+  const c = t % 6.5;
+  const open = smooth((c - 0.3) / 0.6) * (1 - smooth((c - 2.2) / 0.6));
+  const up = smooth(c / 0.6) * (1 - smooth((c - 2.6) / 0.7));
+  const side = handFor(m);
+  reachArm(p, side, "head", mix(0.5, 0.13, up) * h, mix(-1.6, -0.34, up) * h, mix(0.75, 0.72, up) * h, 0.5, -1, 0.3, 0.2);
+  p.curl[side] = 0.25;
+  if (m.base === "floorSit") openUp(p, m, k, 0.5);
+  add(p, "spine", -0.04 * open, 0, 0);
+  add(p, "head", -0.14 * open + 0.06 * (1 - up) * k, 0, 0.05 * k);
+  add(p, "leftShoulder", 0, 0, 0.05 * open);
+  add(p, "rightShoulder", 0, 0, -0.05 * open);
+  p.headTrack = 0.15;
+}
+
+function idle(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
+  const k = smooth(m.gestureTime / 0.6);
+  p.soft = true;
+  // Made for standing and sitting: elsewhere only a head tilt or a wave,
+  // which do not fight the pose.
+  const placed = m.base === "stand" || m.base === "sit" || m.base === "floorSit";
+  if (!placed && !(m.gesture === "tilt" || (m.gesture === "waveBoth" && (m.base === "walk" || m.base === "peek")))) return;
+  switch (m.gesture) {
+    case "heart":
+      heartHands(p, m, k);
+      break;
+    case "fingerHeart":
+      fingerHeart(p, m, P, k);
+      break;
+    case "peace":
+      peace(p, m, P, k);
+      break;
+    case "waveBoth":
+      waveBoth(p, m, k);
+      break;
+    case "hug":
+      hug(p, m, P, k);
+      break;
+    case "sway":
+      swayHum(p, m, k);
+      break;
+    case "bounce":
+      bounce(p, m, k);
+      break;
+    case "kick":
+      kick(p, m, k);
+      break;
+    case "chin":
+      chin(p, m, P, k);
+      break;
+    case "tilt":
+      tilt(p, m, look, k);
+      break;
+    case "search":
+      search(p, m, look, P, k);
+      break;
+    case "yawn":
+      yawn(p, m, P, k);
+      break;
+    default:
+      break;
+  }
+}
+
+/** Faces that go with the idle gestures, on top of the mood's. */
+function idleFace(p: PoseTarget, m: Motion): void {
+  const e = p.face;
+  const t = m.gestureTime;
+  const k = smooth(t / 0.6);
+  switch (m.gesture) {
+    case "heart":
+    case "peace":
+    case "hug":
+      e[F.happy] = Math.max(e[F.happy], k);
+      break;
+    case "waveBoth":
+    case "bounce":
+      e[F.happy] = Math.max(e[F.happy], 0.9 * k);
+      break;
+    case "kick":
+      e[F.happy] = Math.max(e[F.happy], 0.6 * k);
+      break;
+    case "fingerHeart": {
+      // A wink, then a bright smile, in turn.
+      const u = t % 3.2;
+      const wink = smooth((u - 0.35) / 0.12) * (1 - smooth((u - 1.8) / 0.12));
+      const side = handFor(m);
+      e[side === 0 ? F.blinkRight : F.blinkLeft] = wink * k;
+      e[F.happy] = Math.max(e[F.happy], (0.3 + 0.7 * (1 - wink)) * k);
+      break;
+    }
+    case "sway": {
+      // Humming, eyes soft.
+      e[F.relaxed] = Math.max(e[F.relaxed], 0.6 * k);
+      e[F.ou] = Math.max(e[F.ou], (0.18 + 0.1 * Math.sin(t * 5.3)) * k);
+      break;
+    }
+    case "chin":
+      e[F.happy] = Math.max(e[F.happy], 0.25 * k);
+      break;
+    case "tilt":
+      if (m.mood === "neutral") e[F.surprised] = 0.25 * k;
+      break;
+    case "search":
+      // Squinting into the distance.
+      e[F.blink] = Math.max(e[F.blink], 0.25 * k);
+      break;
+    case "yawn": {
+      const c = t % 6.5;
+      const open = smooth((c - 0.3) / 0.6) * (1 - smooth((c - 2.2) / 0.6));
+      // Smiles close the mouth on some models: none while yawning.
+      e[F.happy] *= 1 - open;
+      e[F.relaxed] = Math.max(e[F.relaxed] * (1 - open), 0.3 * k);
+      e[F.aa] = Math.max(e[F.aa], 0.85 * open);
+      e[F.blink] = Math.max(e[F.blink], 0.45 * k, 0.9 * open);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
 // ------------------------------------------------------------ expressions
 
 /** Weights a mood asks for, and a little body language to go with it. */
@@ -744,6 +1218,7 @@ export function targetPose(
   if (m.base === "stand" || m.base === "walk" || m.base === "peek") crouch(p, m.crouch);
   gesture(p, m, look, P);
   mood(p, m);
+  if (p.soft) idleFace(p, m);
   p.yaw = m.facing;
   // Knees up is seen from the side, never straight on.
   if (m.base === "floorSit") p.yaw = (Math.sign(m.facing) || 1) * Math.max(0.95, Math.abs(m.facing));

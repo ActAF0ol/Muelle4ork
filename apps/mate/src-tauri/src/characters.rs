@@ -39,7 +39,7 @@ pub struct Character {
 pub fn display_name(id: &str) -> String {
     match id {
         "cutegirl" => "Cute Girl".to_owned(),
-        "donny" => "Donny".to_owned(),
+        "chloe" => "Chloe".to_owned(),
         "plu" => "Plu".to_owned(),
         CAT => "Kuro".to_owned(),
         other => other
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn names_are_the_built_ins_own_or_the_file_name() {
         assert_eq!(display_name("cutegirl"), "Cute Girl");
-        assert_eq!(display_name("donny"), "Donny");
+        assert_eq!(display_name("chloe"), "Chloe");
         assert_eq!(display_name("plu"), "Plu");
         assert_eq!(display_name("kuro"), "Kuro");
         assert_eq!(display_name("user-my-model-2"), "my-model-2");
@@ -203,7 +203,7 @@ mod tests {
         let mut model = glb(20);
         model.resize(20, 0);
         std::fs::write(folder.join("plu.vrm"), model).expect("write");
-        let ids = ["kuro", "donny", "plu", "plu", "bad id"].map(str::to_owned);
+        let ids = ["kuro", "chloe", "plu", "plu", "bad id"].map(str::to_owned);
         let (found, missing) = resolve(&ids, &[folder.as_path()], &folder);
         assert_eq!(
             found
@@ -216,7 +216,7 @@ mod tests {
             found[1].model.as_deref(),
             Some(folder.join("plu.vrm").as_path())
         );
-        assert_eq!(missing, [("donny".to_owned(), folder.join("donny.vrm"))]);
+        assert_eq!(missing, [("chloe".to_owned(), folder.join("chloe.vrm"))]);
         assert_eq!(read_model(&folder.join("plu.vrm")).expect("read").len(), 20);
         let _ = std::fs::remove_dir_all(folder);
     }

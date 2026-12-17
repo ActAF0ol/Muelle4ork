@@ -24,6 +24,7 @@ use crate::{
     menu::Choice,
     native,
     places::{self, Places, SavedPlace},
+    settings::{CompanionSettings, settings_of},
     watch,
 };
 
@@ -137,32 +138,6 @@ impl Inner {
 
     fn slot_mut(&mut self, label: &str) -> Option<&mut Slot> {
         self.slots.iter_mut().find(|slot| slot.label == label)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompanionSettings {
-    size: f64,
-    hop: bool,
-    play: bool,
-    nap_minutes: u8,
-    tuck_when_maximized: bool,
-    frame_rate: u32,
-}
-
-pub fn frame_rate(config: &Config) -> u32 {
-    if config.companion_smooth { 60 } else { 30 }
-}
-
-fn settings_of(config: &Config) -> CompanionSettings {
-    CompanionSettings {
-        size: f64::from(config.companion_size) / 100.0,
-        hop: config.companion_hop,
-        play: config.companion_play,
-        nap_minutes: config.companion_nap_minutes,
-        tuck_when_maximized: config.companion_tuck_when_maximized,
-        frame_rate: frame_rate(config),
     }
 }
 

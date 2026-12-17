@@ -4,6 +4,7 @@
 import { connect } from "./bridge";
 import { Brain } from "./brain";
 import { Effects } from "./fx";
+import type { CompanionSettings } from "./desktop";
 import type { Body, Point } from "./types";
 
 const { desktop, init, loadCharacter } = await connect();
@@ -21,13 +22,25 @@ async function makeBody(): Promise<Body> {
 
 const body = await makeBody();
 const fx = new Effects();
-document.body.append(body.element, fx.element);
+// See-through fades the character and her shadow together, as one picture;
+// hearts and bubbles stay solid. Hit tests are geometric or read the
+// model's own pixels, so she can still be clicked at any opacity.
+const look = document.createElement("div");
+look.append(body.element);
+seeThrough(init.settings);
+look.style.transition = "opacity .2s ease";
+document.body.append(look, fx.element);
 const brain = new Brain(body, desktop, fx, init.settings, init.index);
 let frameRate: number = init.settings.frameRate;
 desktop.on("settings", (s) => {
   frameRate = s.frameRate;
+  seeThrough(s);
   shadow();
 });
+
+function seeThrough(s: CompanionSettings): void {
+  look.style.opacity = s.seeThrough && s.opacity < 1 ? String(s.opacity) : "";
+}
 
 /** A soft shadow cast on the desktop behind her, up and to the left of the light. */
 function shadow(): void {
@@ -110,7 +123,11 @@ let owed = 0;
 function frame(now: number): void {
   owed += (now - last) / 1000;
   last = now;
-  if (owed >= 0.92 / frameRate) {
+  // Dozing, only her breathing moves: 15 frames a second are plenty and
+  // spare the GPU. Any wake-up (a click, an alarm) brings the full rate back
+  // on the next frame.
+  const rate = brain.dozing ? Math.min(15, frameRate) : frameRate;
+  if (owed >= 0.92 / rate) {
     brain.tick(Math.min(owed, 0.1));
     owed = 0;
   }

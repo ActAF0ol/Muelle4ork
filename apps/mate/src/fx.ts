@@ -1,17 +1,22 @@
-// Little overlays around a companion: hearts for head pats, Zs while napping,
-// a "!" when clicked, and a speech bubble for the time and alarms. They are
-// plain elements animated by CSS, so they cost nothing between frames.
+// Little overlays around a companion: hearts for head pats and loving
+// gestures, Zs while napping, a "!" when clicked, a "?" when curious, a note
+// while humming, and a speech bubble for the time, alarms and little phrases.
+// They are plain elements animated by CSS, so they cost nothing between frames.
 
 import type { Point } from "./types";
 
 const STYLE = `
 .fx { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.fx-heart, .fx-z, .fx-bang { position: absolute; will-change: transform, opacity; }
+.fx-heart, .fx-z, .fx-bang, .fx-wonder, .fx-note { position: absolute; will-change: transform, opacity; }
 .fx-heart { width: var(--s); height: var(--s); animation: fx-rise 1.5s cubic-bezier(.2,.7,.3,1) forwards; }
 .fx-z { font: 800 var(--s) "Segoe UI", system-ui, sans-serif; color: #fff;
   text-shadow: 0 1px 3px rgb(40 50 90 / .45); animation: fx-drift 2.6s ease-out forwards; }
 .fx-bang { font: 900 var(--s) "Segoe UI", system-ui, sans-serif; color: #ffcf3f;
   -webkit-text-stroke: 2px #6a4a00; animation: fx-pop .7s cubic-bezier(.3,1.6,.5,1) forwards; }
+.fx-wonder { font: 900 var(--s) "Segoe UI", system-ui, sans-serif; color: #8fd3ff;
+  -webkit-text-stroke: 2px #23547a; animation: fx-pop 1.1s cubic-bezier(.3,1.6,.5,1) forwards; }
+.fx-note { font: 800 var(--s) "Segoe UI Symbol", "Segoe UI", system-ui, sans-serif; color: #ff8fbf;
+  text-shadow: 0 1px 3px rgb(90 30 60 / .35); animation: fx-drift 2.4s ease-out forwards; }
 @keyframes fx-rise { 0% { transform: translate(-50%, 0) scale(.3); opacity: 0 }
   15% { transform: translate(-50%, -10%) scale(1.05); opacity: 1 }
   100% { transform: translate(calc(-50% + var(--dx)), -260%) scale(.85); opacity: 0 } }
@@ -27,6 +32,7 @@ const STYLE = `
 .fx-bubble::after { content: ""; position: absolute; left: 50%; bottom: -.45em; width: .9em; height: .9em;
   background: inherit; transform: translateX(-50%) rotate(45deg); border-radius: .15em; }
 .fx-bubble small { display: block; font-weight: 500; opacity: .7; font-size: .78em; }
+.fx-bubble.fx-cute { background: rgb(255 240 247 / .94); color: #b03a6e; font-weight: 700; padding: .4em .8em; }
 @keyframes fx-bubble { from { transform: translate(-50%, -80%) scale(.6); opacity: 0 } }
 `;
 
@@ -81,6 +87,25 @@ export class Effects {
     this.add(el, at, 2700);
   }
 
+  /** A "?" popping up beside her head: something caught her eye. */
+  wonder(at: Point): void {
+    const el = document.createElement("div");
+    el.className = "fx-wonder";
+    el.textContent = "?";
+    el.style.setProperty("--s", `${this.scale * 0.1}px`);
+    this.add(el, at, 1150);
+  }
+
+  /** A music note drifting up while she hums. */
+  note(at: Point): void {
+    const el = document.createElement("div");
+    el.className = "fx-note";
+    el.textContent = Math.random() < 0.5 ? "♪" : "♫";
+    el.style.setProperty("--s", `${this.scale * (0.06 + Math.random() * 0.03)}px`);
+    el.style.setProperty("--dx", `${this.scale * (0.06 + Math.random() * 0.08)}px`);
+    this.add(el, at, 2500);
+  }
+
   bang(at: Point): void {
     const el = document.createElement("div");
     el.className = "fx-bang";
@@ -89,8 +114,8 @@ export class Effects {
     this.add(el, at, 750);
   }
 
-  /** Shows a bubble above a point, or removes it with null. */
-  bubble(text: string | null, detail: string | null, at: Point): void {
+  /** Shows a bubble above a point, or removes it with null; `cute` is the style for her little phrases. */
+  bubble(text: string | null, detail: string | null, at: Point, cute = false): void {
     if (text === null) {
       this.bubbleEl?.remove();
       this.bubbleEl = null;
@@ -101,6 +126,7 @@ export class Effects {
       this.bubbleEl.className = "fx-bubble";
       this.element.append(this.bubbleEl);
     }
+    this.bubbleEl.classList.toggle("fx-cute", cute);
     this.bubbleEl.style.setProperty("--s", `${Math.max(12, this.scale * 0.045)}px`);
     this.bubbleEl.replaceChildren(document.createTextNode(text));
     if (detail) {

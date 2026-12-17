@@ -549,6 +549,7 @@ fn main() {
             search::initial_section,
             wallpapers::slideshow::wallpaper_slideshow,
             wallpapers::slideshow::set_wallpaper_slideshow,
+            companions::companions_installed,
             companions::companions_list,
             companions::companions_add,
             companions::companions_remove

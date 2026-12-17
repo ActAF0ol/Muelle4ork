@@ -16,7 +16,7 @@
     ],
     "resources": {
       "../../mate/characters/cutegirl.vrm": "companions/cutegirl.vrm",
-      "../../mate/characters/donny.vrm": "companions/donny.vrm",
+      "../../mate/characters/chloe.vrm": "companions/chloe.vrm",
       "../../mate/characters/plu.vrm": "companions/plu.vrm",
       "../../mate/characters/CREDITS.md": "companions/CREDITS.md"
     },

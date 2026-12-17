@@ -120,7 +120,8 @@ test("state the bridge replays before start(): full screen up", async () => {
 });
 
 test("state the bridge replays before start(): a maximized window, settings, a menu command", async () => {
-  const settings = { ...W.DEFAULT_SETTINGS, size: 0.25 };
+  // Tucking for a maximized window is off by default from 0.1.59: this one turns it on.
+  const settings = { ...W.DEFAULT_SETTINGS, size: 0.25, tuckWhenMaximized: true };
   const w = new World({
     screens: ONE(),
     replay: { settings: [settings], maximized: [true], command: ["tuck"], cursor: [{ x: 10, y: 10 }, 0] },

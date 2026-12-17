@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager};
 use crate::{
     alarms::{self, Minutes},
     app::{self, ALARM, CURSOR, FULLSCREEN, IDLE, MAXIMIZED, Mate},
-    desktop, native,
+    desktop, native, settings,
 };
 
 /// An alarm no companion could show within this long is dropped.
@@ -82,7 +82,7 @@ fn pointer(app: &AppHandle) {
                     .filter(|slot| slot.ready && slot.on_screen())
                     .map(|slot| slot.label.clone()),
             );
-            app::frame_rate(&inner.config).max(1)
+            settings::frame_rate(&inner.config).max(1)
         };
         native::note_front();
         if let Some((x, y, buttons)) = desktop::pointer(SWAPPED.load(Ordering::Relaxed)) {

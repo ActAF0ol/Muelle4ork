@@ -7,7 +7,7 @@ They are not covered by Muelle's MIT license.
 | Character | Creator | Model page | Terms |
 |---|---|---|---|
 | Cute Girl | Mijuuri | https://hub.vroid.com/en/characters/6361440505033342561/models/8330639398849826207 | Credit the creator; changes and sharing the file allowed |
-| Donny | 不沈空母 | https://hub.vroid.com/en/characters/5604575714637601129/models/5402433006084271686 | Changes and sharing the file allowed; no credit needed (credited anyway) |
+| Chloe (model "インナーカラー可愛いよね") | C | https://hub.vroid.com/en/characters/4596826882633714156/models/3630542777305053449 | Changes and sharing the file allowed; no credit needed (credited anyway) |
 | Plu (model "Plu v2.0") | Plu | https://hub.vroid.com/en/characters/1416176228034151785/models/4797271034321882642 | Included, with its textures resized, by the creator's permission |
 
 Kuro, the black cat, is drawn in code by Muelle and is covered by its MIT

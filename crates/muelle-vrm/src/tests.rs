@@ -412,13 +412,12 @@ fn the_development_models_read_as_expected() {
         assert_eq!(cute.license.redistribution, Some(true));
         assert_eq!(cute.thumbnail.map(|t| t.mime), Some("image/png"));
     }
-    if let Some(donny) = dev_model("donny.vrm") {
-        assert_eq!(donny.spec, Spec::Vrm0);
-        assert_eq!(donny.name, "ドニー");
-        assert_eq!(donny.authors, ["不沈空母"]);
-        assert_eq!(donny.license.credit_required, Some(false));
-        assert_eq!(donny.license.redistribution, Some(true));
-        assert!(donny.thumbnail.is_some());
+    if let Some(chloe) = dev_model("chloe.vrm") {
+        assert_eq!(chloe.spec, Spec::Vrm0);
+        assert_eq!((chloe.name.as_str(), chloe.authors.len()), ("", 0));
+        assert_eq!(chloe.license.credit_required, Some(false));
+        assert_eq!(chloe.license.redistribution, Some(true));
+        assert!(chloe.thumbnail.is_some());
     }
     if let Some(plu) = dev_model("plu.vrm") {
         // Exported by VRoid Studio as VRM 0.x, despite its 1.x version.

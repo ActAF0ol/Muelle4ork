@@ -40,7 +40,7 @@ settings="$root/apps/settings"
 mate="$root/apps/mate"
 characters="$mate/characters"
 binaries="$settings/src-tauri/binaries"
-models=(cutegirl.vrm donny.vrm plu.vrm)
+models=(cutegirl.vrm chloe.vrm plu.vrm)
 for file in "$mate/src-tauri/Cargo.toml" "$settings/src-tauri/tauri.bundle.conf.json" \
     "${models[@]/#/$characters/}" "$characters/CREDITS.md"; do
     [[ -s $file ]] || fail "missing $file"

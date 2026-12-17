@@ -6,11 +6,12 @@ import {
   type Config,
   COMPANIONS,
   addCompanion,
+  companionsInstalled,
   listCompanions,
   logError,
   removeCompanion,
 } from "./config";
-import { Card, Row, Select, Slider, Toggle } from "./controls";
+import { Card, Row, Select, Slider, SubRow, Toggle } from "./controls";
 import type { Texts } from "./i18n";
 
 const builtIn = (id: string, name: string, author: string, kind: CompanionEntry["kind"] = "vrm"): CompanionEntry => ({
@@ -21,7 +22,7 @@ const builtIn = (id: string, name: string, author: string, kind: CompanionEntry[
  * order: shown at once, and replaced by what the files say once listed. */
 const BUILT_IN: readonly CompanionEntry[] = [
   builtIn("cutegirl", "Cute Girl", "Mijuuri"),
-  builtIn("donny", "Donny", "不沈空母"),
+  builtIn("chloe", "Chloe", "C"),
   builtIn("plu", "Plu", "Plu"),
   builtIn("kuro", "Kuro", "Muelle", "cat"),
 ];
@@ -68,9 +69,14 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
   const [listed, setListed] = useState(false);
   const [adding, setAdding] = useState(false);
   const [notice, setNotice] = useState<CompanionProblem | "remove" | null>(null);
+  // Installed until Settings says otherwise, as in development and tests.
+  const [installed, setInstalled] = useState(true);
 
   useEffect(() => {
     let alive = true;
+    companionsInstalled()
+      .then((yes) => { if (alive) setInstalled(yes !== false); })
+      .catch(logError("companions installed"));
     listCompanions()
       .then((list) => {
         if (!alive) return;
@@ -87,6 +93,7 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
   const out = listed ? saved.filter((id) => entries.some((entry) => entry.id === id)) : saved;
   const alarms = config.companionAlarms ?? [];
   const nap = config.companionNapMinutes ?? COMPANIONS.nap.default;
+  const seeThrough = config.companionSeeThrough ?? false;
 
   const turn = (companions: boolean) => {
     const first = entries.find((entry) => !entry.missing)?.id ?? COMPANIONS.default;
@@ -125,23 +132,25 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
     setAlarms(alarms.map((alarm, other) => (other === index ? { ...alarm, ...patch } : alarm)));
 
   const toggle = (
-    key: "companionHop" | "companionPlay" | "companionTuckWhenMaximized" | "companionSmooth",
+    key: "companionHop" | "companionPlay" | "companionTuckForMaximized" | "companionSeeThrough" | "companionSmooth",
     label: string,
     fallback: boolean,
     hint?: string,
   ) => (
     <Row label={label} hint={hint}>
-      <Toggle label={label} checked={config[key] ?? fallback} onChange={(on) => onChange({ [key]: on })} />
+      <Toggle label={label} checked={config[key] ?? fallback} disabled={!installed} onChange={(on) => onChange({ [key]: on })} />
     </Row>
   );
 
   const card = (entry: CompanionEntry) => {
     const isOut = out.includes(entry.id);
-    const blocked = isOut ? out.length <= 1 : out.length >= COMPANIONS.atOnce || entry.missing;
+    const full = !isOut && out.length >= COMPANIONS.atOnce && !entry.missing;
+    // Without the companion program no one comes out, and who is out stays.
+    const blocked = !installed || (isOut ? out.length <= 1 : full || entry.missing);
     const byline = entry.author ? t.companionsBy.replace("{author}", entry.author) : "";
     return (
       <div className="companion-card" key={entry.id} data-out={isOut ? "" : undefined}>
-        <label className="companion-pick" title={!isOut && blocked && !entry.missing ? t.companionsCharactersHint : undefined}>
+        <label className="companion-pick" title={installed && full ? t.companionsCharactersHint : undefined}>
           <span className="companion-picture" data-missing={entry.missing ? "" : undefined} aria-hidden="true">
             {entry.kind === "cat" ? KURO_FACE : entry.thumbnail ? <img src={entry.thumbnail} alt="" draggable={false} /> : FIGURE}
           </span>
@@ -158,7 +167,9 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
         {entry.builtIn ? <span className="companion-badge">{t.companionsBuiltIn}</span> : null}
         {byline ? <span className="companion-detail" dir="auto">{byline}</span> : null}
         {!entry.builtIn && entry.license ? <span className="companion-detail" dir="auto">{entry.license}</span> : null}
-        {entry.missing ? <span className="companion-detail companion-warning">{t.companionsMissing}</span> : null}
+        {/* Left out at install, built-in models are not damaged: the notice says why. */}
+        {entry.missing && (installed || !entry.builtIn)
+          ? <span className="companion-detail companion-warning">{t.companionsMissing}</span> : null}
         {entry.redistribution === false ? <span className="companion-detail">{t.companionsNoSharing}</span> : null}
         {entry.builtIn ? null : (
           <button type="button" className="push companion-remove" aria-label={`${t.companionsRemove}: ${entry.name}`}
@@ -174,9 +185,17 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
 
   return (
     <>
+      {installed ? null : (
+        <Card>
+          <div className="companion-unavailable" role="status">
+            <span className="companion-unavailable-icon" aria-hidden="true">!</span>
+            <p>{t.companionsNotInstalled}</p>
+          </div>
+        </Card>
+      )}
       <Card>
         <Row label={t.companionsEnabled} hint={t.companionsEnabledHint}>
-          <Toggle label={t.companionsEnabled} checked={enabled} onChange={turn} />
+          <Toggle label={t.companionsEnabled} checked={enabled} disabled={!installed} onChange={turn} />
         </Row>
       </Card>
       <Card title={t.companionsCharacters}>
@@ -199,12 +218,49 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
             min={COMPANIONS.size.min}
             max={COMPANIONS.size.max}
             unit="%"
+            disabled={!installed}
             onChange={(companionSize) => onChange({ companionSize })}
           />
         </Row>
+        {toggle("companionSeeThrough", t.companionsSeeThrough, false, t.companionsSeeThroughHint)}
+        <SubRow label={t.companionsOpacity} open={seeThrough}>
+          <Slider
+            label={t.companionsOpacity}
+            value={config.companionOpacity ?? COMPANIONS.opacity.default}
+            min={COMPANIONS.opacity.min}
+            max={COMPANIONS.opacity.max}
+            unit="%"
+            disabled={!installed}
+            onChange={(companionOpacity) => onChange({ companionOpacity })}
+          />
+        </SubRow>
         {toggle("companionHop", t.companionsHop, true)}
         {toggle("companionPlay", t.companionsPlay, true)}
-        {toggle("companionTuckWhenMaximized", t.companionsTuck, true)}
+        <Row label={t.companionsActivity} hint={t.companionsActivityHint}>
+          <Slider
+            label={t.companionsActivity}
+            value={config.companionActivity ?? COMPANIONS.activity.default}
+            min={COMPANIONS.activity.min}
+            max={COMPANIONS.activity.max}
+            unit="%"
+            ends={[t.companionsLazy, t.companionsWild]}
+            disabled={!installed}
+            onChange={(companionActivity) => onChange({ companionActivity })}
+          />
+        </Row>
+        <Row label={t.companionsTravel} hint={t.companionsTravelHint}>
+          <Slider
+            label={t.companionsTravel}
+            value={config.companionTravel ?? COMPANIONS.travel.default}
+            min={COMPANIONS.travel.min}
+            max={COMPANIONS.travel.max}
+            unit="%"
+            ends={[t.companionsStaysPut, t.companionsRoams]}
+            disabled={!installed}
+            onChange={(companionTravel) => onChange({ companionTravel })}
+          />
+        </Row>
+        {toggle("companionTuckForMaximized", t.companionsTuck, false)}
         {toggle("companionSmooth", t.companionsSmooth, false, t.companionsSmoothHint)}
         <Row label={t.companionsNap} hint={t.companionsNapHint}>
           <Select
@@ -214,13 +270,14 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
               value: String(minutes),
               label: minutes === 0 ? t.companionsNapNever : t.companionsNapMinutes.replace("{minutes}", String(minutes)),
             }))}
+            disabled={!installed}
             onChange={(minutes) => onChange({ companionNapMinutes: Number(minutes) })}
           />
         </Row>
       </Card>
       <Card>
         <Row label={t.companionsAlarms} hint={t.companionsAlarmsHint}>
-          <button type="button" className="push" disabled={alarms.length >= COMPANIONS.alarms}
+          <button type="button" className="push" disabled={!installed || alarms.length >= COMPANIONS.alarms}
             onClick={() => setAlarms([...alarms, newAlarm()])}>
             {t.companionsAlarmAdd}
           </button>
@@ -234,6 +291,7 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
               aria-label={t.companionsAlarmTime}
               step={60}
               required
+              disabled={!installed}
               value={alarm.time}
               // A half-typed time reads as empty; the saved one stays.
               onChange={(event) => { if (ALARM_TIME.test(event.target.value)) setAlarm(index, { time: event.target.value }); }}
@@ -245,19 +303,21 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
               placeholder={t.companionsAlarmPlaceholder}
               maxLength={COMPANIONS.label}
               spellCheck={false}
+              disabled={!installed}
               value={alarm.label}
               onChange={(event) => setAlarm(index, { label: event.target.value.slice(0, COMPANIONS.label) })}
             />
             <span className="day-chips" role="group" aria-label={t.companionsAlarmDays}>
               {t.companionsWeekdays.map((day, bit) => (
                 <button type="button" key={bit} className="day-chip" aria-pressed={(alarm.days & (1 << bit)) !== 0}
-                  onClick={() => setAlarm(index, { days: toggleDay(alarm.days, bit) })}>
+                  disabled={!installed} onClick={() => setAlarm(index, { days: toggleDay(alarm.days, bit) })}>
                   {day}
                 </button>
               ))}
             </span>
-            <Toggle label={t.companionsAlarmOn} checked={alarm.enabled} onChange={(on) => setAlarm(index, { enabled: on })} />
-            <button type="button" className="push" aria-label={`${t.companionsAlarmDelete}: ${alarm.time}`}
+            <Toggle label={t.companionsAlarmOn} checked={alarm.enabled} disabled={!installed}
+              onChange={(on) => setAlarm(index, { enabled: on })} />
+            <button type="button" className="push" aria-label={`${t.companionsAlarmDelete}: ${alarm.time}`} disabled={!installed}
               onClick={() => setAlarms(alarms.filter((_, other) => other !== index))}>
               {t.companionsAlarmDelete}
             </button>

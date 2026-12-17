@@ -607,6 +607,41 @@ input:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+/* A track with words under its ends ("Lazy" … "Wild"). */
+.slider-scale {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 72px;
+}
+
+.slider-scale .slider-track {
+  flex: none;
+}
+
+.slider-ends {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--text-dim);
+}
+
+.slider:has(.slider-ends) {
+  align-items: flex-start;
+}
+
+.slider:has(.slider-ends) .slider-value {
+  line-height: 28px;
+}
+
+.slider:has(input:disabled) .slider-ends {
+  opacity: 0.6;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .slider-track,
   .slider-fill,
@@ -813,6 +848,8 @@ input:focus-visible {
 .select-wrap { position: relative; display: inline-flex; max-width: 100%; }
 .select-control { appearance: none; min-width: 170px; max-width: 100%; padding: 6px 10px; padding-inline-end: 30px; border: 1px solid var(--line); border-radius: 6px; background: var(--segment); color: var(--text); font: inherit; cursor: default; }
 .select-control:hover { border-color: var(--text-dim); }
+.select-control:disabled:hover { border-color: var(--line); }
+.select-wrap:has(> .select-control:disabled) { opacity: .55; }
 .select-control:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .select-control option { background: var(--content); color: var(--text); }
 .select-chevron { position: absolute; inset-inline-end: 9px; top: 50%; width: 12px; height: 12px; transform: translateY(-50%); pointer-events: none; color: var(--text-dim); }
@@ -1168,6 +1205,11 @@ input:focus-visible {
 .companion-badge { position: absolute; top: 13px; inset-inline-start: 13px; padding: 1px 6px; border-radius: 4px; background: rgba(0, 0, 0, .55); color: #fff; font-size: 10px; font-weight: 600; pointer-events: none; }
 .companion-remove { align-self: flex-start; margin-top: 4px; font-size: 12px; }
 .companion-notice { padding: 0 14px 12px; font-size: 12px; }
+/* Companions left out at install: how to add them, above the choices they keep. */
+.companion-unavailable { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; }
+.companion-unavailable p { margin: 0; font-size: 12px; line-height: 1.45; }
+.companion-unavailable-icon { display: grid; flex: none; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: #ff9f0a; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; }
+.companion-time:disabled, .companion-label:disabled, .day-chip:disabled { opacity: .55; }
 .companion-alarm { flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
 .companion-time { flex: 0 0 auto; width: auto; }
 .companion-label { flex: 1 1 96px; }

@@ -11,7 +11,7 @@ import {
   VRMLoaderPlugin, VRMSpringBoneCollider, VRMSpringBoneColliderShapePlane, VRMUtils,
   type VRM, type VRMSpringBoneColliderGroup,
 } from "@pixiv/three-vrm";
-import type { Body, Frame, Motion, Point } from "../types";
+import type { Body, Frame, Gesture, Motion, Point } from "../types";
 import {
   addRotation, ARM_AIM, ARM_ROTATE, BONE_INDEX, FACE, POSE_BONES, PoseTarget, targetPose,
   type Anchor, type ArmGoal, type FaceName, type Proportions,
@@ -22,6 +22,8 @@ const SEGMENTS = ["Proximal", "Intermediate", "Distal"] as const;
 /** Bend per segment at a full curl, and how much more each finger curls than the index. */
 const SEGMENT_BEND = [1.2, 1.45, 0.95];
 const FINGER_SPREAD = [0.85, 1, 1.1, 1.2];
+/** How far each finger turns aside when the hand fans out (positive toward the thumb). */
+const FINGER_FAN = [0.2, -0.1, -0.22, -0.34];
 /** Thumb fold per segment (metacarpal, proximal, intermediate in VRM 0.x, distal):
  *  across toward the fingers (about the up axis) and down under the palm (about
  *  the arm's axis), so a full curl tucks it over the fingers in a fist. */
@@ -42,6 +44,8 @@ const FACE_NAMES: Record<FaceName, string[]> = {
   ee: ["ee", "e"],
   oh: ["oh", "o"],
   blink: ["blink"],
+  blinkLeft: ["blinkleft"],
+  blinkRight: ["blinkright"],
 };
 const FACE_INDEX = Object.fromEntries(FACE.map((f, i) => [f, i])) as Record<FaceName, number>;
 const MOUTH = new Set<FaceName>(["aa", "ih", "ou", "ee", "oh"]);
@@ -143,10 +147,13 @@ async function shrinkTextures(scene: THREE.Object3D, max: number): Promise<void>
 }
 
 /** The floor plane for spring bones. Joints rest right on it: their hit
- *  radius (up to 10 cm on some long ponytails) would hold them in the air. */
+ *  radius (up to 10 cm on some long ponytails) would hold them in the air.
+ *  The collider is a level, unrotated child of the scene with no offset, so
+ *  the distance is a plain height difference (it runs for every joint). */
 class FloorShape extends VRMSpringBoneColliderShapePlane {
   calculateCollision(matrix: THREE.Matrix4, position: THREE.Vector3, radius: number, target: THREE.Vector3): number {
-    return super.calculateCollision(matrix, position, Math.min(radius, 0.012), target);
+    target.set(0, 1, 0);
+    return position.y - matrix.elements[13] - Math.min(radius, 0.012);
   }
 }
 
@@ -218,11 +225,26 @@ export class VrmBody implements Body {
   private readonly faceNames: string[][];
   private readonly faceWeights = new Float64Array(FACE.length);
   private readonly hasSurprised: boolean;
+  private readonly hasWink: boolean;
+  /** The model has no single blink: blinking closes the two eyes' expressions, which winks share. */
+  private readonly blinkPair: boolean;
   private blinkIn = 2.5;
   private blinkT = -1;
   private blinkAgain = false;
 
+  /** The gesture shown, how long ago it changed, and whether that change eases slowly (idle gestures). */
+  private gestureNow: Gesture = "none";
+  private gestureAge = 10;
+  private softSwitch = false;
+  private wasSoft = false;
+
   private readonly lastLook = { side: 0, height: 0 };
+  /** Looking: the eyes' target eases quickly, the head's turn and nod slower, the upper body's turn slowest. */
+  private readonly eyeAt = new THREE.Vector3();
+  private eyeReady = false;
+  private headTurn = 0;
+  private headNod = 0;
+  private bodyTurn = 0;
   private readonly headPoint = { x: 0, y: 0, r: 10 };
 
   /** Camera offset from the anchored feature: goal + settle, where `settle`
@@ -272,6 +294,14 @@ export class VrmBody implements Body {
     this.root.add(vrm.scene);
     if (vrm.lookAt) vrm.lookAt.target = this.lookTarget;
 
+    // Nothing reads bones' Euler .rotation, so skip re-deriving it on each of
+    // the hundreds of quaternion writes a frame (ours, the rig, spring bones).
+    const noSync = (): void => {};
+    vrm.scene.traverse((o) => {
+      if ((o as THREE.Bone).isBone) o.quaternion._onChange(noSync);
+    });
+    vrm.humanoid?.normalizedHumanBonesRoot.traverse((o) => o.quaternion._onChange(noSync));
+
     this.nodes = POSE_BONES.map((name) => this.bone(name));
     this.current = POSE_BONES.map(() => new THREE.Quaternion());
     const sides = [["left", 0], ["right", 1]] as const;
@@ -303,6 +333,8 @@ export class VrmBody implements Body {
       return [];
     });
     this.hasSurprised = this.faceNames[FACE_INDEX.surprised].length > 0;
+    this.hasWink = this.faceNames[FACE_INDEX.blinkLeft].length > 0 && this.faceNames[FACE_INDEX.blinkRight].length > 0;
+    this.blinkPair = !find("blink");
 
     const springs = vrm.springBoneManager;
     if (springs && springs.joints.size) {
@@ -349,6 +381,13 @@ export class VrmBody implements Body {
     const grip = (at("upperChest") ?? at("chest") ?? at("neck"))?.y;
     const hipJoint = at("leftUpperLeg")?.y;
     const head = at("head")?.y;
+    // Halos, hats and tall ears reach above the skull, which is about 3.7
+    // times as tall above the head bone as the eyes are (3 times the neck).
+    const eye = (at("leftEye") ?? at("rightEye"))?.y;
+    const neck = at("neck")?.y;
+    let skull = Infinity;
+    if (head !== undefined && eye !== undefined && eye > head) skull = 3.7 * (eye - head);
+    else if (head !== undefined && neck !== undefined && head > neck) skull = 3 * (head - neck);
     return {
       height,
       grip: (grip ?? height * 0.72) - ground,
@@ -361,7 +400,7 @@ export class VrmBody implements Body {
       shin: span("leftLowerLeg", "leftFoot", 0.23),
       upperArm: span("leftUpperArm", "leftLowerArm", 0.15),
       lowerArm: span("leftLowerArm", "leftHand", 0.14),
-      head: head !== undefined ? Math.max(0.05 * height, box.max.y - head) : 0.15 * height,
+      head: head !== undefined ? Math.max(0.05 * height, Math.min(box.max.y - head, skull)) : 0.15 * height,
     };
   }
 
@@ -412,7 +451,7 @@ export class VrmBody implements Body {
     const limit = 4 * this.measure.height;
     let vx = this.push.x / dt;
     let vy = this.push.y / dt;
-    const speed = Math.hypot(vx, vy);
+    const speed = Math.sqrt(vx * vx + vy * vy);
     if (speed > limit) {
       vx *= limit / speed;
       vy *= limit / speed;
@@ -458,8 +497,8 @@ export class VrmBody implements Body {
   update(dt: number, motion: Motion): void {
     const step = Math.min(dt, 0.1);
     const target = targetPose(motion, this.lastLook, this.proportions, this.target);
-    this.trackHead(target, motion);
-    this.blend(target, step);
+    this.trackHead(target, motion, step);
+    this.blend(target, motion.gesture, step);
     this.expressions(target, motion, step);
     this.swing(step);
     if (this.floor) {
@@ -479,30 +518,47 @@ export class VrmBody implements Body {
     }
   }
 
-  private trackHead(target: PoseTarget, motion: Motion): void {
+  private trackHead(target: PoseTarget, motion: Motion, dt: number): void {
     const head = this.nodes[I.head];
     if (!head) return;
     head.getWorldPosition(S.w);
+    let turn = 0;
+    let nod = 0;
     if (motion.look) {
       this.toWorld(motion.look, S.w.z + 0.9, S.v);
-      this.lookTarget.position.copy(S.v);
       const dx = S.v.x - S.w.x;
       const dy = S.v.y - S.w.y;
       const reach = this.measure.height * 0.6;
       this.lastLook.side = Math.max(-1, Math.min(1, dx / reach));
       this.lastLook.height = Math.atan2(dy + this.measure.height * 0.12, Math.abs(dx) + 0.01);
-      // Turn the head part of the way, shared with the neck; the eyes do the rest.
+      // The head turns part of the way; the eyes do the rest.
       const k = target.headTrack;
-      const turn = Math.max(-0.8, Math.min(0.8, (Math.atan2(dx, 0.9) - this.yaw) * k));
-      const nod = Math.max(-0.35, Math.min(0.42, -Math.atan2(dy, Math.hypot(dx, 0.9)) * k));
-      addRotation(target, "neck", nod * 0.35, turn * 0.4, 0);
-      addRotation(target, "head", nod * 0.65, turn * 0.6, 0);
+      turn = Math.max(-0.8, Math.min(0.8, (Math.atan2(dx, 0.9) - this.yaw) * k));
+      nod = Math.max(-0.35, Math.min(0.42, -Math.atan2(dy, Math.sqrt(dx * dx + 0.81)) * k));
     } else {
       // Look ahead, a little below the horizon.
-      this.lookTarget.position.set(S.w.x + Math.sin(this.yaw) * 2, S.w.y - 0.1, S.w.z + 2);
+      S.v.set(S.w.x + Math.sin(this.yaw) * 2, S.w.y - 0.1, S.w.z + 2);
       this.lastLook.side = 0;
       this.lastLook.height = 0;
     }
+    // The eyes get there first, the head follows, the upper body turns a
+    // little last; the head then turns back on the chest to stay on target.
+    if (!this.eyeReady) {
+      this.eyeAt.copy(S.v);
+      this.eyeReady = true;
+    } else this.eyeAt.lerp(S.v, 1 - Math.exp(-dt / 0.05));
+    this.lookTarget.position.copy(this.eyeAt);
+    const kh = 1 - Math.exp(-dt / 0.2);
+    this.headTurn += (turn - this.headTurn) * kh;
+    this.headNod += (nod - this.headNod) * kh;
+    const chest = Math.max(-0.22, Math.min(0.22, 0.3 * turn));
+    this.bodyTurn += (chest - this.bodyTurn) * (1 - Math.exp(-dt / 0.45));
+    const t = this.headTurn - this.bodyTurn;
+    addRotation(target, "neck", this.headNod * 0.35, t * 0.4, 0);
+    addRotation(target, "head", this.headNod * 0.65, t * 0.6, 0);
+    addRotation(target, "spine", 0, this.bodyTurn * 0.3, 0);
+    addRotation(target, "chest", 0, this.bodyTurn * 0.35, 0);
+    addRotation(target, "upperChest", 0, this.bodyTurn * 0.35, 0);
   }
 
   /** Writes a goal (in VRM 1.0 terms) mirrored for VRM 0.x rigs, eased by k. */
@@ -516,7 +572,7 @@ export class VrmBody implements Body {
     node.quaternion.copy(q);
   }
 
-  private blend(target: PoseTarget, dt: number): void {
+  private blend(target: PoseTarget, gesture: Gesture, dt: number): void {
     // Sitting down and getting up start slowly instead of snapping out of the
     // old pose, then follow at the pose's own pace.
     if (target.anchor !== this.restingOn) {
@@ -526,6 +582,17 @@ export class VrmBody implements Body {
     this.restingAge += dt;
     const ramp = 0.25 + 0.75 * Math.min(1, this.restingAge / 0.4) ** 2;
     const k = 1 - Math.exp(-target.follow * ramp * dt);
+    // Idle gestures start and end softly: the upper body sets off slowly.
+    // Reactions (a pat, a reach) still answer at once.
+    if (gesture !== this.gestureNow) {
+      this.gestureNow = gesture;
+      this.gestureAge = 0;
+      this.softSwitch = target.soft || (this.wasSoft && gesture === "none");
+    }
+    this.wasSoft = target.soft;
+    this.gestureAge += dt;
+    const soft = this.softSwitch ? 0.3 + 0.7 * Math.min(1, this.gestureAge / 0.7) ** 2 : 1;
+    const kUpper = soft < 1 ? 1 - Math.exp(-target.follow * ramp * soft * dt) : k;
     const rot = target.rot;
     const freeL = target.arms[0].mode !== ARM_ROTATE;
     const freeR = target.arms[1].mode !== ARM_ROTATE;
@@ -533,18 +600,24 @@ export class VrmBody implements Body {
       if ((freeL && (i === I.leftUpperArm || i === I.leftLowerArm)) || (freeR && (i === I.rightUpperArm || i === I.rightLowerArm))) continue;
       if (target.has[i]) S.q.setFromEuler(S.e.set(rot[i * 3], rot[i * 3 + 1], rot[i * 3 + 2], "XYZ"));
       else S.q.identity();
-      this.ease(i, S.q, k);
+      this.ease(i, S.q, i === I.hips || i >= I.leftUpperLeg ? k : kUpper);
     }
-    // Fingers curl toward the palm, the outer ones a little more.
+    // Fingers curl toward the palm, the outer ones a little more, each as
+    // the pose says or with the hand's curl; fanning turns the first joints aside.
+    const digits = target.digits;
     for (const f of this.fingers) {
-      const c = target.curl[f.side];
+      const d = digits[f.side * 5 + f.finger + 1];
+      const c = Number.isNaN(d) ? target.curl[f.side] : d;
       const sign = f.side === 0 ? -1 : 1;
-      if (f.finger >= 0) S.e.set(0, 0, sign * c * SEGMENT_BEND[f.segment] * FINGER_SPREAD[f.finger]);
+      if (f.finger >= 0) {
+        const fan = f.segment === 0 ? sign * target.spread[f.side] * FINGER_FAN[f.finger] : 0;
+        S.e.set(0, fan, sign * c * SEGMENT_BEND[f.segment] * FINGER_SPREAD[f.finger]);
+      }
       // The thumb folds in toward the palm from its root.
       else S.e.set(c * THUMB_DOWN[f.segment], -sign * c * THUMB_ACROSS[f.segment], 0);
       S.q.setFromEuler(S.e);
       if (this.flip) S.q.set(-S.q.x, S.q.y, -S.q.z, S.q.w);
-      f.q.slerp(S.q, k);
+      f.q.slerp(S.q, kUpper);
       f.node.quaternion.copy(f.q);
     }
     const h = this.measure.height;
@@ -559,8 +632,8 @@ export class VrmBody implements Body {
     if (freeL || freeR) {
       // Aimed and reaching arms need the body where it is now.
       this.nodes[I.hips]?.updateWorldMatrix(true, true);
-      if (freeL) this.solveArm(0, target.arms[0], k);
-      if (freeR) this.solveArm(1, target.arms[1], k);
+      if (freeL) this.solveArm(0, target.arms[0], kUpper);
+      if (freeR) this.solveArm(1, target.arms[1], kUpper);
     }
   }
 
@@ -636,22 +709,28 @@ export class VrmBody implements Body {
   private expressions(target: PoseTarget, motion: Motion, dt: number): void {
     const manager = this.vrm.expressionManager;
     if (!manager) return;
-    // Blink every few seconds, now and then twice.
+    // Blink every few seconds, now and then a quick double blink: the lids
+    // close fast and open a little slower.
     this.blinkIn -= dt;
     if (this.blinkT < 0 && this.blinkIn <= 0) {
       this.blinkT = 0;
-      this.blinkAgain = !this.blinkAgain && Math.random() < 0.2;
-      this.blinkIn = this.blinkAgain ? 0.22 : 1.8 + Math.random() * 4.2;
+      this.blinkAgain = !this.blinkAgain && Math.random() < 0.25;
+      this.blinkIn = this.blinkAgain ? 0.2 : 1.8 + Math.random() * 4.2;
     }
     let blink = 0;
     if (this.blinkT >= 0) {
       this.blinkT += dt;
-      blink = Math.sin(Math.min(1, this.blinkT / 0.16) * Math.PI);
-      if (this.blinkT >= 0.16) this.blinkT = -1;
+      const u = this.blinkT;
+      blink = u < 0.055 ? Math.sin((u / 0.055) * Math.PI * 0.5) : Math.cos(Math.min(1, (u - 0.055) / 0.1) * Math.PI * 0.5);
+      if (u >= 0.155) this.blinkT = -1;
     }
     const face = target.face;
     const w = this.faceWeights;
-    blink = Math.max(blink, face[FACE_INDEX.blink]);
+    // A wink holds one eye shut: no blinking meanwhile. Without wink
+    // expressions she smiles instead.
+    const wink = Math.max(face[FACE_INDEX.blinkLeft], face[FACE_INDEX.blinkRight]);
+    const smile = this.hasWink ? face[FACE_INDEX.happy] : Math.max(face[FACE_INDEX.happy], wink);
+    blink = Math.max(blink * (1 - wink), face[FACE_INDEX.blink]);
     // Smiles already close or narrow the eyes; blinking on top pushes the lids
     // through the eyeballs on many models.
     const narrowed = Math.min(1, w[FACE_INDEX.happy] + 0.5 * w[FACE_INDEX.relaxed]);
@@ -661,18 +740,23 @@ export class VrmBody implements Body {
     const kMouth = 1 - Math.exp(-24 * dt);
     for (let i = 0; i < FACE.length; i++) {
       const name = FACE[i];
-      let want = name === "blink" ? blink : face[i];
+      let want = name === "blink" ? blink : name === "happy" ? smile : face[i];
       // No surprised face: open the mouth instead.
       if (name === "oh" && !this.hasSurprised) want = Math.max(want, 0.55 * face[FACE_INDEX.surprised]);
       w[i] = name === "blink" ? want : w[i] + (want - w[i]) * (MOUTH.has(name) ? kMouth : kFace);
-      for (const n of this.faceNames[i]) manager.setValue(n, w[i]);
+      // Sharing the blink's expressions: a wink must not cancel the blink.
+      const value = this.blinkPair && (name === "blinkLeft" || name === "blinkRight") ? Math.max(w[i], w[FACE_INDEX.blink]) : w[i];
+      for (const n of this.faceNames[i]) manager.setValue(n, value);
     }
   }
 
   /** Places the camera so the anchored feature sits on the window's anchor. */
   private anchor(target: PoseTarget, dt: number): void {
     const kind = target.anchor;
-    this.vrm.scene.updateMatrixWorld(true);
+    // feature() reads only normalized bones; render() updates the rest.
+    const hips = this.nodes[I.hips];
+    if (hips) hips.updateWorldMatrix(true, true);
+    else this.vrm.scene.updateMatrixWorld(true);
     const goal = this.goalFor(kind, S.goal);
     // The feature (world) is in S.v: on the ground, it is the floor.
     const ground = kind === "feet" || kind === "floor";
@@ -738,23 +822,23 @@ export class VrmBody implements Body {
     const n = this.nodes;
     if (kind === "grip") {
       const grip = n[I.upperChest] ?? n[I.chest] ?? n[I.neck];
-      if (grip) return grip.getWorldPosition(out);
+      if (grip) return out.setFromMatrixPosition(grip.matrixWorld);
     }
     const hips = n[I.hips];
-    if (hips) hips.getWorldPosition(out);
+    if (hips) out.setFromMatrixPosition(hips.matrixWorld);
     else out.set(0, 0, 0);
     const l = n[I.leftUpperLeg];
     const r = n[I.rightUpperLeg];
     let seat = out.y - this.measure.seatDrop;
-    if (l && r) seat = (l.getWorldPosition(S.a).y + r.getWorldPosition(S.b).y) / 2 - this.measure.seatDrop;
+    if (l && r) seat = (l.matrixWorld.elements[13] + r.matrixWorld.elements[13]) / 2 - this.measure.seatDrop;
     if (kind === "seat") return out.setY(seat);
     // The lowest of heels and toes, each by its height above the ground at rest.
     let soles = Infinity;
     for (const [foot, toes] of FEET) {
       const f = n[foot];
-      if (f) soles = Math.min(soles, f.getWorldPosition(S.a).y - this.measure.sole);
+      if (f) soles = Math.min(soles, f.matrixWorld.elements[13] - this.measure.sole);
       const t = n[toes];
-      if (t) soles = Math.min(soles, t.getWorldPosition(S.a).y - this.measure.toeSole);
+      if (t) soles = Math.min(soles, t.matrixWorld.elements[13] - this.measure.toeSole);
     }
     if (soles === Infinity) soles = out.y - this.measure.height * 0.5;
     return out.setY(kind === "floor" ? Math.min(seat, soles) : soles);

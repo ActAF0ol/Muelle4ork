@@ -40,7 +40,7 @@ g.devicePixelRatio ??= 1;
 // ------------------------------------------------------------------ body
 
 export class FakeBody implements Body {
-  readonly kind = "cat" as const;
+  constructor(readonly kind: "vrm" | "cat" = "cat") {}
   readonly grip = 0.72;
   readonly seat = 0.05;
   readonly element = {} as HTMLElement;
@@ -103,8 +103,12 @@ export class FakeFx {
   hearts = 0;
   zs = 0;
   bangs = 0;
+  wonders = 0;
+  notes = 0;
   bubbles = 0;
-  bubble_: { text: string; detail: string | null } | null = null;
+  bubble_: { text: string; detail: string | null; cute: boolean } | null = null;
+  /** Every little phrase she said (cute bubbles), in order. */
+  phrases: string[] = [];
   scale = 0;
   setScale(character: number): void {
     this.scale = character;
@@ -118,13 +122,20 @@ export class FakeFx {
   bang(): void {
     this.bangs += 1;
   }
-  bubble(text: string | null, detail: string | null): void {
+  wonder(): void {
+    this.wonders += 1;
+  }
+  note(): void {
+    this.notes += 1;
+  }
+  bubble(text: string | null, detail: string | null, _at?: Point, cute = false): void {
     if (text === null) {
       this.bubble_ = null;
       return;
     }
     if (!this.bubble_) this.bubbles += 1;
-    this.bubble_ = { text, detail };
+    if (cute) this.phrases.push(text);
+    this.bubble_ = { text, detail, cute };
   }
   moveBubble(): void {}
 }
@@ -285,6 +296,8 @@ interface BrainInside {
   chaseTime: number;
   chaseCooldown: number;
   time: number;
+  /** The window she is on her way to look at, or -1. */
+  inspecting: number;
 }
 
 export interface WorldOptions {
@@ -293,6 +306,8 @@ export interface WorldOptions {
   settings?: Partial<CompanionSettings>;
   index?: number;
   seed?: number;
+  /** The body's kind (her phrases differ): a cat unless asked. */
+  kind?: "vrm" | "cat";
   /** State events the bridge already holds when the brain starts listening. */
   replay?: Partial<{ [K in keyof DesktopEvents]: Parameters<DesktopEvents[K]> }>;
 }
@@ -301,7 +316,7 @@ const DT = 1 / 30;
 
 export class World {
   readonly desktop: FakeDesktop;
-  readonly body = new FakeBody();
+  readonly body: FakeBody;
   readonly fx = new FakeFx();
   readonly brain: Brain;
   readonly settings: CompanionSettings;
@@ -313,6 +328,7 @@ export class World {
 
   constructor(opts: WorldOptions) {
     seedRandom(opts.seed ?? 7);
+    this.body = new FakeBody(opts.kind);
     this.desktop = new FakeDesktop(opts.screens, opts.windows ?? []);
     this.desktop.latest = { ...opts.replay };
     this.settings = { ...DEFAULT_SETTINGS, ...opts.settings };

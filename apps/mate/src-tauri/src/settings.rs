@@ -1,0 +1,108 @@
+//! The companions' settings as each window gets them (`CompanionSettings`
+//! in `apps/mate/src/desktop.ts`), from the configuration.
+
+use muelle_config::Config;
+use serde::Serialize;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionSettings {
+    size: f64,
+    hop: bool,
+    play: bool,
+    nap_minutes: u8,
+    tuck_when_maximized: bool,
+    frame_rate: u32,
+    see_through: bool,
+    /// 0.2 … 0.9: how solid they are while `see_through` is on.
+    opacity: f64,
+    /// 0 lazy … 1 wild.
+    activity: f64,
+    /// 0 stays put … 1 roams every monitor.
+    travel: f64,
+}
+
+pub fn frame_rate(config: &Config) -> u32 {
+    if config.companion_smooth { 60 } else { 30 }
+}
+
+/// A percentage as a share, 0 … 1.
+fn share(percent: u8) -> f64 {
+    f64::from(percent.min(100)) / 100.0
+}
+
+pub fn settings_of(config: &Config) -> CompanionSettings {
+    CompanionSettings {
+        size: share(config.companion_size),
+        hop: config.companion_hop,
+        play: config.companion_play,
+        nap_minutes: config.companion_nap_minutes,
+        tuck_when_maximized: config.companion_tuck_for_maximized,
+        frame_rate: frame_rate(config),
+        see_through: config.companion_see_through,
+        opacity: share(config.companion_opacity),
+        activity: share(config.companion_activity),
+        travel: share(config.companion_travel),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_configuration_sends_the_front_end_defaults() {
+        let json = serde_json::to_value(settings_of(&Config::default())).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "size": 0.36,
+                "hop": true,
+                "play": true,
+                "napMinutes": 5,
+                "tuckWhenMaximized": false,
+                "frameRate": 30,
+                "seeThrough": false,
+                "opacity": 0.6,
+                "activity": 0.5,
+                "travel": 0.3,
+            })
+        );
+    }
+
+    #[test]
+    fn chosen_settings_reach_the_windows_as_shares() {
+        let config = Config {
+            companion_smooth: true,
+            companion_tuck_for_maximized: true,
+            companion_see_through: true,
+            companion_opacity: 20,
+            companion_activity: 100,
+            companion_travel: 0,
+            ..Config::default()
+        };
+        let json = serde_json::to_value(settings_of(&config)).unwrap();
+        assert_eq!(json["frameRate"], 60);
+        assert_eq!(json["tuckWhenMaximized"], true);
+        assert_eq!(json["seeThrough"], true);
+        assert_eq!(json["opacity"], 0.2);
+        assert_eq!(json["activity"], 1.0);
+        assert_eq!(json["travel"], 0.0);
+        let solid = Config {
+            companion_opacity: 90,
+            ..Config::default()
+        };
+        assert_eq!(
+            serde_json::to_value(settings_of(&solid)).unwrap()["opacity"],
+            0.9
+        );
+    }
+
+    #[test]
+    fn an_old_tuck_choice_does_not_tuck_them_away() {
+        let config: Config =
+            serde_json::from_str(r#"{"companionTuckWhenMaximized":true}"#).unwrap();
+        let json = serde_json::to_value(settings_of(&config.sanitized())).unwrap();
+        assert_eq!(json["tuckWhenMaximized"], false);
+    }
+}
