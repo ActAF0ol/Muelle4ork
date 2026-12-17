@@ -25,6 +25,8 @@ export interface ChatterInput {
   typing: boolean;
   /** The brain allows a remark now: awake, on screen, free, not in a game, nothing full screen on her monitor. */
   canSpeak: boolean;
+  /** How many companions are out, her included (1 …): together they talk no more than one would alone. */
+  company: number;
 }
 
 export type RemarkTopic = "fact" | "weather" | "time" | "app" | "break" | "battery" | "greeting";
