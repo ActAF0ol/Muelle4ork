@@ -46,6 +46,8 @@ const FACE_NAMES: Record<FaceName, string[]> = {
   blink: ["blink"],
   blinkLeft: ["blinkleft"],
   blinkRight: ["blinkright"],
+  // Few models have one; without it the body paints pink on her cheeks.
+  blush: ["blush", "blushing"],
 };
 const FACE_INDEX = Object.fromEntries(FACE.map((f, i) => [f, i])) as Record<FaceName, number>;
 const MOUTH = new Set<FaceName>(["aa", "ih", "ou", "ee", "oh"]);
@@ -237,6 +239,9 @@ export class VrmBody implements Body {
   private readonly hasWink: boolean;
   /** The model has no single blink: blinking closes the two eyes' expressions, which winks share. */
   private readonly blinkPair: boolean;
+  /** Painted cheeks for models without a blush, left then right; null with one. */
+  private readonly blush: { sprite: THREE.Sprite; material: THREE.SpriteMaterial; width: number }[] | null;
+  private blushShown = false;
   private blinkIn = 2.5;
   private blinkT = -1;
   private blinkAgain = false;
@@ -369,6 +374,86 @@ export class VrmBody implements Body {
       hipWidth: this.measure.hipWidth / h,
       hipDrop: this.measure.hipDrop / h,
     };
+    this.blush = this.faceNames[FACE_INDEX.blush].length ? null : this.paintCheeks();
+  }
+
+  /** Two soft pink spots on the cheeks, on the head bone, hidden until she blushes. */
+  private paintCheeks(): { sprite: THREE.Sprite; material: THREE.SpriteMaterial; width: number }[] | null {
+    const head = this.vrm.humanoid?.getRawBoneNode("head");
+    const at = (name: string) => this.bone(name)?.getWorldPosition(new THREE.Vector3()) ?? null;
+    const top = at("head");
+    if (!head || !top) return null;
+    const h = this.measure.height;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 64;
+    const g = canvas.getContext("2d");
+    if (!g) return null;
+    const fill = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    fill.addColorStop(0, "rgba(255,255,255,1)");
+    fill.addColorStop(0.55, "rgba(255,255,255,0.7)");
+    fill.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = fill;
+    g.fillRect(0, 0, 64, 64);
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    // Which way her face points along z: VRM 0.x models face -z, unless
+    // loadVrm has already turned them round.
+    const ahead = Math.cos(this.vrm.scene.rotation.y) * (this.flip ? -1 : 1) >= 0 ? 1 : -1;
+    const eyes = [at("leftEye"), at("rightEye")];
+    head.updateWorldMatrix(true, false);
+    const scale = head.getWorldScale(new THREE.Vector3()).x || 1;
+    const cheeks = [0, 1].map((side) => {
+      const eye = eyes[side];
+      const other = eyes[1 - side];
+      const out = eye && other ? Math.sign(eye.x - other.x) || (side ? -1 : 1) : side ? -1 : 1;
+      // Below and a little outside the eye, on the face; without eye bones,
+      // from the head bone.
+      const p = eye && other && eye.y > top.y
+        ? new THREE.Vector3(eye.x + out * 0.008 * h, eye.y - 0.025 * h, eye.z + ahead * 0.034 * h)
+        : new THREE.Vector3(top.x + out * 0.032 * h, top.y + 0.045 * h, top.z + ahead * 0.075 * h);
+      const material = new THREE.SpriteMaterial({
+        map,
+        color: 0xff5c8a,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const sprite = new THREE.Sprite(material);
+      head.worldToLocal(sprite.position.copy(p));
+      const width = (0.048 * h) / scale;
+      sprite.scale.set(width, (0.026 * h) / scale, 1);
+      sprite.visible = false;
+      sprite.renderOrder = 2;
+      head.add(sprite);
+      return { sprite, material, width };
+    });
+    return cheeks;
+  }
+
+  /** Shows the painted cheeks at `amount`, the one turned away fading. */
+  private paint(amount: number): void {
+    const cheeks = this.blush;
+    if (!cheeks) return;
+    const show = amount > 0.01;
+    if (show !== this.blushShown) {
+      this.blushShown = show;
+      for (const c of cheeks) c.sprite.visible = show;
+    }
+    if (!show) return;
+    // Where they were last drawn: the nearer the camera, the more seen.
+    S.a.setFromMatrixPosition(cheeks[0].sprite.matrixWorld);
+    S.b.setFromMatrixPosition(cheeks[1].sprite.matrixWorld);
+    const dx = S.b.x - S.a.x;
+    const dz = S.b.z - S.a.z;
+    const turn = dz / (Math.sqrt(dx * dx + dz * dz) || 1);
+    for (let i = 0; i < 2; i++) {
+      // Gone by the time the cheek is about 65 degrees round.
+      const away = Math.max(0, i === 0 ? turn : -turn);
+      const c = cheeks[i];
+      c.material.opacity = 0.85 * amount * Math.min(1, Math.max(0, (0.9 - away) / 0.35));
+      c.sprite.scale.x = c.width * Math.sqrt(Math.max(0.1, 1 - turn * turn));
+    }
   }
 
   private bone(name: string): THREE.Object3D | null {
@@ -771,6 +856,7 @@ export class VrmBody implements Body {
       const value = this.blinkPair && (name === "blinkLeft" || name === "blinkRight") ? Math.max(w[i], w[FACE_INDEX.blink]) : w[i];
       for (const n of this.faceNames[i]) manager.setValue(n, value);
     }
+    this.paint(w[FACE_INDEX.blush]);
   }
 
   /** Places the camera so the anchored feature sits on the window's anchor. */
@@ -888,6 +974,10 @@ export class VrmBody implements Body {
   }
 
   dispose(): void {
+    if (this.blush) {
+      this.blush[0].material.map?.dispose();
+      for (const c of this.blush) c.material.dispose();
+    }
     VRMUtils.deepDispose(this.vrm.scene);
     this.renderer.dispose();
   }

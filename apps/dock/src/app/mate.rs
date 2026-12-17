@@ -1,7 +1,9 @@
 //! The desktop companions live in their own process, `muelle-mate.exe`,
-//! installed beside the Dock. The Dock starts it while they are on, at its
-//! own start and when the configuration changes. It ends by itself: with
-//! the Dock (it waits on this process) or when companions are turned off.
+//! installed beside the Dock. The Dock starts it while they are on and at
+//! least one character is chosen, at its own start and when the
+//! configuration changes. It ends by itself: with the Dock (it waits on
+//! this process) or when companions are turned off. With every character
+//! unchecked it stays, idle and windowless, until one is chosen again.
 
 use std::{
     cell::Cell,
@@ -11,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use muelle_config::Config;
 use muelle_shell::dock_link;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -23,8 +26,15 @@ thread_local! {
     static MISSING_LOGGED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Starts the companions if they are on and not running. Called on the UI
-/// thread at start and on each configuration reload, never in a loop.
+/// Whether the companions' process is wanted: they are on and at least one
+/// character is chosen (nothing to show otherwise, so nothing is started).
+pub(super) fn wanted(config: &Config) -> bool {
+    config.companions && !config.companion_characters.is_empty()
+}
+
+/// Starts the companions if they are wanted (`wanted`) and not running.
+/// Called on the UI thread at start and on each configuration reload, never
+/// in a loop.
 pub(super) fn sync(enabled: bool) {
     if !enabled || dock_link::mate_is_running() {
         return;
@@ -59,5 +69,30 @@ pub(super) fn sync(enabled: bool) {
         Err(error) => {
             muelle_shell::log::line(&format!("compañeros: no se pudieron iniciar: {error}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn started_only_while_on_with_a_character_chosen() {
+        let on = Config {
+            companions: true,
+            companion_characters: vec!["kuro".to_owned()],
+            ..Config::default()
+        };
+        assert!(wanted(&on));
+        let none = Config {
+            companion_characters: Vec::new(),
+            ..on.clone()
+        };
+        assert!(!wanted(&none), "every character unchecked");
+        let off = Config {
+            companions: false,
+            ..on
+        };
+        assert!(!wanted(&off), "turned off");
     }
 }

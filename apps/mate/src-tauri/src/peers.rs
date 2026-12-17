@@ -309,6 +309,7 @@ mod tests {
         let to_plu: Vec<usize> = peers_for(2, &out).iter().map(|p| p.index).collect();
         assert_eq!(to_plu, [0, 1]);
         assert!(peers_for(0, &out[..1]).is_empty(), "alone: an empty list");
+        assert!(peers_for(0, &[]).is_empty(), "none out at all");
     }
 
     #[test]

@@ -6,6 +6,91 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.61]
+
+### English
+
+- With two or more out, companions live together like housemates: they
+  visit and hang out near each other, chat using each other's names, react
+  when one comes back, dances, naps, wakes up, gets picked up or patted, or
+  wins a game, and greet whoever arrives from another monitor.
+- **Play together** in a companion's menu now opens a list of the others
+  out, on any monitor. Pick a name, then **Surprise me** or one of the games
+  that pair can play. A name is greyed out while that companion isn't on
+  screen, and the whole list while she's alone or Play with each other is
+  off.
+- A partner you pick on another monitor comes over to play, and one who is
+  busy in another game or napping says so with a short line.
+- New moments together: two women share a friendly side hug or a peck on
+  the cheek, and a woman kneels to pet Kuro, who purrs with hearts. Each also
+  happens now and then on its own. Whoever belongs in front is drawn in
+  front, without taking the focus from your app.
+- They play on their own far more often, paced by the new **How often they
+  play** slider: from a game every quarter of an hour or so to something
+  together about every minute. With Travel between monitors turned up,
+  companions on different monitors meet up to play too.
+- **How chatty** all the way up now means almost non-stop: a remark or a
+  line to a housemate every 20 to 30 seconds (every few minutes with the
+  slider in the middle). They comment on more, too: the time of day, the
+  weather, the app you're using, what the others are doing, windows opening
+  or moving, and you coming back.
+- Fixed: a dance picked from the menu sometimes didn't start. Now it starts
+  within a moment whatever she was doing, unless you're holding her or she's
+  hidden, and an invitation to play no longer cancels it.
+- Fixed: the last character out, often Kuro, couldn't be unchecked. Now
+  every one can. With Desktop companions on and nobody checked, the
+  Characters card says how to put someone out, nothing is drawn, and the
+  Dock only starts the companions' program once a character is checked.
+- Settings, Companions, **Talk & play**: new **How often they play** slider
+  (Once in a while to All the time) under Play with each other, whose
+  description now mentions hugs and petting Kuro.
+- As before, nothing starts while you're away, they keep quiet near where
+  you type, keys are never read, app comments use only the program's file
+  name, and nothing leaves your PC.
+
+### Español
+
+- Con dos o más fuera, los acompañantes conviven como compañeros de casa: se
+  visitan y pasan el rato juntos, charlan llamándose por su nombre,
+  reaccionan cuando uno vuelve, baila, se duerme, se despierta o gana una
+  partida, o cuando lo levantas o lo acaricias, y saludan al que llega de
+  otro monitor.
+- **Jugar juntos** en el menú de un acompañante ahora abre la lista de los
+  demás que están fuera, en cualquier monitor. Elige un nombre y luego
+  **Sorpréndeme** o uno de los juegos de esa pareja. Un nombre sale en gris
+  mientras ese acompañante no está en pantalla, y la lista entera si está
+  solo o Jugar entre ellos está apagado.
+- Si eliges a alguien que está en otro monitor, viene a jugar; si está
+  ocupado en otro juego o echando la siesta, lo dice con una frase corta.
+- Nuevos momentos juntos: dos chicas se dan un abrazo amistoso de lado o un
+  besito en la mejilla, y una se arrodilla para acariciar a Kuro, que
+  ronronea con corazones. Cada uno pasa también de vez en cuando por su
+  cuenta. Quien debe quedar delante se dibuja delante, sin quitarle el foco
+  a tu app.
+- Juegan por su cuenta mucho más a menudo, al ritmo del nuevo control
+  **Cuánto juegan**: desde una partida cada cuarto de hora más o menos hasta
+  algo juntos casi cada minuto. Con Viajar entre monitores subido, también
+  se juntan a jugar los que están en monitores distintos.
+- **Cuánto charlan** al máximo ahora es casi sin parar: un comentario o una
+  frase a un compañero cada 20 a 30 segundos (cada pocos minutos con el
+  control a la mitad). También comentan más cosas: la hora del día, el
+  clima, la app que usas, lo que hacen los demás, ventanas que se abren o se
+  mueven y tu vuelta.
+- Corregido: a veces un baile elegido en el menú no empezaba. Ahora empieza
+  al momento haga lo que haga, salvo que lo tengas agarrado o esté oculto, y
+  una invitación a jugar ya no lo cancela.
+- Corregido: el último personaje fuera, a menudo Kuro, no se podía
+  desmarcar. Ahora se pueden desmarcar todos. Con Acompañantes de escritorio
+  activado y nadie marcado, la tarjeta Personajes explica cómo sacar a
+  alguien, no se dibuja nada y el Dock solo inicia el programa de los
+  acompañantes cuando marcas un personaje.
+- Ajustes, Acompañantes, **Charla y juegos**: nuevo control **Cuánto
+  juegan** (De tanto en tanto a Todo el tiempo) bajo Jugar entre ellos, cuya
+  descripción ahora menciona los abrazos y los mimos a Kuro.
+- Como antes, nada empieza mientras no estás, se callan cerca de donde
+  escribes, nunca se leen las teclas, los comentarios sobre apps usan solo el
+  nombre del archivo del programa y nada sale de tu PC.
+
 ## [0.1.60]
 
 ### English

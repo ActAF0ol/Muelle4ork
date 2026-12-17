@@ -40,7 +40,7 @@ export const EAR_FLAT = EAR_OUT + 1;
 export const LEAN = EAR_OUT + 2;
 export const BOUNCE = EAR_OUT + 3;
 // A turntable turn of the upright cat as cos and sin (1, 0 faces the viewer;
-// 0, 1 shows his side with the front toward +x; -1, 0 his back), for the
+// 0, 1 shows her side with the front toward +x; -1, 0 her back), for the
 // spin and for turning toward a partner. Families leave it at (1, 0).
 export const SPIN_C = EAR_OUT + 4;
 export const SPIN_S = EAR_OUT + 5;
@@ -49,7 +49,7 @@ export const CLAWS = EAR_OUT + 6;
 /** A front paw up in front of the collar and face (near, far), 0 … 1: its leg is drawn over them. */
 export const OVER_N = EAR_OUT + 7;
 export const OVER_F = EAR_OUT + 8;
-/** How the tail runs in depth as it goes out to the side, for the turntable: + back, - forward round him. */
+/** How the tail runs in depth as it goes out to the side, for the turntable: + back, - forward round her. */
 export const TAIL_Z = EAR_OUT + 9;
 export const POSE_SIZE = EAR_OUT + 10;
 
@@ -366,11 +366,15 @@ export const GESTURES = [
   "wave", "reach", "shy", "cheer", "talk", "pat",
   "heart", "fingerHeart", "peace", "waveBoth", "hug", "sway", "bounce", "kick", "chin", "tilt", "search", "yawn",
   "danceStep", "danceSpin", "danceWave", "danceHop", "danceIdol", "danceRobot",
-  "pattyCake", "rps", "highFive", "clap", "listen",
+  "pattyCake", "rps", "highFive", "clap", "listen", "purr",
 ] as const satisfies readonly Gesture[];
 export type CatGesture = (typeof GESTURES)[number];
 /** Where each gesture's weight sits in GESTURES. */
 export const G = Object.fromEntries(GESTURES.map((g, i) => [g, i])) as Record<CatGesture, number>;
+/** Whether Kuro draws a gesture (embrace, cheekKiss and petCat are the women's: she lets them pass). */
+export function known(gesture: Gesture): boolean {
+  return (G as Partial<Record<Gesture, number>>)[gesture] !== undefined;
+}
 /** Gestures from here on are idle ones: they ease in softly and only show on a resting base. */
 export const IDLE_FROM = G.heart;
 
@@ -661,6 +665,8 @@ function idle(o: Float64Array, weights: Float64Array, t: number, gt: number, loo
 const TAU = Math.PI * 2;
 /** Seconds a beat. */
 export const BEAT = 60 / DANCE_BPM;
+/** Seconds between strokes while she is petted ("purr"): her hand lands on her head at 0, slides down her back from about 0.3 to 0.8 of it. */
+export const PURR_STROKE = 1.1;
 
 /** Signed distance in beats from `b` to the nearest beat `k` (0 … 7) of a phrase. */
 function toBeat(b: number, k: number): number {
@@ -772,7 +778,8 @@ function moves(
   const high = weights[G.highFive];
   const clap = weights[G.clap];
   const listen = weights[G.listen];
-  if (step + spin + waving + hop + idol + bot + patty + rps + high + clap + listen < 0.001) return;
+  const purr = weights[G.purr];
+  if (step + spin + waving + hop + idol + bot + patty + rps + high + clap + listen + purr < 0.001) return;
   const fn = LEGS + FN * LEG_SIZE;
   const ff = LEGS + FF * LEG_SIZE;
   const hn = LEGS + HN * LEG_SIZE;
@@ -827,8 +834,8 @@ function moves(
   }
 
   if (spin > 0.001) {
-    // Chasing his tail once round (beats 1–6), then two happy bounces. On a
-    // ledge or in a loaf he looks round at his tail and bats at it instead.
+    // Chasing her tail once round (beats 1–6), then two happy bounces. On a
+    // ledge or in a loaf she looks round at her tail and bats at it instead.
     const w = spin;
     const turnW = w * full;
     const seated = w - turnW;
@@ -837,7 +844,7 @@ function moves(
     if (a > Math.PI) a -= TAU;
     psi += a * turnW;
     o[TURN] += 0.3 * Math.sin(a * turnW);
-    // Leading with his nose, head low, ears out, the tail up and curled forward.
+    // Leading with her nose, head low, ears out, the tail up and curled forward.
     o[TURN] += 0.3 * chase * turnW;
     o[HY] += 5 * chase * turnW;
     o[TILT] += 0.1 * chase * turnW;
@@ -880,7 +887,7 @@ function moves(
     o[TILT] += 0.1 * sw * w;
     o[HX] += 3 * sw * w;
     o[LEAN] += 0.03 * sw * full * w;
-    // Paws up over his head: the legs go up behind it, the paws peek out
+    // Paws up over her head: the legs go up behind it, the paws peek out
     // above, the outer one dipping a little at each end of the sway.
     shoulder(o, FN, 4, -10 * up, w);
     shoulder(o, FF, -4, -10 * up, w);
@@ -937,7 +944,7 @@ function moves(
 
   if (idol > 0.001) {
     // Sitting up, paws together under the chin ("please"), swaying and
-    // tilting his head, a wink on beat 4; on beat 8 a paw shoots up: ta-da.
+    // tilting her head, a wink on beat 4; on beat 8 a paw shoots up: ta-da.
     const w = idol;
     sitUp(o, w * up);
     const sway = Math.cos((Math.PI * b) / 2);
@@ -987,7 +994,7 @@ function moves(
 
   if (patty > 0.001) {
     // Pat-a-cake, sitting up and turned to the partner (+x): both paws tap
-    // his chest on beats 1, 3, 5, 7; a paw pats forward on 2, 4, 6, both on 8.
+    // her chest on beats 1, 3, 5, 7; a paw pats forward on 2, 4, 6, both on 8.
     const w = patty;
     sitUp(o, w * up);
     psi += 0.42 * w * up;
@@ -995,7 +1002,7 @@ function moves(
     const n = onBeat(b, 1, 0.3) + onBeat(b, 5, 0.3) + onBeat(b, 7, 0.3);
     const f = onBeat(b, 3, 0.3) + onBeat(b, 7, 0.3);
     // Ready: paws up in front of the chest, apart; a tap brings them
-    // together on the chest; a pat reaches out past his cheek to the partner.
+    // together on the chest; a pat reaches out past her cheek to the partner.
     headPoint(o, o[TURN] * 16, 66);
     const cx = onHead.x;
     const cy = onHead.y;
@@ -1102,6 +1109,44 @@ function moves(
     o[ff + PX] += 5 * w;
     tailTo(o, w * up, -42, -12, -4.0 - 0.5 * ledge, -0.09 + 0.05 * ledge, -1.4, 0.05, t * 1.2);
     tailWave(o, 0, 0, 0.3 * Math.sin(gt * 2.6) * w);
+  }
+
+  if (purr > 0.001) {
+    // Petted by a friend kneeling beside her (toward `look`): leaning into her
+    // hand, the head sinking a little under it as it lands each PURR_STROKE s
+    // and the back rising to meet it as it slides down, the front paws
+    // kneading, the tail up with its tip curling slowly (the ear flick is the
+    // body's). Eyes closed happily: the face.
+    const w = purr;
+    const dir = look ? clamp((lookX - o[HX]) / 50, -1, 1) : 1;
+    const ph = (gt % PURR_STROKE) / PURR_STROKE;
+    const pressed = smooth01(ph / 0.1) * (1 - smooth01((ph - 0.24) / 0.12));
+    const back = smooth01((ph - 0.26) / 0.14) * (1 - smooth01((ph - 0.66) / 0.16));
+    const settle = smooth01(gt / 0.7);
+    o[LEAN] += 0.065 * dir * full * w;
+    o[HX] += dir * (10 + 2 * back) * w;
+    o[HY] += (-5 + 5 * pressed + 2 * back) * w;
+    o[TILT] += dir * (0.13 + 0.05 * back - 0.04 * pressed) * w;
+    o[SQUISH] = lerp(o[SQUISH], 0.95, pressed * w);
+    o[EAR_OUT] += (0.12 + 0.35 * pressed) * w;
+    o[EAR_FLAT] = lerp(o[EAR_FLAT], 0.88, pressed * w);
+    // The back arches up under the stroke (the haunch most), chest following.
+    o[CY] -= 2 * back * full * w;
+    o[BY] -= 4.5 * back * full * w;
+    o[BRY] += 2 * back * full * w;
+    // Kneading: one paw then the other pressing down, toes spread on the push.
+    const a = gt * 5.4;
+    const k1 = Math.max(0, Math.sin(a));
+    const k2 = Math.max(0, -Math.sin(a));
+    o[fn + PY] -= 7 * k1 * up * settle * w;
+    o[ff + PY] -= 7 * k2 * up * settle * w;
+    o[fn + PX] += 2.5 * k1 * up * settle * w;
+    o[ff + PX] -= 2.5 * k2 * up * settle * w;
+    o[fn + BEANS] = lerp(o[fn + BEANS], 1, 0.6 * k1 * up * w);
+    o[ff + BEANS] = lerp(o[ff + BEANS], 1, 0.6 * k2 * up * w);
+    // The tail held up happily, its tip hooking over and opening again slowly, a soft sway.
+    const curl = 0.5 - 0.5 * Math.cos((gt * TAU) / 3.6);
+    tailTo(o, w * up * settle, -40, -16, -0.85, 0.08, 0.5 + 1.1 * curl, 0.12, t * 1.1);
   }
 
   if (psi !== 0) {
@@ -1360,6 +1405,12 @@ function idleFace(f: Float64Array, gesture: Gesture, gt: number): void {
       f[F_BLUSH] = 0.3;
       f[F_EAR_OUT] = -0.06;
       break;
+    case "purr":
+      // Blissful: eyes closed in a smile, a soft little open mouth, rosy.
+      style(f, F_HAPPY);
+      f[F_BLUSH] = 0.95;
+      f[F_OPEN_M] = 0.1 + 0.06 * Math.sin(gt * 2.4);
+      break;
   }
 }
 
@@ -1396,7 +1447,7 @@ export function faceTarget(f: Float64Array, mood: Mood, gesture: Gesture, gt: nu
   } else if (gesture === "reach") {
     f[F_ROUND] = Math.max(f[F_ROUND], 0.7);
     f[F_WIDE] = Math.max(f[F_WIDE], 0.06);
-  } else if (gesture !== "none" && gesture !== "stretch") {
+  } else if (gesture !== "none" && gesture !== "stretch" && known(gesture)) {
     idleFace(f, gesture, gt);
   }
   if (stretch > 0.01) {

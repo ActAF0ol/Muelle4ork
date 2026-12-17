@@ -17,8 +17,8 @@
 // allocates once the target exists.
 
 import {
-  DANCE_BPM, DANCE_PHRASE_BEATS, DANCES, HIGH_FIVE_SLAP, RPS_PAPER, RPS_REVEAL, RPS_SCISSORS,
-  type Gesture, type Motion,
+  CHEEK_KISS_AT, DANCE_BPM, DANCE_PHRASE_BEATS, DANCES, EMBRACE_BACK, EMBRACE_GAP, HIGH_FIVE_SLAP,
+  KISS_GAP, KISS_RECEIVER, PET_GAP, RPS_PAPER, RPS_REVEAL, RPS_SCISSORS, type Gesture, type Motion,
 } from "../types";
 
 export const POSE_BONES = [
@@ -34,6 +34,8 @@ export const BONE_INDEX = Object.fromEntries(POSE_BONES.map((b, i) => [b, i])) a
 /** Expressions a pose can ask for (VRM 1.0 preset names; the body maps them per model). */
 export const FACE = [
   "happy", "angry", "sad", "relaxed", "surprised", "aa", "ih", "ou", "ee", "oh", "blink", "blinkLeft", "blinkRight",
+  // Pink cheeks: the model's own expression if it has one, else the body paints them.
+  "blush",
 ] as const;
 export type FaceName = (typeof FACE)[number];
 const F = Object.fromEntries(FACE.map((f, i) => [f, i])) as Record<FaceName, number>;
@@ -1135,7 +1137,9 @@ function idleFace(p: PoseTarget, m: Motion): void {
 // ------------------------------------------------------ dances and games
 
 /** Danced or played with another companion: kept on the beat, eased in quickly. */
-const MOVES: ReadonlySet<Gesture> = new Set<Gesture>([...DANCES, "pattyCake", "rps", "highFive", "clap", "listen"]);
+const MOVES: ReadonlySet<Gesture> = new Set<Gesture>([
+  ...DANCES, "pattyCake", "rps", "highFive", "clap", "listen", "embrace", "cheekKiss", "petCat",
+]);
 const BEATS_PER_SECOND = DANCE_BPM / 60;
 const PHRASE = DANCE_PHRASE_BEATS;
 
@@ -1816,6 +1820,230 @@ function listen(p: PoseTarget, m: Motion, look: Look, k: number): void {
   p.soft = true;
 }
 
+// ------------------------------------------------------------ affection
+
+// Two windows draw two bodies, the raised one over the other. So the one in
+// front never reaches behind her partner, and the one behind keeps whatever
+// reaches the partner behind the partner's body.
+
+/** Seconds per stroke of "petCat": the cat's purr is timed to it. */
+const PET_STROKE = 1.1;
+
+/** Hips bone above the floor when standing, in heights. */
+function hipsHeight(P: Proportions): number {
+  return P.sole + LEG_REST * (P.thigh + P.shin) + P.hipDrop;
+}
+
+/** Which hand is nearer the partner: her left (0) when the partner is on screen right. */
+function nearHand(m: Motion, look: Look): 0 | 1 {
+  return m.facing > 0.05 ? 0 : m.facing < -0.05 ? 1 : look.side >= 0 ? 0 : 1;
+}
+
+/** The partner's head above her own (heights), from where she looks; 0 without a look. */
+function partnerRise(m: Motion, look: Look): number {
+  if (!m.look) return 0;
+  return clamp(Math.tan(clamp(look.height, -1.3, 1.3)) * Math.abs(look.side) * 0.6 - 0.19, -0.12, 0.12);
+}
+
+/** Scratch: a point beside her in her own frame: [lateral toward the partner, forward]. */
+const BESIDE = new Float64Array(2);
+
+/** The point `across` heights toward the partner on screen and `out` toward the viewer, in her frame. */
+function beside(facing: number, across: number, out: number): void {
+  const f = Math.abs(facing);
+  BESIDE[0] = across * Math.cos(f) - out * Math.sin(f);
+  BESIDE[1] = across * Math.sin(f) + out * Math.cos(f);
+}
+
+/**
+ * Leans her whole body `lean` toward her friend (on screen right for `dir` 1,
+ * turned toward her by `facing`): the near foot a `step` her way, the hips
+ * `shift` over, on her toes by `up`.
+ */
+function leanOver(p: PoseTarget, P: Proportions, facing: number, dir: number, step: number, shift: number, lean: number, up: number): void {
+  // Toward her friend in her own frame: across (x is her left, screen right
+  // when she faces the viewer) and forward.
+  const c = Math.cos(facing);
+  const s = Math.abs(Math.sin(facing));
+  const near = dir > 0 ? 0 : 1;
+  step2(near, step * c * dir, step * s, 0, 0.7 * up);
+  step2(near === 0 ? 1 : 0, 0, 0, 0, 0.7 * up);
+  footwork(p, P, 1, shift * c * dir, P.toe * 0.55 * Math.sin(0.7 * up), shift * s, 0, -0.5 * lean * c * dir);
+  add(p, "spine", 0.6 * lean * s, 0, -0.6 * lean * c * dir);
+  add(p, "chest", 0.4 * lean * s, 0, -0.4 * lean * c * dir);
+}
+
+function embrace(p: PoseTarget, m: Motion, look: Look, P: Proportions, k: number): void {
+  // A side hug. In front: her near hand on her friend's shoulder, her head
+  // leaning on her friend's. Behind: her near arm round her friend's waist,
+  // out of sight behind her. Both sway together, the same way on screen.
+  const t = m.gestureTime;
+  const near = nearHand(m, look);
+  const far: 0 | 1 = near === 0 ? 1 : 0;
+  const dir = near === 0 ? 1 : -1;
+  const back = m.variant === EMBRACE_BACK;
+  const rise = partnerRise(m, look);
+  const sway = Math.sin((t * TAU) / 2.8) * k;
+  const standing = m.base === "stand";
+  const shift = standing ? 0.02 * k : 0;
+  if (standing) {
+    step2(0, 0, 0, 0, 0);
+    step2(1, 0, 0, 0, 0);
+    footwork(p, P, 1, shift * dir + 0.01 * sway, -0.006 * k, 0, 0, (-0.03 * dir + 0.025 * sway) * k);
+  }
+  if (back) {
+    // Round her waist, the hand at the far side of her back.
+    beside(m.facing, EMBRACE_GAP * 0.95, -0.075);
+    reachArm(p, near, "hips", mix(0.1, BESIDE[0] - shift, k), mix(-0.03, 0.07, k), mix(0.04, BESIDE[1], k), 0.6, -0.2, -1, 0.3);
+    p.curl[near] = 0.35;
+    add(p, near === 0 ? "leftShoulder" : "rightShoulder", 0, 0, -0.05 * dir * k);
+  } else {
+    // Her hand up on her friend's near shoulder, the elbow down between them,
+    // the hand bent over the top of it; on a taller friend's upper arm.
+    beside(m.facing, EMBRACE_GAP * 0.5 + 0.4 * Math.max(0, rise), 0);
+    const y = 0.21 + Math.min(rise, 0.035);
+    reachArm(p, near, "hips", mix(0.1, BESIDE[0] - shift, k), mix(-0.03, y, k), mix(0.04, BESIDE[1], k), 0.4, -1, 0.5, 1.6 * k);
+    wrist(p, near, 0, 0, -1.3 * k);
+    p.curl[near] = 0.45;
+  }
+  // The other hand relaxed by her side, a little forward.
+  reachArm(p, far, "hips", 0.12, -0.05, 0.07, 1, -0.2, -0.3, 0.3);
+  p.curl[far] = 0.4;
+  add(p, "spine", 0.02 * k, 0.05 * dir * k, -0.05 * dir * k + 0.02 * sway);
+  add(p, "chest", 0, 0.04 * dir * k, -0.03 * dir * k);
+  // Heads together: tilted in, turned back to the viewer; the shorter one
+  // tilts less, so her head never covers her friend's face.
+  const tiltIn = back ? 0.13 - 0.9 * Math.max(0, -rise) : 0.2 - 1.6 * Math.max(0, rise);
+  add(p, "neck", 0, -0.12 * dir * k, -0.5 * tiltIn * dir * k);
+  add(p, "head", 0.04 * k, -0.18 * dir * k, (-tiltIn * dir + 0.03 * sway) * k);
+  p.headTrack = 0.15;
+}
+
+function cheekKiss(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
+  // The giver rises on her toes, leans in and pecks her friend's cheek at
+  // CHEEK_KISS_AT, then steps back with a giggle; the receiver offers her
+  // cheek, blushes and puts her hand to it. Done by 2.4 s.
+  const t = m.gestureTime;
+  const near = nearHand(m, look);
+  const far: 0 | 1 = near === 0 ? 1 : 0;
+  const dir = near === 0 ? 1 : -1;
+  const A = CHEEK_KISS_AT;
+  const standing = m.base === "stand";
+  if (m.variant === KISS_RECEIVER) {
+    const offer = between(t, 0.15, A - 0.15) * (1 - between(t, A + 0.35, A + 0.9));
+    const shy = between(t, A, A + 0.3) * (1 - between(t, 1.9, 2.35));
+    // Bending down a little to a shorter friend.
+    const stoop = Math.max(0, -partnerRise(m, look)) * offer;
+    if (standing) leanOver(p, P, m.facing, dir, 0, 0.012 * offer + 0.2 * stoop, 0.03 * offer + 1.5 * stoop, 0);
+    if (standing) dip(p, 4 * stoop);
+    // Her cheek turned to her friend; then her hand to it, shoulders up.
+    add(p, "neck", 0, -0.12 * dir * offer, (0.04 * offer - stoop) * dir);
+    add(p, "head", -0.03 * offer + 0.06 * shy, (-0.22 * offer - 0.1 * shy) * dir, (0.08 * offer - 2 * stoop - 0.1 * shy) * dir);
+    if (t > A + 0.35 && t < 2.05) {
+      reachArm(p, near, "head", 0.075, -0.035, 0.035, 0.6, -1, 0.3, 0.8);
+      p.curl[near] = 0.3;
+    }
+    add(p, "leftShoulder", 0, 0, 0.05 * shy);
+    add(p, "rightShoulder", 0, 0, -0.05 * shy);
+    if (standing) dip(p, 0.06 * accent(t, A + 0.15, 0.12));
+    p.headTrack = 0.25 * (1 - offer);
+    return;
+  }
+  const lean = between(t, 0.08, A - 0.14) * (1 - between(t, A + 0.18, A + 0.65));
+  const peck = accent(t, A, 0.1);
+  const giggle = between(t, A + 0.3, A + 0.55) * (1 - between(t, 1.85, 2.3));
+  const away = between(t, A + 0.2, A + 0.6) * (1 - between(t, 1.7, 2.3));
+  const rise = partnerRise(m, look);
+  // A small step in, then over onto her toes: far enough for KISS_GAP.
+  const step = Math.max(0, KISS_GAP - 0.22);
+  if (standing) leanOver(p, P, m.facing, dir, step * lean, (0.6 * step + 0.01) * lean - 0.015 * away, 0.16 * lean + 0.02 * peck, lean);
+  else add(p, "spine", 0.06 * lean, 0, -0.14 * dir * lean);
+  // Turned in and leaning down to her friend's cheek (lower if she is
+  // shorter); up to a taller friend's, chin up.
+  add(p, "spine", (0.04 - 0.8 * rise) * lean, 0.16 * dir * lean, 0);
+  add(p, "neck", (0.02 - 0.8 * Math.max(0, rise)) * lean, 0.12 * dir * lean, -0.05 * dir * lean);
+  add(p, "head", (0.06 - 1.2 * rise) * lean + 0.03 * peck, 0.22 * dir * lean, -0.1 * dir * lean);
+  // Hands together in front as she leans in; then a giggle behind one; by
+  // her sides again at the end.
+  const hold = 1 - between(t, 1.95, 2.4);
+  for (const side of SIDES) reachArm(p, side, "hips", mix(0.1, 0.03, hold), mix(-0.05, 0.05, hold), mix(0.03, 0.12, hold), 0.6, -1, 0, 0.6 * hold);
+  p.curl.fill(0.4);
+  if (t > A + 0.3 && t < 1.9) {
+    reachArm(p, far, "head", 0.035, -0.085, 0.085, 0.4, -1, 0.5, 0.5);
+    p.curl[far] = 0.55;
+  }
+  add(p, "leftShoulder", 0, 0, 0.05 * giggle);
+  add(p, "rightShoulder", 0, 0, -0.05 * giggle);
+  add(p, "head", 0.05 * giggle, 0, 0.05 * dir * giggle * Math.sin(t * 9));
+  if (standing) dip(p, 0.05 * giggle * (0.5 + 0.5 * Math.sin(t * 18)));
+  p.headTrack = 0.2;
+}
+
+/** Scratch: where her knuckles are on a stroke, [toward the cat, up], in heights from her centre and the floor. */
+const STROKE = new Float64Array(2);
+
+/** A point on the quadratic curve from (ax, ay) through control (cx, cy) to (bx, by), into STROKE. */
+function curve(u: number, ax: number, ay: number, cx: number, cy: number, bx: number, by: number): void {
+  const v = 1 - u;
+  STROKE[0] = v * v * ax + 2 * u * v * cx + u * u * bx;
+  STROKE[1] = v * v * ay + 2 * u * v * cy + u * u * by;
+}
+
+/**
+ * One stroke, `u` 0 … 1 (PET_STROKE seconds; the cat's purr follows it),
+ * for the cat PET_GAP away: down onto the top of Kuro's head, round the side of
+ * it on her side (never over Kuro's face) to Kuro's nape, then up and over again.
+ */
+function strokeAt(u: number): void {
+  if (u < 0.27) {
+    const a = smooth(u / 0.27);
+    STROKE[0] = mix(0.31, 0.3, a);
+    STROKE[1] = mix(0.405, 0.36, a);
+  } else if (u < 0.73) {
+    curve(smooth((u - 0.27) / 0.46), 0.3, 0.36, 0.15, 0.37, 0.15, 0.21);
+  } else {
+    curve(smooth((u - 0.73) / 0.27), 0.15, 0.21, 0.14, 0.45, 0.31, 0.405);
+  }
+}
+
+function petCat(p: PoseTarget, m: Motion, look: Look, P: Proportions, k: number): void {
+  // Down on her near knee beside the cat, the far foot forward (so no knee
+  // ever covers Kuro's face), the near hand stroking from the top of Kuro's head to
+  // Kuro's nape every PET_STROKE seconds, the other hand on her raised knee.
+  const t = m.gestureTime;
+  const near = nearHand(m, look);
+  const far: 0 | 1 = near === 0 ? 1 : 0;
+  const dir = near === 0 ? 1 : -1;
+  const standing = m.base === "stand";
+  const hips = hipsHeight(P);
+  // The kneeling thigh nearly upright, its knee just off the floor.
+  const low = standing ? hips - (P.hipDrop + P.thigh * 0.97 + 0.045) : 0;
+  if (standing) {
+    step2(near, 0.01 * dir, -P.shin * 0.95, -0.045, 1.3);
+    step2(far, -0.025 * dir, 0.11, 0, 0);
+    footwork(p, P, k, 0.015 * dir, -low, 0.01, 0, -0.03 * dir);
+  }
+  const u = (t % PET_STROKE) / PET_STROKE;
+  strokeAt(u);
+  // The wrist above the knuckles, a little short of them on top of Kuro's head,
+  // straight above them down the side of it.
+  const down = between(u, 0.3, 0.6) * (1 - between(u, 0.75, 0.95));
+  beside(m.facing, STROKE[0] + PET_GAP - 0.32 - mix(0.02, 0.0, down), 0.02);
+  const y = STROKE[1] + mix(0.03, 0.04, down) - (hips - low * k);
+  reachArm(p, near, "hips", mix(0.12, BESIDE[0] - 0.015 * k, k), mix(-0.03, y, k), mix(0.08, BESIDE[1], k), 0.8, 0.2, -0.4, mix(1.2, 0.6, down));
+  p.curl[near] = 0.15;
+  p.spread[near] = 0.12;
+  // The other hand on her raised knee.
+  if (standing) reachArm(p, far, "leftUpperLeg", 0.01, -0.85 * P.thigh, 0.045, 1, 0.1, 0.4, 0.8);
+  else reachArm(p, far, "hips", 0.1, -0.02, 0.12, 1, -0.2, 0.2, 0.5);
+  p.curl[far] = 0.45;
+  // Leaning into the stroke as it goes down Kuro's side.
+  add(p, "spine", (0.18 + 0.1 * down) * k, 0.1 * dir * k, -(0.08 + 0.2 * down) * dir * k);
+  add(p, "chest", 0.06 * k, 0.05 * dir * k, -0.04 * dir * k);
+  add(p, "head", -0.06 * k, 0, (-0.12 * dir + 0.03 * Math.sin((t * TAU) / PET_STROKE)) * k);
+  p.headTrack = 0.45;
+}
+
 function moves(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
   if (m.base !== "stand" && m.base !== "sit" && m.base !== "floorSit") return;
   const t = m.gestureTime;
@@ -1860,6 +2088,18 @@ function moves(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
     case "listen":
       listen(p, m, look, smooth(t / 0.6));
       p.follow = 7;
+      break;
+    case "embrace":
+      embrace(p, m, look, P, smooth(t / 0.8));
+      p.follow = 6;
+      break;
+    case "cheekKiss":
+      cheekKiss(p, m, look, P);
+      p.follow = 10;
+      break;
+    case "petCat":
+      petCat(p, m, look, P, smooth(t / 0.7));
+      p.follow = 8;
       break;
     default:
       break;
@@ -1921,6 +2161,35 @@ function moveFace(p: PoseTarget, m: Motion): void {
     case "listen":
       e[F.relaxed] = Math.max(e[F.relaxed], 0.35 * smooth(t / 0.6));
       e[F.happy] = Math.max(e[F.happy], 0.2 * smooth(t / 0.6));
+      break;
+    case "embrace":
+      // Eyes closed in a smile.
+      e[F.happy] = Math.max(e[F.happy], 0.9 * smooth(t / 0.8));
+      e[F.relaxed] = Math.max(e[F.relaxed], 0.2 * smooth(t / 0.8));
+      break;
+    case "cheekKiss": {
+      const A = CHEEK_KISS_AT;
+      if (m.variant === KISS_RECEIVER) {
+        const surprise = accent(t, A + 0.12, 0.18);
+        const after = between(t, A + 0.2, A + 0.45);
+        e[F.relaxed] = Math.max(e[F.relaxed], 0.35 * smooth(t / 0.4) * (1 - after));
+        e[F.surprised] = Math.max(e[F.surprised], 0.45 * surprise);
+        e[F.happy] = Math.max(e[F.happy], 0.75 * after);
+        e[F.blush] = Math.max(e[F.blush], between(t, A - 0.02, A + 0.25) * (1 - between(t, 2.0, 2.4)));
+      } else {
+        const close = between(t, A - 0.3, A - 0.12) * (1 - between(t, A + 0.12, A + 0.3));
+        const giggle = between(t, A + 0.3, A + 0.5) * (1 - between(t, 1.9, 2.3));
+        e[F.happy] = Math.max(e[F.happy], 0.45 * smooth(t / 0.3) * (1 - close), 0.95 * giggle);
+        e[F.blink] = Math.max(e[F.blink], 0.9 * close);
+        e[F.ou] = Math.max(e[F.ou], 0.45 * close);
+        e[F.ih] = Math.max(e[F.ih], 0.3 * giggle * (0.5 + 0.5 * Math.sin(t * 18)));
+        e[F.blush] = Math.max(e[F.blush], 0.4 * giggle);
+      }
+      break;
+    }
+    case "petCat":
+      e[F.happy] = Math.max(e[F.happy], 0.55 * smooth(t / 0.7));
+      e[F.relaxed] = Math.max(e[F.relaxed], 0.3 * smooth(t / 0.7));
       break;
     default:
       // The other dances: bright and happy, singing a little now and then.

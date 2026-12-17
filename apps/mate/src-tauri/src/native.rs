@@ -27,16 +27,17 @@ use windows::{
             WindowsAndMessaging::{
                 AllowSetForegroundWindow, AppendMenuW, ChangeWindowMessageFilterEx,
                 CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-                GWL_EXSTYLE, GetForegroundWindow, GetMessageW, GetWindowLongW,
-                GetWindowThreadProcessId, HMENU, HWND_MESSAGE, HWND_TOPMOST, IsWindow,
-                IsWindowVisible, MA_NOACTIVATE, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG,
-                MSGFLT_ALLOW, PostMessageW, RegisterClassW, RegisterWindowMessageW, STYLESTRUCT,
-                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-                SWP_NOZORDER, SetForegroundWindow, SetWindowLongW, SetWindowPos, TPM_NONOTIFY,
-                TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_EX_STYLE, WINDOW_STYLE,
-                WINDOWPOS, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_MOUSEACTIVATE,
-                WM_NCDESTROY, WM_NULL, WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WNDCLASSW,
-                WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+                GW_HWNDFIRST, GW_HWNDNEXT, GWL_EXSTYLE, GetForegroundWindow, GetMessageW,
+                GetWindow, GetWindowLongW, GetWindowThreadProcessId, HMENU, HWND_MESSAGE,
+                HWND_TOPMOST, IsWindow, IsWindowVisible, MA_NOACTIVATE, MF_GRAYED, MF_POPUP,
+                MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW, RegisterClassW,
+                RegisterWindowMessageW, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongW,
+                SetWindowPos, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
+                WINDOW_EX_STYLE, WINDOW_STYLE, WINDOWPOS, WM_ACTIVATE, WM_APP, WM_CLOSE,
+                WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_NULL, WM_STYLECHANGING,
+                WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -45,7 +46,7 @@ use windows::{
 
 use crate::{
     desktop,
-    menu::{self, Step},
+    menu::{self, PlayEntry, Step},
 };
 
 /// Named per Windows session, like the Dock's own objects.
@@ -270,9 +271,8 @@ pub fn open_menu(index: usize, x: i32, y: i32) {
 }
 
 /// The popup menu with every entry of `menu::MENU`, its submenus attached
-/// (destroying it destroys them). "Play together" is greyed out unless
-/// `play`.
-fn build_menu(spanish: bool, play: bool) -> Option<HMENU> {
+/// (destroying it destroys them), and "Play together" made for `company`.
+fn build_menu(spanish: bool, company: &menu::Company) -> Option<HMENU> {
     // SAFETY: Creates menus owned by the caller; the strings live through
     // each call, and a submenu that cannot be attached is destroyed.
     unsafe {
@@ -284,13 +284,8 @@ fn build_menu(spanish: bool, play: bool) -> Option<HMENU> {
             let menu = open.last().copied().unwrap_or(popup);
             match step {
                 Step::Item(id, item) => {
-                    let flags = if menu::needs_company(item.choice) && !play {
-                        MF_STRING | MF_GRAYED
-                    } else {
-                        MF_STRING
-                    };
                     let label = if spanish { item.spanish } else { item.english };
-                    let _ = AppendMenuW(menu, flags, id, &HSTRING::from(label));
+                    let _ = AppendMenuW(menu, MF_STRING, id, &HSTRING::from(label));
                 }
                 Step::Separator => {
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -306,16 +301,30 @@ fn build_menu(spanish: bool, play: bool) -> Option<HMENU> {
                     } else {
                         submenu.english
                     };
-                    if AppendMenuW(
-                        parent,
-                        MF_STRING | MF_POPUP,
-                        sub.0 as usize,
-                        &HSTRING::from(label),
-                    )
-                    .is_err()
-                    {
-                        let _ = DestroyMenu(sub);
+                    attach(parent, sub, label, false);
+                }
+                Step::Together(labels) => {
+                    let together = menu::together(labels, company, spanish);
+                    let Ok(sub) = CreatePopupMenu() else {
+                        return;
+                    };
+                    for partner in &together.partners {
+                        let Ok(games) = CreatePopupMenu() else {
+                            continue;
+                        };
+                        for entry in &partner.entries {
+                            let _ = match entry {
+                                PlayEntry::Item { id, label } => {
+                                    AppendMenuW(games, MF_STRING, *id, &HSTRING::from(*label))
+                                }
+                                PlayEntry::Separator => {
+                                    AppendMenuW(games, MF_SEPARATOR, 0, PCWSTR::null())
+                                }
+                            };
+                        }
+                        attach(sub, games, &partner.label, partner.greyed);
                     }
+                    attach(menu, sub, together.label, together.greyed);
                 }
             }
         });
@@ -323,11 +332,31 @@ fn build_menu(spanish: bool, play: bool) -> Option<HMENU> {
     }
 }
 
+/// Hangs submenu `sub` on `parent` under `label` (greyed: it does not
+/// open), or destroys it.
+///
+/// # Safety
+/// Both must be menus of the caller's, `sub` attached nowhere else.
+unsafe fn attach(parent: HMENU, sub: HMENU, label: &str, greyed: bool) {
+    let flags = if greyed {
+        MF_STRING | MF_POPUP | MF_GRAYED
+    } else {
+        MF_STRING | MF_POPUP
+    };
+    // SAFETY: As the caller promises; a submenu left unattached is ours to
+    // destroy.
+    unsafe {
+        if AppendMenuW(parent, flags, sub.0 as usize, &HSTRING::from(label)).is_err() {
+            let _ = DestroyMenu(sub);
+        }
+    }
+}
+
 fn show_menu(app: &AppHandle, owner: HWND, index: usize, at: (i32, i32)) {
     let spanish = crate::app::spanish(app);
-    let play = crate::app::can_play(app, index);
+    let company = crate::app::company(app, index);
     apply_theme(!muelle_shell::system::uses_light_theme());
-    let Some(popup) = build_menu(spanish, play) else {
+    let Some(popup) = build_menu(spanish, &company) else {
         return;
     };
     // SAFETY: The menu is ours and destroyed before returning. As for the
@@ -555,6 +584,63 @@ pub fn place(window: isize, x: i32, y: i32, width: i32, height: i32, first: bool
                 flags | SWP_NOZORDER,
             )
         };
+    }
+}
+
+/// Puts companion `window` in front of the other companions' windows
+/// (`others`) without activating it: just above the highest of them that is
+/// above it, so it stays where it was among other programs' windows, and
+/// stays always-on-top. Nothing moves when it is in front already. Called
+/// on the windows' thread.
+pub fn raise(window: isize, others: &[isize]) {
+    /// A safety cap on the walk, in case the z-order changes while it runs;
+    /// the walk normally stops within the few always-on-top windows.
+    const LOOK: usize = 4096;
+    let window = HWND(window as *mut _);
+    // SAFETY: Reads the z-order and window styles, and reorders our own
+    // window; a window gone meanwhile only makes a call fail.
+    unsafe {
+        // Walk down from the top of her band (always-on-top) and stop at the
+        // first companion window: if that is her own, she is in front already.
+        let Ok(mut at) = GetWindow(window, GW_HWNDFIRST) else {
+            return;
+        };
+        let mut above: Option<HWND> = None;
+        let mut highest = None;
+        for _ in 0..LOOK {
+            if at.is_invalid() || at == window {
+                break;
+            }
+            if others.contains(&(at.0 as isize)) {
+                highest = Some(at);
+                break;
+            }
+            above = Some(at);
+            let Ok(next) = GetWindow(at, GW_HWNDNEXT) else {
+                break;
+            };
+            at = next;
+        }
+        if highest.is_none() {
+            return;
+        }
+        // Below the window above that companion; at the very top when there
+        // is none (or it is not always-on-top, which would take that away).
+        let after = match above {
+            Some(above) if (GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0 => {
+                above
+            }
+            _ => HWND_TOPMOST,
+        };
+        let _ = SetWindowPos(
+            window,
+            Some(after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER,
+        );
     }
 }
 

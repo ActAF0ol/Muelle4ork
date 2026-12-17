@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { chatter as C } from "./support/chatter-load.mjs";
 
-const { Chatter, FACTS, CHATS, chatScript, chatScriptAt, gameLine, degrees, band } = C;
+const { Chatter, FACTS, CHATS, TABLES, REACTION_LINES, chatScript, chatScriptAt, gameLine, reactLine, reactLineAt, pacing, degrees, band } = C;
 
 /** A small seeded generator (mulberry32). */
 function seeded(seed) {
@@ -61,6 +61,9 @@ function average(f, seeds = [1, 2, 3, 4]) {
 }
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+/** The waits that slide with chattiness: `quiet` at 0, `chatty` at 1 (the same curve as chatter.ts). */
+const slide = (c, quiet, chatty) => quiet * (chatty / quiet) ** (c ** 1.2);
+const texts = (lines) => new Set(lines.map((l) => l[0]));
 const CAT_SOUND = /nya|mrr|purr|mew|meow|paw/i;
 
 // ------------------------------------------------------------------ tables
@@ -94,25 +97,47 @@ test("temperatures show the user's unit, rounded; warmth bands convert °F to °
 
 // ------------------------------------------------------------------ schedule
 
-test("rates: chattiness 0, 0.35 and 1 over 8 hours land in sensible ranges; two together talk half as much each", () => {
-  const rate = (chattiness, company) =>
+test("pacing: about 20 minutes at chattiness 0, 3 to 4 at 0.5, every 15 to 30 s at 1; two together talk half as much each", () => {
+  // The curve itself.
+  const [p0, p5, p1] = [pacing(0), pacing(0.5), pacing(1)];
+  assert.equal(Math.round(p0.mean), 1200);
+  assert.ok(p5.mean >= 180 && p5.mean <= 240, `0.5: mean ${p5.mean}`);
+  assert.ok(p1.mean >= 15 && p1.mean <= 30, `1: mean ${p1.mean}`);
+  assert.equal(Math.round(p0.after), 90);
+  assert.ok(p1.after >= 6 && p1.after <= 8, `1: ${p1.after} s after a bubble`);
+  assert.ok(p0.start >= 120 && p1.start <= 15, `quiet start ${p0.start} … ${p1.start}`);
+  assert.deepEqual(pacing(NaN), pacing(0.35), "not a number: the default");
+  for (let c = 0.05; c <= 1; c += 0.05) assert.ok(pacing(c).mean < pacing(c - 0.05).mean && pacing(c).after <= pacing(c - 0.05).after);
+
+  // What it gives over a working day.
+  const counted = (chattiness, company) =>
     average((seed) => simulate({ seed, over: () => ({ settings: settings(chattiness), company }) }).length);
-  const quiet = rate(0, 1);
-  const normal = rate(0.35, 1);
-  const chatty = rate(1, 1);
-  // Means: 20 min, ~14 min, 3 min (plus the 90 s after each bubble).
-  assert.ok(quiet >= 14 && quiet <= 34, `chattiness 0: ${quiet} in 8 h`);
-  assert.ok(normal >= 22 && normal <= 48, `chattiness 0.35: ${normal} in 8 h`);
-  assert.ok(chatty >= 110 && chatty <= 190, `chattiness 1: ${chatty} in 8 h`);
-  assert.ok(quiet < normal && normal < chatty);
+  const quiet = counted(0, 1);
+  const middle = counted(0.5, 1);
+  const chatty = counted(1, 1);
+  const every = (n) => (8 * 3600) / n;
+  assert.ok(every(quiet) >= 15 * 60 && every(quiet) <= 30 * 60, `chattiness 0: ${quiet} in 8 h, every ${every(quiet)} s`);
+  assert.ok(every(middle) >= 2.5 * 60 && every(middle) <= 4.5 * 60, `chattiness 0.5: ${middle} in 8 h, every ${every(middle)} s`);
+  assert.ok(every(chatty) >= 15 && every(chatty) <= 30, `chattiness 1: ${chatty} in 8 h, every ${every(chatty)} s`);
   for (const [c, alone] of [
     [0, quiet],
-    [0.35, normal],
+    [0.5, middle],
     [1, chatty],
   ]) {
-    const together = rate(c, 2);
+    const together = counted(c, 2);
     const ratio = together / alone;
     assert.ok(ratio > 0.38 && ratio < 0.65, `chattiness ${c}: ${together} with company 2 vs ${alone} alone`);
+  }
+});
+
+test("at the chattiest, bubbles still keep about 7 s apart and nothing starts while another is up", () => {
+  for (let seed = 1; seed <= 3; seed++) {
+    const remarks = simulate({ seed, hours: 2, over: () => ({ settings: settings(1) }) });
+    for (let i = 1; i < remarks.length; i++) {
+      const before = remarks[i - 1];
+      const gap = remarks[i].t - (before.t + before.remark.seconds);
+      assert.ok(gap >= 6.9, `seed ${seed}: ${gap.toFixed(1)} s between bubbles at ${before.t} and ${remarks[i].t}`);
+    }
   }
 });
 
@@ -141,59 +166,101 @@ test("never a remark while talk is off, she can't speak, the user types or is aw
   assert.ok(simulate({ seed: 7, hours: 2, over: () => ({ settings: settings(1), idle: 30 }) }).length > 0);
 });
 
-test("not in the first two minutes, later for the next companions", () => {
+test("a quiet start: two minutes at chattiness 0, a few seconds at 1, a little later for the next companions", () => {
   for (let seed = 1; seed <= 12; seed++) {
-    const lowBattery = () => ({ settings: settings(1), context: { app: "code", weather: null, battery: { percent: 5, charging: false } } });
-    const [first] = simulate({ seed, hours: 0.25, over: lowBattery });
-    assert.ok(first && first.t >= 120, `seed ${seed}: first remark at ${first?.t}`);
-    const [second] = simulate({ seed, hours: 0.25, index: 1, over: lowBattery });
-    assert.ok(second && second.t >= 165, `seed ${seed}, second companion: first remark at ${second?.t}`);
+    for (const c of [0, 1]) {
+      const lowBattery = () => ({ settings: settings(c), context: { app: "code", weather: null, battery: { percent: 5, charging: false } } });
+      const { start, stagger } = pacing(c);
+      const [first] = simulate({ seed, hours: 0.25, over: lowBattery });
+      assert.ok(first && first.t >= start && first.t <= start + 2, `seed ${seed}, chattiness ${c}: first remark at ${first?.t}`);
+      const [second] = simulate({ seed, hours: 0.25, index: 1, over: lowBattery });
+      assert.ok(second && second.t >= start + stagger, `seed ${seed}, chattiness ${c}, second companion: first remark at ${second?.t}`);
+    }
+    // At the chattiest she starts talking within the first minute, even with nothing special to say.
+    const [early] = simulate({ seed, hours: 0.25, over: () => ({ settings: settings(1) }) });
+    assert.ok(early && early.t < 60, `seed ${seed}: first remark at ${early?.t}`);
   }
 });
 
-test("never within 90 s after another bubble (spoke) or after her own remark", () => {
+test("never too soon after another bubble (spoke) or her own remark: 90 s at chattiness 0 … 7 s at 1", () => {
+  for (const c of [0, 0.35, 1]) {
+    const after = pacing(c).after;
+    for (let seed = 1; seed <= 3; seed++) {
+      const rand = seeded(100 + seed);
+      const spoken = [];
+      const remarks = simulate({
+        seed,
+        hours: c === 1 ? 2 : 6,
+        over: () => ({ settings: settings(c), context: { app: null, weather: null, battery: { percent: 15, charging: false } } }),
+        each: (t, chatter) => {
+          if (rand() < 1 / 120) {
+            chatter.spoke(t);
+            spoken.push(t);
+          }
+        },
+      });
+      assert.ok(remarks.length > 10 && spoken.length > 20, `${remarks.length} remarks, ${spoken.length} other bubbles`);
+      for (const { t } of remarks) {
+        const near = spoken.find((s) => s <= t && t < s + after);
+        assert.equal(near, undefined, `chattiness ${c}, seed ${seed}: a remark at ${t}, ${t - near} s after another bubble`);
+      }
+      for (let i = 1; i < remarks.length; i++) {
+        const before = remarks[i - 1];
+        assert.ok(remarks[i].t >= before.t + before.remark.seconds + after, `chattiness ${c}, seed ${seed}: remarks at ${before.t} and ${remarks[i].t}`);
+      }
+    }
+  }
+});
+
+test("not until a few seconds after the typing stops", () => {
   for (let seed = 1; seed <= 4; seed++) {
-    const rand = seeded(100 + seed);
-    const spoken = [];
-    const remarks = simulate({
-      seed,
-      hours: 6,
-      over: () => ({ settings: settings(1), context: { app: null, weather: null, battery: { percent: 15, charging: false } } }),
-      each: (t, chatter) => {
-        if (rand() < 1 / 120) {
-          chatter.spoke(t);
-          spoken.push(t);
-        }
-      },
-    });
-    assert.ok(remarks.length > 40 && spoken.length > 40);
-    for (const { t } of remarks) {
-      const near = spoken.find((s) => s <= t && t < s + 90);
-      assert.equal(near, undefined, `seed ${seed}: a remark at ${t}, ${t - near} s after another bubble`);
-    }
-    for (let i = 1; i < remarks.length; i++) {
-      const before = remarks[i - 1];
-      assert.ok(remarks[i].t >= before.t + before.remark.seconds + 90, `seed ${seed}: remarks at ${before.t} and ${remarks[i].t}`);
-    }
+    // Types for 20 s every minute.
+    const typingAt = (t) => t % 60 < 20;
+    const remarks = simulate({ seed, hours: 2, over: (t) => ({ settings: settings(1), typing: typingAt(t) }) });
+    assert.ok(remarks.length > 20, `${remarks.length} remarks`);
+    // The last second typed is 19: not before 6 s after it.
+    for (const { t } of remarks) assert.ok(t % 60 >= 25, `seed ${seed}: a remark ${(t % 60) - 19} s after the last typing`);
   }
 });
 
-test("no exact line twice in a row, and no fact again before every fact was said", () => {
+test("no exact line twice in a row, no fact again before every fact was said, and a long while before any line comes back", () => {
   for (const kind of ["vrm", "cat"]) {
-    const remarks = simulate({ seed: 11, kind, hours: 24, over: () => ({ settings: settings(1) }) });
+    const remarks = simulate({ seed: 11, kind, hours: 16, over: () => ({ settings: settings(1) }) });
     for (let i = 1; i < remarks.length; i++) {
       const a = remarks[i - 1].remark;
       const b = remarks[i].remark;
       assert.notEqual(`${a.text}|${a.detail}`, `${b.text}|${b.detail}`, `${kind}: "${b.text}" twice in a row`);
     }
     const facts = remarks.filter((r) => r.remark.topic === "fact").map((r) => r.remark.detail);
-    assert.ok(facts.length > FACTS.length, `${kind}: ${facts.length} facts in a day`);
+    assert.ok(facts.length > FACTS.length, `${kind}: ${facts.length} facts`);
     assert.equal(new Set(facts.slice(0, FACTS.length)).size, FACTS.length, `${kind}: every fact once before any comes again`);
     assert.ok(facts.every((f) => FACTS.includes(f)));
+    // At the chattiest, the same remark doesn't come back within the next 60 (about 25 minutes).
+    const said = new Map();
+    remarks.forEach(({ remark }, i) => {
+      const key = remark.topic === "fact" ? remark.detail : `${remark.text}|${remark.detail}`;
+      if (said.has(key)) assert.ok(i - said.get(key) >= 60, `${kind}: "${key}" again after ${i - said.get(key)} remarks`);
+      said.set(key, i);
+    });
   }
 });
 
-test("facts most; never the same topic twice in a row while another one is ready", () => {
+test("two companions out together don't tell the same facts for a good long while", () => {
+  for (const minute of [0, 17, 42]) {
+    const start = new Date(2026, 11, 16, 9, minute, 0);
+    const facts = [0, 1].map((index) =>
+      simulate({ seed: 3 + index, index, start, hours: 8, kind: index ? "cat" : "vrm", over: () => ({ settings: settings(1), company: 2 }) })
+        .filter((r) => r.remark.topic === "fact")
+        .map((r) => r.remark.detail),
+    );
+    assert.ok(facts[0].length >= 60 && facts[1].length >= 60, `${facts[0].length} and ${facts[1].length} facts`);
+    const first = new Set(facts[0].slice(0, 60));
+    const shared = facts[1].slice(0, 60).filter((f) => first.has(f));
+    assert.equal(shared.length, 0, `from ${minute}: ${shared.length} of their first 60 facts shared`);
+  }
+});
+
+test("facts most at the usual setting; never the same topic twice in a row", () => {
   const weather = { temperature: 12, unit: "C", condition: "cloudy", day: true, high: 15, low: 8 };
   const remarks = simulate({
     seed: 5,
@@ -202,24 +269,25 @@ test("facts most; never the same topic twice in a row while another one is ready
       settings: settings(0.35),
       // The sky changes every hour, so the weather is often news.
       context: { app: null, weather: { ...weather, condition: ["cloudy", "rain", "clear", "snow"][Math.floor(t / 3600) % 4] }, battery: null },
+      others: [{ kind: "cat", name: "Kuro" }],
     }),
   });
   const count = (topic) => remarks.filter((r) => r.remark.topic === topic).length;
-  assert.ok(count("fact") > remarks.length / 2, `${count("fact")} facts of ${remarks.length}`);
-  assert.ok(count("weather") > 0 && count("greeting") > 0);
+  for (const topic of ["comment", "weather", "time", "greeting"]) assert.ok(count("fact") > count(topic), `${count("fact")} facts, ${count(topic)} ${topic}`);
+  assert.ok(count("weather") > 0 && count("greeting") > 0 && count("comment") > 0);
   for (let i = 1; i < remarks.length; i++) {
     const [a, b] = [remarks[i - 1].remark.topic, remarks[i].remark.topic];
-    // Facts may follow facts when nothing else is ready; the others never repeat back to back.
-    if (b !== "fact") assert.notEqual(a, b, `two ${b} remarks in a row`);
+    assert.notEqual(a, b, `two ${b} remarks in a row at ${remarks[i].t}`);
   }
   const weathers = remarks.filter((r) => r.remark.topic === "weather");
-  for (let i = 1; i < weathers.length; i++) assert.ok(weathers[i].t - weathers[i - 1].t >= 45 * 60, "weather at most every 45 minutes");
+  const wait = slide(0.35, 45 * 60, 5 * 60);
+  for (let i = 1; i < weathers.length; i++) assert.ok(weathers[i].t - weathers[i - 1].t >= wait, `the weather again after ${weathers[i].t - weathers[i - 1].t} s`);
 });
 
-test("after a fact, the next remark is about something else when something else is ready", () => {
+test("when the sky changes, the news (with the temperature) comes within a few remarks", () => {
   const skies = ["cloudy", "rain", "clear", "snow"];
   for (let seed = 1; seed <= 4; seed++) {
-    // The sky changes every 50 minutes, so the weather is news again each time.
+    // The sky changes every 50 minutes.
     const remarks = simulate({
       seed,
       hours: 10,
@@ -229,23 +297,40 @@ test("after a fact, the next remark is about something else when something else 
         context: { app: null, weather: { temperature: 12, unit: "C", condition: skies[Math.floor(t / 3000) % 4], day: true, high: null, low: null }, battery: null },
       }),
     });
+    const reports = remarks.filter((r) => r.remark.topic === "weather" && r.remark.text.includes("°"));
     for (let k = 1; k < 12; k++) {
-      // Ready again once the sky changed and 45 minutes passed since the last weather remark.
-      const said = remarks.filter((r) => r.remark.topic === "weather" && r.t < k * 3000).at(-1)?.t ?? -Infinity;
-      const ready = Math.max(k * 3000, said + 45 * 60);
-      const after = remarks.filter((r) => r.t >= ready);
-      const i = after.findIndex((r) => r.remark.topic === "weather");
-      assert.ok(i >= 0 && i <= 2, `seed ${seed}, change ${k}: the weather after ${i} other remarks`);
+      // Due 20 minutes after the last report (at once if that's past); a word about the new sky may come first and
+      // hold it back up to 5 minutes; then it takes the next turn.
+      const change = k * 3000;
+      const last = reports.filter((r) => r.t < change).at(-1)?.t ?? -Infinity;
+      const deadline = Math.max(change, last + 20 * 60) + 5 * 60 + 60;
+      const next = reports.find((r) => r.t >= change);
+      assert.ok(next && next.t <= deadline, `seed ${seed}, change ${k}: the news at ${next?.t}, due by ${deadline}`);
+      const between = remarks.filter((r) => r.t >= change && r.t < next.t);
+      assert.ok(between.every((r) => r.remark.topic !== "weather" || !r.remark.text.includes("°")));
+      // Anything about the sky in between is about the new one.
+      const sky = skies[k % 4];
+      for (const r of between.filter((r) => r.remark.topic === "weather")) assert.ok(texts(TABLES.SKY_LINES[sky][0]).has(r.remark.text), `${sky}: "${r.remark.text}"`);
     }
   }
 });
 
-test("the same weather is not repeated within 45 minutes, nor soon at all while it doesn't change", () => {
+test("the same weather: the numbers rarely (2 h at chattiness 0, 40 min at 1), a little word about the sky in between", () => {
   const weather = { temperature: 21, unit: "C", condition: "clear", day: true, high: 24, low: 14 };
-  const remarks = simulate({ seed: 3, hours: 8, over: () => ({ settings: settings(1), context: { app: null, weather, battery: null } }) });
-  const times = remarks.filter((r) => r.remark.topic === "weather").map((r) => r.t);
-  assert.ok(times.length >= 2 && times.length <= 5, `weather ${times.length} times in 8 h`);
-  for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= 2 * 3600, `${times[i - 1]} → ${times[i]}`);
+  for (const [c, report, any] of [
+    [0, 2 * 3600, 45 * 60],
+    [1, 40 * 60, 5 * 60],
+  ]) {
+    const remarks = simulate({ seed: 3, hours: 8, over: () => ({ settings: settings(c), context: { app: null, weather, battery: null } }) });
+    const weathers = remarks.filter((r) => r.remark.topic === "weather");
+    const reports = weathers.filter((r) => r.remark.text.includes("°"));
+    const words = weathers.filter((r) => !r.remark.text.includes("°") && !(r.remark.detail ?? "").includes("°"));
+    assert.ok(reports.length >= 2 && reports.length <= (8 * 3600) / report + 1, `chattiness ${c}: ${reports.length} reports in 8 h`);
+    assert.ok(words.length >= 1, `chattiness ${c}: a word about the sky now and then`);
+    for (let i = 1; i < reports.length; i++) assert.ok(reports[i].t - reports[i - 1].t >= report, `chattiness ${c}: reports at ${reports[i - 1].t} and ${reports[i].t}`);
+    for (let i = 1; i < weathers.length; i++) assert.ok(weathers[i].t - weathers[i - 1].t >= any, `chattiness ${c}: the weather at ${weathers[i - 1].t} and ${weathers[i].t}`);
+    for (const { remark } of words) assert.ok(texts(TABLES.SKY_LINES.clear[0]).has(remark.text), `a sunny day: "${remark.text}"`);
+  }
 });
 
 test("weather lines show the user's unit and rounding, and fit the sky", () => {
@@ -324,32 +409,33 @@ test("battery: a cue once per band while discharging, again after charging", () 
   }
 });
 
-test("app lines only with app awareness on; mostly soon after a switch; not the same kind within 30 minutes", () => {
+test("app lines only with app awareness on; mostly soon after a switch; not the same kind again too soon (30 min at 0 … 4 at 1)", () => {
   const kinds = ["code", "browser", "writing", "terminal", "chat", "music", "spreadsheet", "design"];
   const appAt = (t) => kinds[Math.floor(t / 420) % kinds.length];
-  const run = (appAware, seed) =>
-    simulate({ seed, hours: 12, over: (t) => ({ settings: settings(0.5, { appAware }), context: { app: appAt(t), weather: null, battery: null } }) });
-
-  for (let seed = 1; seed <= 3; seed++) assert.equal(run(false, seed).filter((r) => r.remark.topic === "app").length, 0);
-
-  let total = 0;
-  let soon = 0;
-  for (let seed = 1; seed <= 4; seed++) {
-    const lines = run(true, seed).filter((r) => r.remark.topic === "app");
-    total += lines.length;
-    for (const { t } of lines) if (t % 420 <= 150) soon += 1;
-    const last = new Map();
-    for (const { t, input } of lines) {
-      const kind = input.context.app;
-      assert.ok(!last.has(kind) || t - last.get(kind) >= 30 * 60, `seed ${seed}: ${kind} again after ${t - last.get(kind)} s`);
-      last.set(kind, t);
+  for (const c of [0, 0.5, 1]) {
+    const wait = slide(c, 30 * 60, 4 * 60);
+    const run = (appAware, seed) =>
+      simulate({ seed, hours: 12, over: (t) => ({ settings: settings(c, { appAware }), context: { app: appAt(t), weather: null, battery: null } }) });
+    for (let seed = 1; seed <= 2; seed++) assert.equal(run(false, seed).filter((r) => r.remark.topic === "app").length, 0);
+    let total = 0;
+    let soon = 0;
+    for (let seed = 1; seed <= 3; seed++) {
+      const lines = run(true, seed).filter((r) => r.remark.topic === "app");
+      total += lines.length;
+      for (const { t } of lines) if (t % 420 <= 150) soon += 1;
+      const last = new Map();
+      for (const { t, input } of lines) {
+        const kind = input.context.app;
+        assert.ok(!last.has(kind) || t - last.get(kind) >= wait, `chattiness ${c}, seed ${seed}: ${kind} again after ${t - last.get(kind)} s`);
+        last.set(kind, t);
+      }
     }
+    assert.ok(total >= (c === 0 ? 3 : 8), `chattiness ${c}: ${total} app lines`);
+    if (c === 0.5) assert.ok(soon / total >= 0.6, `${soon} of ${total} soon after a switch`);
   }
-  assert.ok(total >= 8, `${total} app lines`);
-  assert.ok(soon / total >= 0.6, `${soon} of ${total} soon after a switch`);
 });
 
-test("switching back and forth between apps, the same kind of app comes up at most once in 30 minutes", () => {
+test("switching back and forth between apps at the chattiest, the same kind comes up at most every 4 minutes", () => {
   const kinds = ["code", "browser", "chat"];
   for (let seed = 1; seed <= 4; seed++) {
     const remarks = simulate({
@@ -363,28 +449,28 @@ test("switching back and forth between apps, the same kind of app comes up at mo
       if (remark.topic !== "app") continue;
       lines += 1;
       const kind = input.context.app;
-      assert.ok(!last.has(kind) || t - last.get(kind) >= 30 * 60, `seed ${seed}: ${kind} again after ${t - last.get(kind)} s`);
+      assert.ok(!last.has(kind) || t - last.get(kind) >= 4 * 60, `seed ${seed}: ${kind} again after ${t - last.get(kind)} s`);
       last.set(kind, t);
     }
-    assert.ok(lines >= 6, `seed ${seed}: ${lines} app lines`);
+    assert.ok(lines >= 30, `seed ${seed}: ${lines} app lines`);
   }
 });
 
-test("with the same app in front for hours, she mentions it only rarely", () => {
-  for (const chattiness of [0.35, 1]) {
-    const lines = average(
-      (seed) =>
-        simulate({ seed, over: () => ({ settings: settings(chattiness), context: { app: "writing", weather: null, battery: null } }) }).filter(
-          (r) => r.remark.topic === "app",
-        ).length,
+test("with the same app in front for hours: rarely at chattiness 0, regularly (not constantly) at 1", () => {
+  const appLines = (chattiness, seed) =>
+    simulate({ seed, over: () => ({ settings: settings(chattiness), context: { app: "writing", weather: null, battery: null } }) }).filter(
+      (r) => r.remark.topic === "app",
     );
-    // At most every 30 minutes would be 16 in 8 hours.
-    assert.ok(lines >= 1 && lines <= (chattiness < 1 ? 6 : 11), `chattiness ${chattiness}: ${lines} app lines in 8 h`);
-  }
+  const quiet = average((seed) => appLines(0, seed).length);
+  assert.ok(quiet >= 1 && quiet <= 6, `chattiness 0: ${quiet} app lines in 8 h`);
+  const chatty = appLines(1, 2);
+  assert.ok(chatty.length >= 20 && chatty.length <= 120, `chattiness 1: ${chatty.length} app lines in 8 h`);
+  for (let i = 1; i < chatty.length; i++) assert.ok(chatty[i].t - chatty[i - 1].t >= 4 * 60);
 });
 
 test("app lines are about the kind in front, for women and the cat", () => {
   for (const kind of ["vrm", "cat"]) {
+    const table = kind === "cat" ? TABLES.CAT_APP_LINES : TABLES.APP_LINES;
     const remarks = simulate({
       seed: 9,
       kind,
@@ -392,9 +478,9 @@ test("app lines are about the kind in front, for women and the cat", () => {
       over: (t) => ({ settings: settings(1), context: { app: t < 5400 ? "music" : "code", weather: null, battery: null } }),
     });
     const apps = remarks.filter((r) => r.remark.topic === "app");
-    assert.ok(apps.length >= 1, `${kind}: an app line`);
+    assert.ok(apps.length >= 10, `${kind}: ${apps.length} app lines`);
     for (const { remark, input } of apps) {
-      if (input.context.app === "music") assert.match(remark.text, /music|♪|vibes/i);
+      assert.ok(texts(table[input.context.app]).has(remark.text), `${kind} on ${input.context.app}: "${remark.text}"`);
       if (kind === "cat") assert.match(`${remark.text}`, CAT_SOUND);
     }
   }
@@ -411,7 +497,7 @@ test("breaks: after 50 minutes at the computer, at most every 45 minutes", () =>
   assert.equal(rested.filter((r) => r.remark.topic === "break").length, 0);
 });
 
-test("greetings and time-of-day lines at most once per period a day, with a morning hello", () => {
+test("greetings and time-of-day lines at most once per period a day, with a morning hello; other words about the hour fit it", () => {
   const friday = new Date(2026, 11, 18, 0, 0, 0); // then the weekend
   // The weather changes every hour, so it competes for every turn.
   const skies = ["cloudy", "rain", "clear", "snow", "fog"];
@@ -433,15 +519,31 @@ test("greetings and time-of-day lines at most once per period a day, with a morn
     if (m >= 1380 || m < 300) return "late";
     return "none";
   };
+  const partOf = (wall) => {
+    const h = wall.getHours();
+    return h >= 5 && h < 11 ? "morning" : h >= 11 && h < 14 ? "midday" : h >= 14 && h < 18 ? "afternoon" : h >= 18 && h < 23 ? "evening" : "late";
+  };
+  const hourTexts = new Set(Object.values(TABLES.HOUR_LINES).flatMap((lines) => lines.map((l) => l[0])));
   const counts = new Map();
-  for (const { remark, input } of remarks) {
+  let hours = 0;
+  let lastHour = -Infinity;
+  for (const { t, remark, input } of remarks) {
     if (remark.topic !== "greeting" && remark.topic !== "time") continue;
+    if (remark.topic === "time" && hourTexts.has(remark.text)) {
+      // A word about the hour: from its part of the day, at most every 10 minutes at the chattiest.
+      hours += 1;
+      assert.ok(texts(TABLES.HOUR_LINES[partOf(input.wall)]).has(remark.text), `${input.wall.getHours()}h: "${remark.text}"`);
+      assert.ok(t - lastHour >= 10 * 60, `words about the hour at ${lastHour} and ${t}`);
+      lastHour = t;
+      continue;
+    }
     const day = new Date(input.wall.getTime() - 5 * 3600 * 1000).toDateString();
     const period = /Saturday|Sunday|Weekend/.test(remark.text) ? "weekend" : periodOf(input.wall);
     const expected = ["morning", "afternoon", "evening"].includes(period) ? "greeting" : "time";
     assert.equal(remark.topic, expected, `${period}: "${remark.text}"`);
     counts.set(`${day}/${period}`, (counts.get(`${day}/${period}`) ?? 0) + 1);
   }
+  assert.ok(hours >= 30, `${hours} words about the hour in 3 days`);
   for (const [key, n] of counts) assert.equal(n, 1, `${key}: said ${n} times`);
   // Each greeting is the first thing she says in its part of the day.
   let before = "";
@@ -463,6 +565,150 @@ test("greetings and time-of-day lines at most once per period a day, with a morn
   assert.ok(weekend.every((r) => [0, 6].includes(r.input.wall.getDay())));
 });
 
+test("the user back after a while away: a word soon after (most times when chatty), never without being away", () => {
+  // Away for 6 minutes in every 40.
+  const idleAt = (t) => (t % 2400 >= 1800 && t % 2400 < 2160 ? (t % 2400) - 1800 : 2);
+  for (const c of [1, 0.35]) {
+    let returns = 0;
+    let said = 0;
+    for (let seed = 1; seed <= 4; seed++) {
+      const remarks = simulate({ seed, hours: 8, over: (t) => ({ settings: settings(c), idle: idleAt(t) }) });
+      const backs = remarks.filter((r) => r.remark.topic === "back");
+      for (const { t } of backs) assert.ok(t % 2400 >= 2160 && t % 2400 <= 2160 + 90, `chattiness ${c}, seed ${seed}: back at ${t}`);
+      for (let i = 1; i < backs.length; i++) assert.ok(backs[i].t - backs[i - 1].t >= slide(c, 30 * 60, 8 * 60));
+      returns += 12;
+      said += backs.length;
+    }
+    if (c === 1) assert.ok(said / returns >= 0.75, `chattiness ${c}: ${said} of ${returns} returns`);
+    else assert.ok(said > 0 && said / returns <= 0.6, `chattiness ${c}: ${said} of ${returns} returns`);
+  }
+  // Short pauses (under 5 minutes) don't count.
+  const short = simulate({ seed: 1, hours: 4, over: (t) => ({ settings: settings(1), idle: t % 600 < 200 ? t % 600 : 2 }) });
+  assert.equal(short.filter((r) => r.remark.topic === "back").length, 0);
+  for (const kind of ["vrm", "cat"]) {
+    const table = kind === "cat" ? TABLES.CAT_BACK_LINES : TABLES.BACK_LINES;
+    const backs = simulate({ seed: 2, kind, hours: 8, over: (t) => ({ settings: settings(1), idle: idleAt(t) }) }).filter((r) => r.remark.topic === "back");
+    assert.ok(backs.length > 0);
+    for (const { remark } of backs) assert.ok(texts(table).has(remark.text));
+  }
+});
+
+test("a window opening or the one under her moving: a word right after now and then, never for nothing", () => {
+  for (const [what, field] of [
+    ["open", "windowsOpened"],
+    ["moved", "windowMoved"],
+  ]) {
+    // A new window (or a drag of 8 s) every 5 minutes.
+    const count = (t) => (what === "open" ? Math.floor(t / 300) : Math.floor(t / 300) * 8 + clamp((t % 300) - 290, 0, 8));
+    let events = 0;
+    let said = 0;
+    for (let seed = 1; seed <= 4; seed++) {
+      const remarks = simulate({ seed, hours: 4, over: (t) => ({ settings: settings(1), [field]: count(t) }) });
+      const lines = remarks.filter((r) => r.remark.topic === "window");
+      events += 47;
+      said += lines.length;
+      const table = what === "open" ? TABLES.WINDOW_OPENED : TABLES.WINDOW_MOVED;
+      for (const { t, remark } of lines) {
+        assert.ok(t % 300 <= 20 || t % 300 >= 290, `seed ${seed}: a window line at ${t}`);
+        assert.ok(texts(table).has(remark.text), `${what}: "${remark.text}"`);
+      }
+      for (let i = 1; i < lines.length; i++) assert.ok(lines[i].t - lines[i - 1].t >= 90, "at most every 90 s at the chattiest");
+    }
+    assert.ok(said / events >= 0.6 && said / events <= 1, `${what}: ${said} lines for ${events} windows`);
+    // At chattiness 0: rare.
+    const quiet = simulate({ seed: 1, hours: 4, over: (t) => ({ settings: settings(0), [field]: count(t) }) }).filter((r) => r.remark.topic === "window");
+    assert.ok(quiet.length <= 4, `${what} at 0: ${quiet.length}`);
+  }
+  // No counts, or counts that don't change: nothing.
+  for (const over of [() => ({}), () => ({ windowsOpened: 3, windowMoved: 9 }), (t) => ({ windowsOpened: 600 - Math.floor(t / 300), windowMoved: 900 - Math.floor(t / 7) })]) {
+    // (The last: counts that only go down, as after a reset.)
+    const none = simulate({ seed: 1, hours: 2, over: (t) => ({ settings: settings(1), ...over(t) }) });
+    assert.equal(none.filter((r) => r.remark.topic === "window").length, 0);
+  }
+});
+
+test("little thoughts, and now and then a word about a housemate by name (only the ones out)", () => {
+  const others = [
+    { kind: "cat", name: "Kuro" },
+    { kind: "vrm", name: "Mika" },
+  ];
+  for (const kind of ["vrm", "cat"]) {
+    const remarks = simulate({ seed: 4, kind, name: kind === "cat" ? "Neko" : "Chloe", hours: 3, over: () => ({ settings: settings(1), others }) });
+    const comments = remarks.filter((r) => r.remark.topic === "comment");
+    const named = comments.filter((r) => /Kuro|Mika/.test(r.remark.text));
+    assert.ok(comments.length >= 50, `${kind}: ${comments.length} comments`);
+    const share = named.length / comments.length;
+    assert.ok(share >= 0.15 && share <= 0.5, `${kind}: ${named.length} of ${comments.length} name a housemate`);
+    for (const { remark } of comments) {
+      assert.ok(!remark.text.includes("{") && !(remark.detail ?? "").includes("{"), remark.text);
+      if (kind === "cat") assert.match(`${remark.text} ${remark.detail ?? ""}`, CAT_SOUND);
+    }
+    // Alone: no names.
+    const alone = simulate({ seed: 4, kind, name: kind === "cat" ? "Neko" : "Chloe", hours: 3, over: () => ({ settings: settings(1) }) }).filter((r) => r.remark.topic === "comment");
+    for (const { remark } of alone) assert.doesNotMatch(remark.text, /Kuro|Mika|\{o\}/, remark.text);
+  }
+  // About the cat: lines meant for the cat.
+  const catTexts = TABLES.HOUSEMATES.vrm.cat.map((l) => l[0].replace("{o}", "Kuro"));
+  const aboutKuro = simulate({ seed: 6, hours: 4, over: () => ({ settings: settings(1), others: [others[0]] }) }).filter((r) => /Kuro/.test(r.remark.text));
+  assert.ok(aboutKuro.length > 3 && aboutKuro.every((r) => catTexts.includes(r.remark.text)), aboutKuro.map((r) => r.remark.text).join(" / "));
+});
+
+test("the tables: plenty to say, tidy, and cat sounds for the cat", () => {
+  const tidy = (text, where) => {
+    assert.ok(typeof text === "string" && text.length > 0 && text.length <= 64, `${where}: "${text}"`);
+    assert.equal(text, text.trim(), `${where}: stray spaces in "${text}"`);
+    assert.ok(!/\s{2}/.test(text), `${where}: double space in "${text}"`);
+  };
+  const check = (lines, where, cat) => {
+    for (const [text, detail] of lines) {
+      tidy(text, where);
+      if (detail !== null) tidy(detail, where);
+      if (cat) assert.match(`${text} ${detail ?? ""}`, CAT_SOUND, `${where}: "${text}"`);
+    }
+    assert.equal(new Set(lines.map((l) => l[0])).size, lines.length, `${where}: a line twice`);
+  };
+  check(TABLES.COMMENTS, "comments");
+  check(TABLES.CAT_COMMENTS, "cat comments", true);
+  assert.ok(TABLES.COMMENTS.length >= 80 && TABLES.CAT_COMMENTS.length >= 30);
+  assert.ok(TABLES.WONDERS.length >= 200 && new Set(TABLES.WONDERS).size === TABLES.WONDERS.length);
+  for (const kind of Object.keys(TABLES.APP_LINES)) {
+    check(TABLES.APP_LINES[kind], `app ${kind}`);
+    check(TABLES.CAT_APP_LINES[kind], `cat app ${kind}`, true);
+    assert.ok(TABLES.APP_LINES[kind].length >= 15 && TABLES.CAT_APP_LINES[kind].length >= 8, kind);
+  }
+  for (const part of ["morning", "midday", "afternoon", "evening", "late"]) {
+    check(TABLES.HOUR_LINES[part], `hour ${part}`);
+    check(TABLES.CAT_HOUR_LINES[part], `cat hour ${part}`, true);
+    assert.ok(TABLES.HOUR_LINES[part].length >= 8);
+  }
+  for (const [condition, [day, night]] of Object.entries(TABLES.SKY_LINES)) {
+    check([...day, ...night], `sky ${condition}`);
+    assert.ok(day.length >= 6 && night.length >= 6, condition);
+    const [catDay, catNight] = TABLES.CAT_SKY_LINES[condition];
+    check([...catDay, ...catNight], `cat sky ${condition}`, true);
+    for (const [text, detail] of day) assert.doesNotMatch(`${text} ${detail ?? ""}`, /night|tonight|stars|moon/i, `daytime ${condition}: "${text}"`);
+    for (const [text] of night) assert.doesNotMatch(text, /\bsun\b|sunshine|today/i, `night ${condition}: "${text}"`);
+    assert.doesNotMatch(JSON.stringify([day, night]), /°/);
+  }
+  for (const [name, lines, cat] of [
+    ["back", TABLES.BACK_LINES],
+    ["cat back", TABLES.CAT_BACK_LINES, true],
+    ["window opened", TABLES.WINDOW_OPENED],
+    ["cat window opened", TABLES.CAT_WINDOW_OPENED, true],
+    ["window moved", TABLES.WINDOW_MOVED],
+    ["cat window moved", TABLES.CAT_WINDOW_MOVED, true],
+  ])
+    check(lines, name, cat);
+  for (const me of ["vrm", "cat"])
+    for (const about of ["vrm", "cat"]) {
+      const lines = TABLES.HOUSEMATES[me][about];
+      check(lines, `housemate ${me} about ${about}`, me === "cat");
+      assert.ok(lines.length >= 4 && lines.every(([text]) => text.includes("{o}")), `${me} about ${about}`);
+    }
+  // Never needy or nagging.
+  assert.doesNotMatch(JSON.stringify(TABLES), /lonely|ignor|forgot (about )?me|you should|you must|hurry|why didn't|abandon/i);
+});
+
 test("remark bubbles stay long enough to read; gestures and moods are set", () => {
   const weather = { temperature: 22, unit: "C", condition: "partly", day: true, high: 25, low: 15 };
   for (const kind of ["vrm", "cat"]) {
@@ -473,7 +719,7 @@ test("remark bubbles stay long enough to read; gestures and moods are set", () =
       over: (t) => ({ settings: settings(1), activeFor: t, context: { app: "code", weather, battery: { percent: 30 - t / 600, charging: false } } }),
     });
     const topics = new Set(remarks.map((r) => r.remark.topic));
-    for (const topic of ["fact", "weather", "app", "break", "battery", "greeting", "time"]) assert.ok(topics.has(topic), `${kind}: ${topic}`);
+    for (const topic of ["fact", "weather", "app", "break", "battery", "greeting", "time", "comment"]) assert.ok(topics.has(topic), `${kind}: ${topic}`);
     for (const { remark } of remarks) {
       const chars = remark.text.length + (remark.detail?.length ?? 0);
       assert.equal(remark.seconds, clamp(2.5 + 0.06 * chars, 3, 9));
@@ -562,8 +808,21 @@ test("chats: 3 to 6 lines, alternating from the one who starts, real text, cat s
     }
   }
   for (const pair of ["vv", "vc", "cv"]) assert.ok(named[pair] / runs[pair] >= 0.15, `${pair}: names in ${named[pair]} of ${runs[pair]} chats`);
-  assert.ok(distinct.size >= 25, `${distinct.size} different chats`);
-  assert.ok(CHATS.length >= 15);
+  assert.ok(distinct.size >= 150, `${distinct.size} different chats`);
+  assert.ok(CHATS.length >= 150, `${CHATS.length} chats`);
+  const per = (pair) => CHATS.filter((c) => c.pair === pair).length;
+  assert.ok(per("vv") >= 90 && per("vc") >= 30 && per("cv") >= 20 && per("cc") >= 6, `${per("vv")} / ${per("vc")} / ${per("cv")} / ${per("cc")}`);
+  // Names often, gestures a body can do alone (the pair gestures need a partner in place), sensible moods.
+  const usesNames = CHATS.filter((c) => c.pair !== "cc" && c.lines.some(([text]) => /\{[ab]\}/.test(text))).length;
+  assert.ok(usesNames / CHATS.filter((c) => c.pair !== "cc").length >= 0.7, `${usesNames} chats use a name`);
+  const SOLO = new Set(["wave", "shy", "stretch", "cheer", "talk", "heart", "fingerHeart", "peace", "waveBoth", "hug", "sway", "bounce", "chin", "tilt", "search", "yawn", "clap", "listen"]);
+  const MOODS = new Set(["neutral", "happy", "surprised", "sleepy", "relaxed", "sad"]);
+  for (const chat of CHATS)
+    for (const [text, gesture, mood] of chat.lines) {
+      assert.ok(SOLO.has(gesture), `${chat.id}: gesture ${gesture}`);
+      assert.ok(MOODS.has(mood), `${chat.id}: mood ${mood}`);
+      assert.ok(!text.includes("|"), `${chat.id}: "${text}"`);
+    }
   for (const chat of CHATS) assert.ok(chat.lines.length >= 3 && chat.lines.length <= 6, chat.id);
   assert.equal(new Set(CHATS.map((c) => c.id)).size, CHATS.length, "chat ids are unique");
 });
@@ -588,10 +847,94 @@ test("chats don't come right back, and fit the weather and the time when they ta
   }
 });
 
+// ------------------------------------------------------------------ reactions
+
+const EVENTS = ["arrive", "back", "wake", "nap", "dance", "held", "dropped", "patted", "petted", "won", "remark", "leave"];
+const WHO = { v: { kind: "vrm", name: "Chloe" }, w: { kind: "vrm", name: "Mika" }, c: { kind: "cat", name: "Kuro" }, d: { kind: "cat", name: "Tama" } };
+const PAIRS = { vv: [WHO.v, WHO.w], vc: [WHO.v, WHO.c], cv: [WHO.c, WHO.v], cc: [WHO.c, WHO.d] };
+
+test("reactions: something for every moment and pair, now and then nothing, names, cat sounds for the cat", () => {
+  for (const event of EVENTS) {
+    for (const [pair, [me, other]] of Object.entries(PAIRS)) {
+      const rand = seeded(EVENTS.indexOf(event) * 10 + pair.length);
+      const said = [];
+      let quiet = 0;
+      for (let i = 0; i < 200; i++) {
+        const line = reactLine(event, me, other, null, rand);
+        if (line === null) {
+          quiet += 1;
+          continue;
+        }
+        assert.ok(typeof line === "string" && line.trim().length > 0 && line.length <= 52, `${event} ${pair}: "${line}"`);
+        assert.ok(!line.includes("{") && !line.includes("°"), `${event} ${pair}: "${line}"`);
+        if (me.kind === "cat") assert.match(line, CAT_SOUND, `${event} ${pair}: "${line}"`);
+        said.push(line);
+      }
+      assert.ok(quiet >= 20 && quiet <= 60, `${event} ${pair}: quiet ${quiet} of 200`);
+      assert.ok(new Set(said).size >= 3, `${event} ${pair}: ${new Set(said).size} lines`);
+      for (let i = 1; i < said.length; i++) assert.notEqual(said[i], said[i - 1], `${event} ${pair}: "${said[i]}" twice in a row`);
+      if (pair === "vv" || pair === "vc") {
+        const named = said.filter((l) => l.includes(other.name)).length;
+        assert.ok(named / said.length >= 0.3, `${event} ${pair}: ${named} of ${said.length} use the name`);
+      }
+      assert.ok(said.every((l) => !l.includes(me.name) || l.includes(other.name) || me.name === "Kuro"), `${event} ${pair}: talks to the other one`);
+    }
+  }
+  assert.equal(reactLine("nope", WHO.v, WHO.w, null, () => 0.5), null, "an unknown moment: nothing");
+  assert.ok(reactLine("won", WHO.v, { kind: "vrm", name: " " }, null, () => 0.5) !== "", "works without a name");
+});
+
+test("reactions may mention the weather, in the user's unit, only when it's known", () => {
+  const rain = { app: null, battery: null, weather: { temperature: 50.4, unit: "F", condition: "rain", day: true, high: null, low: null } };
+  const cold = { app: null, battery: null, weather: { temperature: -2.6, unit: "C", condition: "clear", day: true, high: null, low: null } };
+  const lines = (event, context, me = WHO.v) => [...Array(300)].map((_, i) => reactLine(event, me, WHO.w, context, seeded(i + 1))).filter(Boolean);
+  assert.ok(lines("leave", rain).some((l) => /umbrella/i.test(l)), "rain: an umbrella for the one leaving");
+  assert.ok(lines("arrive", cold).some((l) => l.includes("-3°C")), "cold: the temperature, rounded, in °C");
+  assert.ok(!lines("leave", null).some((l) => /umbrella|°/.test(l)));
+  assert.ok(!lines("leave", rain, WHO.c).some((l) => /umbrella|°/.test(l)), "the cat sticks to cat sounds");
+});
+
+test("a sleepy greeting fits the hour: good morning only in the morning", () => {
+  const [me, other] = PAIRS.vv;
+  const at = (hour) => [...Array(300)].map((_, i) => reactLineAt("wake", me, other, null, seeded(i + 7), new Date(2026, 11, 16, hour, 15))).filter(Boolean);
+  for (const hour of [13, 17, 21, 2]) for (const line of at(hour)) assert.doesNotMatch(line, /morning|ohayo|rise and shine/i, `${hour}h: "${line}"`);
+  assert.ok(at(8).some((l) => /Morning|Ohayo|Rise and shine/.test(l)), "in the morning, a good morning");
+  assert.ok(at(15).some((l) => /Hi, sleepyhead|Hi hi/.test(l)));
+  const sunny = { app: null, battery: null, weather: { temperature: 20, unit: "C", condition: "clear", day: true, high: null, low: null } };
+  for (let i = 0; i < 300; i++) assert.doesNotMatch(reactLineAt("wake", me, other, sunny, seeded(i), new Date(2026, 11, 16, 16, 0)) ?? "", /morning/i);
+  const catLines = [...Array(300)].map((_, i) => reactLineAt("wake", PAIRS.cv[0], PAIRS.cv[1], null, seeded(i), new Date(2026, 11, 16, 20, 0))).filter(Boolean);
+  assert.ok(catLines.every((l) => !/morning/i.test(l)));
+});
+
+test("no risky words anywhere: nothing romantic, no claims of seeing the screen, no honorifics on user-chosen names, no *stage directions*", () => {
+  const weathers = ["clear", "partly", "cloudy", "fog", "drizzle", "rain", "snow", "storm"].flatMap((condition) =>
+    [-5, 12, 33].flatMap((temperature) => [true, false].map((day) => ({ app: null, battery: null, weather: { temperature, unit: "C", condition, day, high: null, low: null } }))),
+  );
+  const said = [];
+  for (const event of EVENTS)
+    for (const [me, other] of Object.values(PAIRS))
+      for (const context of [null, ...weathers]) for (let i = 0; i < 12; i++) said.push(reactLineAt(event, me, other, context, seeded(i + 1), new Date(2026, 11, 16, 8 + (i % 14), 0)) ?? "");
+  const moments = ["invite", "accept", "decline", "rps", "win", "lose", "tie", "pattyCake", "dance", "applause", "highFive", "thanks", "hug", "hugged", "kiss", "kissed", "pet", "petted", "busy", "sleepy", "coming"];
+  for (const moment of moments) for (const kind of ["vrm", "cat"]) for (let i = 0; i < 50; i++) said.push(gameLine(moment, kind, () => i / 50));
+  const everything = [JSON.stringify(TABLES), JSON.stringify(REACTION_LINES), JSON.stringify(FACTS), JSON.stringify(CHATS.map((c) => c.lines.map((l) => l[0]))), ...said];
+  const BANNED = [
+    [/blush/i, "blushing"],
+    [/\byou(?:'|’)?re (?:so |the |extra |super |really |very )?cut(?:e|er|est)\b|\byou are (?:so |the )?cut(?:e|er|est)\b/i, "calling someone cute"],
+    [/\bdates?\b/i, "a date"],
+    [/mwah/i, "mwah"],
+    [/-chan\b/i, "-chan"],
+    [/\bI see\b/i, "I see"],
+    [/\blook at all\b/i, "look at all"],
+    [/love you|darling|sweetheart|kiss me|crush\b|sexy|lips/i, "romance"],
+    [/\*[^*]+\*/, "a *stage direction* in a bubble (say it out loud instead)"],
+  ];
+  for (const text of everything) for (const [pattern, what] of BANNED) assert.doesNotMatch(text, pattern, `${what}: ${(text.match(pattern) ?? [""])[0]} in ${text.slice(Math.max(0, text.search(pattern) - 60), text.search(pattern) + 40)}`);
+});
+
 // ------------------------------------------------------------------ games
 
 test("game lines: a few short variants for every moment, cat ones for the cat", () => {
-  const moments = ["invite", "accept", "decline", "rps", "win", "lose", "tie", "pattyCake", "dance", "applause", "highFive", "thanks"];
+  const moments = ["invite", "accept", "decline", "rps", "win", "lose", "tie", "pattyCake", "dance", "applause", "highFive", "thanks", "hug", "hugged", "kiss", "kissed", "pet", "petted", "busy", "sleepy", "coming"];
   for (const kind of ["vrm", "cat"]) {
     for (const moment of moments) {
       const seen = new Set();
@@ -604,6 +947,11 @@ test("game lines: a few short variants for every moment, cat ones for the cat", 
       assert.ok(seen.size >= 3, `${kind} ${moment}: ${seen.size} variants`);
     }
   }
+  const all = (moment, kind) => new Set([...Array(200)].map((_, i) => gameLine(moment, kind, () => i / 200)));
+  assert.ok(all("kiss", "vrm").has("Chu~! ♡") && all("pet", "vrm").has("Good kitty~") && all("petted", "cat").has("Purrrr~ ♡"));
+  assert.ok(all("sleepy", "vrm").has("Zzz… later~") && all("coming", "vrm").has("Coming~!"));
+  // Friendly, never romantic.
+  for (const moment of moments) for (const kind of ["vrm", "cat"]) for (const text of all(moment, kind)) assert.doesNotMatch(text, /love you|darling|honey|sexy|lips|kiss me/i, text);
   const chants = new Set();
   for (let seed = 1; seed <= 60; seed++) chants.add(gameLine("rps", "vrm", seeded(seed)));
   assert.ok(chants.has("Rock, paper, scissors!"));

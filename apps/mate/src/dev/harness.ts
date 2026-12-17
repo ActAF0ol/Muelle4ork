@@ -2,15 +2,19 @@
 // and stepped in fixed time, so a preview can be recorded frame by frame.
 // Query: models=cutegirl,plu,kuro  seed=7
 // scene=preview059 plays the 0.1.59 showcase instead (see the end of this file's set-up);
-// scene=preview060 the 0.1.60 one (games together, dances, chat, remarks, typing).
+// scene=preview060 the 0.1.60 one (games together, dances, chat, remarks, typing);
+// scene=preview061 the 0.1.61 one (living together: chats, a hug, a cheek kiss, petting Kuro,
+// the menu's partner pick and dance, games of their own, remarks, typing, a wave).
 // The companions hear of each other as in the app: statuses and messages are relayed.
 
-import { Brain } from "../brain";
+import { Brain, type LifeLike } from "../brain";
 import { Effects } from "../fx";
+import { Life, type LifeInput, type LifeIntent } from "../life";
 import { loadVrm, VrmBody } from "../vrm/body";
 import {
   DEFAULT_SETTINGS,
   type CompanionSettings,
+  type Command,
   type Context,
   type Desktop,
   type DesktopEvents,
@@ -24,11 +28,12 @@ import {
 } from "../desktop";
 import type { Remark } from "../chatter";
 import { buildPlan, type GameKind, type Plan } from "../social";
-import type { Body, Dance, Point } from "../types";
+import { DANCES, PAIR_GAMES, type Body, type Dance, type Game, type Point } from "../types";
 
 const q = new URLSearchParams(location.search);
 const preview = q.get("scene") === "preview059";
 const preview060 = q.get("scene") === "preview060";
+const preview061 = q.get("scene") === "preview061";
 /** The wall clock the brains see: simulated, so a recording plays the same every time. */
 const EPOCH = Date.UTC(2026, 11, 16, 16, 41);
 const NAMES: Record<string, string> = { cutegirl: "Cute Girl", chloe: "Chloe", plu: "Plu", kuro: "Kuro" };
@@ -109,6 +114,59 @@ const CONTEXT060: Context = {
   weather: { temperature: 21, unit: "C", condition: "clear", day: true, high: 24, low: 14 },
   battery: null,
 };
+
+// ------------------------------------------------------------------ scene=preview061 set-up
+// About 64 s on one monitor, driven only as the app drives them (menu commands,
+// the desktop's events, settings): they live together at "How often they play"
+// and "How chatty" 100 %, so games and chats of their own happen too.
+
+/** Where each one starts (share of the monitor's width) and how she is set up. */
+const SET061: Partial<CompanionSettings> = { activity: 0.2, travel: 0, hop: false, play: false, napMinutes: 0, playAmount: 1, chattiness: 1, talk: true, social: true };
+const CAST061: Record<string, { across: number; settings: Partial<CompanionSettings> }> = {
+  cutegirl: { across: 0.36, settings: SET061 },
+  chloe: { across: 0.54, settings: SET061 },
+  kuro: { across: 0.82, settings: SET061 },
+};
+
+/** A life that never asks for anything (preview060, as 0.1.60 was). */
+const NO_LIFE: LifeLike = { next: () => null, did() {}, saw() {} };
+
+/** scene=preview061: what each one starts herself, and when (scene seconds), by her index. */
+const queue061 = new Map<number, { at: number; intent: NonNullable<LifeIntent> }[]>();
+
+/**
+ * Her real Life, heard and asked every second as in the app, but only its
+ * reactions come through: the games, chats and visits she starts herself come
+ * from `queue061` at the scene's moments (the brain carries them out the same
+ * way), so they don't land on the user's beats.
+ */
+class SceneLife implements LifeLike {
+  private readonly real: Life;
+  constructor(
+    private readonly index: number,
+    kind: "vrm" | "cat",
+  ) {
+    let s = 1 + ((seed * 7919 + index * 104729 + 4241) % 2147483000);
+    this.real = new Life(index, kind, () => {
+      s = (s * 16807) % 2147483647;
+      return (s - 1) / 2147483646;
+    });
+  }
+  next(input: LifeInput): LifeIntent {
+    const q = queue061.get(this.index);
+    const due = q?.length && simMs / 1000 >= q[0].at ? q[0].intent : null;
+    const partner = due && due.kind !== "react" ? input.peers.find((p) => p.index === due.with) : null;
+    if (due && input.self.free && partner?.free) return q!.shift()!.intent;
+    const r = this.real.next(input);
+    return r?.kind === "react" ? r : null;
+  }
+  did(kind: "game" | "chat" | "visit" | "react", now: number, partner?: number, game?: Game): void {
+    this.real.did(kind, now, partner, game);
+  }
+  saw(event: Parameters<LifeLike["saw"]>[0], about: number, now: number): void {
+    this.real.saw(event, about, now);
+  }
+}
 
 // ------------------------------------------------------------------ scene=preview059 set-up
 // The 0.1.59 showcase is framed like a product video: the desktop a little smaller,
@@ -242,6 +300,7 @@ function previewCompanion(index: number, name: string, body: Body, desktop: Fake
 
 if (preview) previewStage();
 if (preview060) stage060();
+if (preview061) stage061();
 
 interface FakeWindow {
   id: number;
@@ -293,6 +352,8 @@ type Handlers = { [K in keyof DesktopEvents]?: DesktopEvents[K][] };
 
 /** Messages sent this frame, delivered after every companion has thought (as the mate process relays them). */
 const outbox: { from: number; to: number; message: SocialMessage }[] = [];
+/** scene=preview061: her menu opens (the harness draws it). */
+let onMenu: ((desktop: FakeDesktop, at: Point) => void) | null = null;
 let raiseCount = 0;
 let statusNews = false;
 
@@ -323,7 +384,9 @@ class FakeDesktop implements Desktop {
   follow(window: number | null): void {
     this.following = window;
   }
-  menu(): void {}
+  menu(at: Point): void {
+    onMenu?.(this, at);
+  }
   save(): void {}
   status(status: PeerStatus): void {
     this.lastStatus = { ...status };
@@ -419,16 +482,16 @@ async function makeBody(name: string): Promise<Body> {
 
 const winA = preview
   ? addWindow(1, 90, 390, 620, 410, "Browser — muelle.app")
-  : preview060
+  : preview060 || preview061
     ? addWindow(1, 40, 110, 440, 320, "Browser — muelle.app")
     : addWindow(1, 150, 330, 700, 470, "Browser — muelle.app");
-if (preview060) addWindow(2, 920, 90, 320, 240, "Notes", true);
+if (preview060 || preview061) addWindow(2, 920, 90, 320, 240, "Notes", true);
 else if (preview) {
   addWindow(2, 1000, 560, 400, 240, "Notes", true);
   addWindow(4, 2250, 440, 480, 360, "Music");
 } else addWindow(2, 980, 470, 460, 330, "Notes", true);
 
-const names = (q.get("models") ?? (preview060 ? "cutegirl,chloe,kuro" : "cutegirl")).split(",").filter(Boolean);
+const names = (q.get("models") ?? (preview060 || preview061 ? "cutegirl,chloe,kuro" : "cutegirl")).split(",").filter(Boolean);
 const startSeed = seed;
 for (const [index, name] of names.entries()) {
   const body = await makeBody(name);
@@ -441,8 +504,12 @@ for (const [index, name] of names.entries()) {
   const look = document.createElement("div");
   look.append(body.element);
   desktop.container.append(look, fx.element);
-  const settings: CompanionSettings = preview060 ? { ...DEFAULT_SETTINGS, ...CAST060[name]?.settings } : { ...DEFAULT_SETTINGS };
-  if (preview060) {
+  const settings: CompanionSettings = preview060
+    ? { ...DEFAULT_SETTINGS, ...CAST060[name]?.settings }
+    : preview061
+      ? { ...DEFAULT_SETTINGS, ...(CAST061[name]?.settings ?? SET061) }
+      : { ...DEFAULT_SETTINGS };
+  if (preview060 || preview061) {
     // What she says, for the dry-run log.
     const bubble = fx.bubble.bind(fx);
     fx.bubble = (text, detail, at, style) => {
@@ -450,7 +517,10 @@ for (const [index, name] of names.entries()) {
       bubble(text, detail, at, style);
     };
   }
-  const brain = new Brain(body, desktop, fx, settings, index, brainOptions(index, name));
+  // preview060 is the 0.1.60 showcase: no life of their own (it came in 0.1.61).
+  // preview061: their own life, but what they start themselves comes when the scene says.
+  const life: LifeLike | undefined = preview060 ? NO_LIFE : preview061 ? new SceneLife(index, desktop.kind) : undefined;
+  const brain = new Brain(body, desktop, fx, settings, index, { ...brainOptions(index, name), life });
   companions.push({ brain, body, desktop, name, look });
   body.element.style.filter = "drop-shadow(-16px 6px 7px rgb(0 0 0 / .3))";
 }
@@ -466,6 +536,8 @@ if (preview) {
   }
 } else if (preview060) {
   for (const c of companions) await c.brain.start({ screen: 0, across: CAST060[c.name ?? ""]?.across ?? 0.5 });
+} else if (preview061) {
+  for (const [i, c] of companions.entries()) await c.brain.start({ screen: 0, across: CAST061[c.name ?? ""]?.across ?? across[i] ?? 0.5 });
 } else await Promise.all(companions.map((c, i) => c.brain.start({ screen: 0, across: across[i] ?? 0.5 })));
 
 // ------------------------------------------------------------------ script
@@ -908,7 +980,7 @@ interface Inside060 {
 const in060 = (c: Companion) => c.brain as unknown as Inside060;
 const cast = (name: string) => companions.find((c) => c.name === name) ?? companions[0];
 
-function stage060(): void {
+function stage060(version = "0.1.60"): void {
   const style = document.createElement("style");
   style.textContent = `
     html, body { background: radial-gradient(90% 120% at 50% 0%, #1b2246 0%, #0b0e1f 70%); }
@@ -927,11 +999,15 @@ function stage060(): void {
   document.body.append(caption);
   const tag = document.createElement("div");
   tag.className = "pv-tag";
-  tag.innerHTML = "<b>Muelle 0.1.60</b> · desktop companions";
+  tag.innerHTML = `<b>Muelle ${version}</b> · desktop companions`;
   document.body.append(tag);
 }
 
-/** Nothing of their own that would get in the scene's way: no games, dances or greetings unasked. */
+/**
+ * Nothing of their own that would get in the scene's way: no games, dances or
+ * greetings unasked. (Games, chats, visits and reactions of their own come from
+ * Life since 0.1.61; this scene's brains have none, see NO_LIFE.)
+ */
 function hush060(): void {
   for (const c of companions) {
     const b = in060(c);
@@ -997,6 +1073,8 @@ function remark060(name: string, topic: "fact" | "weather"): void {
 
 // The typing demo: a notes window opens at the bottom where she stands, and the user types.
 const DIARY = "Dear diary~ today my desktop friends played pat-a-cake, rock-paper-scissors and danced together. ";
+/** What the user types (scene=preview061 writes its own). */
+let diaryText = DIARY;
 let editor: FakeWindow | null = null;
 let typedEl: HTMLElement | null = null;
 let caretEl: HTMLElement | null = null;
@@ -1018,7 +1096,11 @@ function openEditor(near: string): void {
   // A small notes window at the bottom, starting just left of her: the text grows past her, and she steps out to the left.
   const b = in060(cast(near));
   b.ideaIn = 30;
-  const x = Math.round(Math.min(Math.max(b.pos.x - 70, 30), 1600 - 330));
+  openEditorAt(b.pos.x - 70);
+}
+
+function openEditorAt(left: number): void {
+  const x = Math.round(Math.min(Math.max(left, 30), 1600 - 330));
   editor = openWindow(5, x, 600, 300, 300, "Notes — diary.txt");
   const content = editor.el.querySelector<HTMLElement>(".content")!;
   content.innerHTML = '<span class="typed"></span><i class="caret"></i>';
@@ -1038,8 +1120,8 @@ function typing(on: boolean): void {
 /** Each frame: the text grows, and the zone (the caret's band, as the mate process finds it) goes out 4 times a second. */
 function frame060(dt: number): void {
   if (!typing060 || !editor || !typedEl || !caretEl) return;
-  const n = Math.min(DIARY.length, Math.floor((typed += dt * 9)));
-  if (typedEl.textContent?.length !== n) typedEl.textContent = DIARY.slice(0, n);
+  const n = Math.min(diaryText.length, Math.floor((typed += dt * 9)));
+  if (typedEl.textContent?.length !== n) typedEl.textContent = diaryText.slice(0, n);
   zoneIn -= dt;
   if (zoneIn > 0) return;
   zoneIn = 0.25;
@@ -1101,7 +1183,333 @@ function script060(): Task[] {
   ];
 }
 
-const script: Task[] = preview ? previewScript() : preview060 ? script060() : [
+// ------------------------------------------------------------------ scene=preview061 script
+// Beats near 5, 15, 27, 37, 47 and 58 s: the opening chat, a hug picked from the
+// menu, a cheek kiss, petting Kuro, a dance from the menu mid-walk, the typing
+// demo; games and chats of their own fill the gaps, and they wave at the end.
+// Only what the app can do: menu commands, the desktop's events (pointer,
+// idle, typing, context), and the brain's public suggest() and busy.
+
+
+/** Called before the rest of the file runs (as stage060 is): everything it needs is inside. */
+function stage061(): void {
+  stage060("0.1.61");
+  const style = document.createElement("style");
+  // The right-click menu, drawn like the app's (Windows 11).
+  style.textContent = `
+    .pv-menu { position: absolute; z-index: 12; min-width: 200px; padding: 4px; border-radius: 8px; background: rgb(249 249 251 / .97);
+      box-shadow: 0 8px 26px rgb(0 0 0 / .3), 0 0 0 1px rgb(0 0 0 / .1); font: 13px "Segoe UI", system-ui, sans-serif; color: #1b1b1f; }
+    .pv-menu .it { position: relative; height: 30px; line-height: 30px; padding: 0 34px 0 14px; border-radius: 5px; white-space: nowrap; }
+    .pv-menu .it.sub::after { content: "\u203a"; position: absolute; right: 12px; top: -1px; font-size: 17px; color: #555; }
+    .pv-menu .it.hot { background: rgb(0 0 0 / .07); }
+    .pv-menu .it.pick { background: rgb(0 95 184 / .18); }
+    .pv-menu .sep { height: 1px; margin: 4px 10px; background: rgb(0 0 0 / .1); }
+  `;
+  document.head.append(style);
+}
+
+/** One line of the right-click menu (as menu.rs builds it); `sub` opens a submenu. */
+interface MenuLine {
+  label: string;
+  sub?: MenuLine[];
+  sep?: boolean;
+}
+
+const GAME_LABEL: Record<Game, string> = {
+  pattyCake: "Pat-a-cake",
+  rps: "Rock, paper, scissors",
+  dance: "Dance together",
+  highFive: "High five",
+  hug: "Hug",
+  kiss: "Kiss on the cheek",
+  pet: "Pet her",
+  chat: "Chat",
+};
+const DANCE_LABEL: Record<Dance, string> = {
+  danceStep: "Two-step",
+  danceSpin: "Twirl",
+  danceWave: "Wave",
+  danceHop: "Bunny hop",
+  danceIdol: "Idol pop",
+  danceRobot: "Robot",
+};
+
+/** Her menu: the same entries and order as the app's (src-tauri/src/menu.rs). */
+function menuOf(c: Companion): MenuLine[] {
+  const sep = { label: "", sep: true };
+  const together = companions
+    .filter((o) => o !== c)
+    .map((o): MenuLine => {
+      const pair = c.desktop.kind === "vrm" && o.desktop.kind === "vrm" ? "vv" : "vc";
+      const games = PAIR_GAMES[pair].map((g) => ({ label: g === "pet" && c.desktop.kind === "cat" ? "Ask for pets" : GAME_LABEL[g] }));
+      return { label: o.desktop.name, sub: [{ label: "Surprise me" }, sep, ...games] };
+    });
+  return [
+    { label: "Tell me the time" },
+    { label: "Tell me something" },
+    { label: "Dance", sub: [{ label: "Surprise me" }, sep, ...DANCES.map((d) => ({ label: DANCE_LABEL[d] }))] },
+    { label: "Play together", sub: together },
+    sep,
+    { label: "Take a nap" },
+    { label: "Wake up" },
+    { label: "Tuck away" },
+    { label: "Come back" },
+    sep,
+    { label: "Companion settings\u2026" },
+    { label: "Put companions away" },
+  ];
+}
+
+/** The open menu's panels, outermost first. */
+const panels: { el: HTMLElement; lines: MenuLine[]; items: HTMLElement[] }[] = [];
+
+function openPanel(lines: MenuLine[], x: number, y: number, leftOf?: number): void {
+  const el = document.createElement("div");
+  el.className = "pv-menu";
+  const items: HTMLElement[] = [];
+  for (const line of lines) {
+    const it = document.createElement("div");
+    it.className = line.sep ? "sep" : `it${line.sub ? " sub" : ""}`;
+    it.textContent = line.sep ? "" : line.label;
+    el.append(it);
+    items.push(it);
+  }
+  desk.append(el);
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  // Off the right edge it opens to the left (of the cursor, or of its parent panel).
+  const left = x + w > 1596 ? (leftOf ?? x) - w : x;
+  Object.assign(el.style, { left: `${Math.max(4, left)}px`, top: `${Math.max(34, Math.min(y, 896 - h))}px` });
+  el.animate([{ opacity: 0, transform: "translateY(-4px)" }, { opacity: 1, transform: "none" }], { duration: 120, easing: "ease-out" });
+  panels.push({ el, lines, items });
+}
+
+function closeMenu(): void {
+  for (const p of panels.splice(0)) p.el.remove();
+}
+
+/** Where a line of the innermost panel is, in desk pixels (a little left of its middle). */
+function linePoint(label: string): Point {
+  const p = panels.at(-1);
+  if (!p) return { ...cur };
+  const i = p.lines.findIndex((l) => l.label === label);
+  const it = p.items[Math.max(0, i)];
+  return { x: p.el.offsetLeft + it.offsetLeft + Math.min(90, it.offsetWidth * 0.4), y: p.el.offsetTop + it.offsetTop + it.offsetHeight / 2 };
+}
+
+/** Highlights a line of the innermost panel and opens its submenu, if it has one. */
+function hover(label: string, pick = false): void {
+  const p = panels.at(-1);
+  if (!p) return;
+  const i = p.lines.findIndex((l) => l.label === label);
+  p.items.forEach((it, k) => it.classList.toggle(pick ? "pick" : "hot", k === i));
+  const sub = p.lines[i]?.sub;
+  if (!sub || pick) return;
+  const it = p.items[i];
+  openPanel(sub, p.el.offsetLeft + p.el.offsetWidth - 3, p.el.offsetTop + it.offsetTop - 4, p.el.offsetLeft + 3);
+}
+
+onMenu = (desktop, at) => {
+  if (!preview061) return;
+  closeMenu();
+  const c = companions.find((o) => o.desktop === desktop);
+  if (c) openPanel(menuOf(c), at.x + 2, at.y + 2);
+  pvSay(`menu ${c?.name}`);
+};
+
+/**
+ * The user right-clicks her, follows `path` through the menu and picks its
+ * last line: the app then sends her `command`. `meanwhile` runs just before
+ * the pick (the menu is open, the companion carries on).
+ */
+function fromMenu(name: string, path: string[], command: Command, aim: () => Point = () => chestOf(cast(name)), meanwhile: Task[] = []): Task[] {
+  const c = cast(name);
+  const tasks: Task[] = [
+    moveTo(aim, 0.7, true),
+    run(() => c.brain.pointerDown({ ...cur }, 2)),
+    wait(0.35),
+  ];
+  path.forEach((label, i) => {
+    const last = i === path.length - 1;
+    if (last) tasks.push(...meanwhile);
+    tasks.push(moveTo(() => linePoint(label), i ? 0.4 : 0.5), run(() => hover(label, last)), wait(last ? 0.22 : 0.32));
+  });
+  tasks.push(
+    run(() => {
+      closeMenu();
+      c.desktop.emit("command", command);
+      pvSay(`${name} command ${command}`);
+    }),
+  );
+  return tasks;
+}
+
+/** Asks her to walk off (the brain's public suggest) until she does, for up to `patience` seconds. */
+function walkOff(name: string, patience: number): Task {
+  let again = 0;
+  return {
+    update: (_dt, t) => {
+      const b = cast(name).brain;
+      if (b.busy) return true;
+      // A little gesture of hers may still be finishing: ask again shortly.
+      if (t >= again) {
+        b.suggest("walk");
+        again = t + 0.3;
+      }
+      return t >= patience;
+    },
+  };
+}
+
+/** What her status last told the others: free to play. */
+const free061 = (name: string) => cast(name).desktop.lastStatus?.free === true;
+/** A menu command straight to her, once she (and her partner) are free, or after `patience` anyway. */
+function command061(name: string, command: Command, partner?: string, patience = 1.5): Task[] {
+  return [
+    waitFor(() => free061(name) && (!partner || free061(partner)), patience),
+    run(() => {
+      cast(name).desktop.emit("command", command);
+      pvSay(`${name} command ${command}`);
+    }),
+  ];
+}
+const indexOf061 = (name: string) => cast(name).desktop.index;
+
+/** "Tell me something" for whoever of these is free first, within 2.5 s (none: nothing). */
+function remark061(...who: string[]): Task {
+  return {
+    update: (_dt, t) => {
+      const name = who.find(free061);
+      if (!name) return t >= 2.5;
+      cast(name).desktop.emit("command", "chat");
+      pvSay(`${name} command chat`);
+      return true;
+    },
+  };
+}
+
+// The user's input as the mate process reports it: idle seconds about once a second.
+let inputMs = 0;
+let idleIn = 0;
+let away061 = false;
+const lastCur = { x: NaN, y: NaN };
+function frame061(dt: number): void {
+  if (cur.x !== lastCur.x || cur.y !== lastCur.y || typing060) {
+    lastCur.x = cur.x;
+    lastCur.y = cur.y;
+    inputMs = simMs;
+  }
+  idleIn -= dt;
+  if (idleIn > 0 || away061) return;
+  idleIn = 1;
+  const seconds = Math.max(0, (simMs - inputMs) / 1000);
+  for (const c of companions) c.desktop.emit("idle", seconds);
+}
+
+/** Away for a while, then back: each one greets the user as soon as she is free. */
+function comeBack061(): Task[] {
+  const greeted = new Set<Companion>();
+  return [
+    run(() => {
+      away061 = true;
+      for (const c of companions) c.desktop.emit("idle", 600);
+    }),
+    wait(0.1),
+    {
+      update: (_dt, t) => {
+        for (const c of companions) {
+          if (greeted.has(c) || (c.desktop.lastStatus?.free !== true && t < 2.4)) continue;
+          greeted.add(c);
+          c.desktop.emit("idle", 0.2);
+        }
+        if (greeted.size < companions.length) return false;
+        away061 = false;
+        inputMs = simMs;
+        return true;
+      },
+    },
+  ];
+}
+
+function script061(): Task[] {
+  for (const c of companions) c.desktop.emit("context", { ...CONTEXT060 });
+  diaryText = "Note to self: Chloe and Cute Girl hug a lot, Kuro gets all the pets, and nobody does the dishes. ";
+  const girl = "cutegirl";
+  const chloe = "chloe";
+  const kuro = "kuro";
+  // What they start themselves: the opening chat, and a game after the kiss.
+  queue061.set(indexOf061(girl), [
+    { at: 0.8, intent: { kind: "chat", with: indexOf061(chloe) } },
+    { at: 28.3, intent: { kind: "game", game: "rps", with: indexOf061(chloe) } },
+  ]);
+  return [
+    jump({ x: 1500, y: 700 }),
+    wait(0.4),
+    say("New in 0.1.61: they live together, like housemates"),
+    // ~5 s: the two women chat on their own (her Life asks; the brain carries it out).
+    until(10.1),
+    // ~15 s: Play together ▸ Chloe ▸ Hug.
+    say("Play together \u25b8 pick who, and what"),
+    ...fromMenu(girl, ["Play together", cast(chloe).desktop.name, "Hug"], `play:${indexOf061(chloe)}:hug`),
+    moveTo(() => ({ x: 1480, y: 760 }), 0.9),
+    until(20.2),
+    say("At 100 % chatty, they talk to you a lot"),
+    remark061(kuro, girl),
+    until(24.8),
+    // ~27 s: a peck on the cheek.
+    say("A friendly peck on the cheek"),
+    ...command061(chloe, `play:${indexOf061(girl)}:kiss`, girl),
+    // ~30 s: a game of their own (her Life asks for rock-paper-scissors).
+    until(28.3),
+    waitFor(() => free061(girl) && free061(chloe), 2.5),
+    waitFor(() => !free061(girl) && !free061(chloe), 2.5),
+    say("At 100 % they play together on their own"),
+    until(33.0),
+    // ~37 s: Chloe kneels to pet Kuro, who purrs; Cute Girl tells the user something.
+    say("Kuro gets her pets, and purrs"),
+    ...command061(chloe, `play:${indexOf061(kuro)}:pet`, kuro, 2.5),
+    until(34.6),
+    remark061(girl),
+    until(40.4),
+    run(() => cast(girl).brain.suggest("stand")),
+    until(41.2),
+    // ~47 s: Dance ▸ Idol pop, picked while she walks off: she dances at once.
+    say("Dance from the menu, even mid-step"),
+    ...fromMenu(
+      girl,
+      ["Dance", DANCE_LABEL.danceIdol],
+      "dance:danceIdol",
+      () => {
+        const ch = chestOf(cast(girl));
+        return { x: ch.x + 10, y: ch.y };
+      },
+      [walkOff(girl, 3), wait(0.25)],
+    ),
+    moveTo(() => ({ x: 1480, y: 760 }), 1),
+    until(49.6),
+    say("The others clap along, or join in"),
+    until(55.4),
+    // ~58 s: typing where Chloe and Kuro are (not over the dance, which a menu dance finishes): they keep clear.
+    say("Typing? They keep clear of it"),
+    run(() => {
+      const x = (name: string) => cast(name).desktop.lastStatus?.x ?? 1000;
+      openEditorAt(Math.max(x(girl) + 130, Math.min(x(chloe), x(kuro)) - 50));
+    }),
+    wait(0.8),
+    run(() => typing(true)),
+    until(60.6),
+    run(() => typing(false)),
+    // ~61 s: back from a moment away, a wave.
+    say("\u2026and always happy to see you"),
+    ...comeBack061(),
+    moveTo(() => ({ x: 1380, y: 600 }), 1.2),
+    until(63.6),
+    say(""),
+    wait(0.4),
+  ];
+}
+
+const script: Task[] = preview ? previewScript() : preview060 ? script060() : preview061 ? script061() : [
   say("Your desktop companion drops in"),
   wait(1.6),
   moveTo(() => ({ x: headOf().x + H() * 0.75, y: headOf().y + H() * 0.2 }), 1.4),
@@ -1188,7 +1596,8 @@ function step(dt: number): boolean {
   const due = timers.filter((t) => t.at <= simMs);
   timers = timers.filter((t) => t.at > simMs);
   for (const t of due) t.fn();
-  if (preview060) frame060(dt);
+  if (preview060 || preview061) frame060(dt);
+  if (preview061) frame061(dt);
   stepScript(dt);
   sendCursor();
   for (const c of companions) {
@@ -1196,7 +1605,7 @@ function step(dt: number): boolean {
     stage(c);
   }
   relay();
-  if (preview060) previewWatch();
+  if (preview060 || preview061) previewWatch();
   for (const a of document.getAnimations()) {
     a.pause();
     a.currentTime = (Number(a.currentTime) || 0) + dt * 1000;

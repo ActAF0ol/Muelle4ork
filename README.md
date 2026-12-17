@@ -54,10 +54,14 @@ its head for a pat (with hearts), click to poke it, double-click for the time
 and right-click for options. Wiggle the pointer and they play with it. Left
 alone they sway, tilt their head, make finger hearts and peace signs, look
 around your screen, check out windows that open and sometimes say something
-cute. With two or more out they play together: pat-a-cake, rock, paper,
-scissors, dancing side by side and little chats. They know six dances, step
-out of the way while you type, and now and then tell you a fun fact, the
-weather or something about the kind of app you're using. They travel between
+cute. With two or more out they live together like housemates: they visit
+each other, chat using each other's names, react to what the others do and
+play together (pat-a-cake, rock, paper, scissors, dancing side by side, high
+fives, a friendly side hug, a peck on the cheek, and petting Kuro). Pick who
+plays with whom from *Play together* in the menu. They know six dances, step
+out of the way while you type, and tell you a fun fact, the weather or
+something about the kind of app you're using, as often as you like, up to
+almost non-stop. They travel between
 your monitors, nap when you're away, hide while an app is full screen, and
 can show your alarms in a speech bubble.
 
@@ -69,14 +73,15 @@ can show your alarms in a speech bubble.
   their size, how see-through they are, how lively they are (Lazy to Wild),
   how much they travel between monitors, what they do (hop between windows,
   play with the pointer, nap, tuck away while a window is maximized, smooth
-  motion), whether and how much they talk, whether they play with each other
-  and stay clear while you type, and the alarms.
+  motion), whether and how much they talk, whether and how often they play
+  with each other, whether they stay clear while you type, and the alarms.
 - **Add your own characters** with *Add character (.vrm)…*: any VRM model up
   to 128 MB, such as the ones on [VRoid Hub](https://hub.vroid.com/). Muelle
   keeps its copy in `%APPDATA%\Muelle\companions`. Use only models whose
   license allows it, and respect each author's terms.
 - **Light on your PC:** they run in a small program of their own,
-  `muelle-mate.exe`, that the Dock starts only while they are turned on. They
+  `muelle-mate.exe`, that the Dock starts only while they are turned on and
+  at least one character is checked. They
   draw nothing while hidden and never go online. They notice that you're
   typing without reading which keys you press, and comment on an app only by
   the kind of program it is, never its window titles or contents.

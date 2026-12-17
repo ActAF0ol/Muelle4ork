@@ -8,8 +8,8 @@ import {
   BEANS, BEND, BOUNCE, BRX, BRY, BX, BY, CAT_HEIGHT, CLAWS, CRX, CRY, CX, CY, clamp, EAR_FLAT, EAR_OUT,
   envelope, F_BLUSH, F_CLOSED, F_CROSS, F_EAR_FLAT, F_EAR_OUT, F_FANGS, F_FROWN, F_HAPPY, F_LID,
   F_LID_TILT, F_MOUTH_W, F_OPEN, F_OPEN_M, F_PUFF, F_ROUND, F_WIDE, F_WIDE_M, F_WINK, FACE_RATE, FACE_SIZE, OVER_F, OVER_N,
-  faceTarget, FAMILIES, type Family, FF, FN, G, gestures, GESTURES, HX, HY, IDLE_FROM, LEAN, LEG_LENGTH,
-  LEG_SIZE, LEGS, LINE, PAW, POSE_SIZE, POSES, PX, PY, RAISE, RX, RY, SCRUFF, SIDE_ON, slowBlink, smooth01,
+  faceTarget, FAMILIES, type Family, FF, FN, G, gestures, GESTURES, HX, HY, IDLE_FROM, known, LEAN, LEG_LENGTH,
+  LEG_SIZE, LEGS, LINE, PAW, POSE_SIZE, POSES, PURR_STROKE, PX, PY, RAISE, RX, RY, SCRUFF, SIDE_ON, slowBlink, smooth01,
   SPIN_C, SPIN_S, SQUISH, TAIL_A, TAIL_Z, TAIL_SEGMENTS, TAIL_STEP, TAIL_X, TAIL_Y, tailWave, TILT, TURN, type Ctx,
 } from "./pose";
 
@@ -281,7 +281,7 @@ class Ear {
   readonly xf: Xf;
   readonly shape: SVGPathElement;
   readonly pivot: Point;
-  /** The pink inside, hidden when he shows his back. */
+  /** The pink inside, hidden when she shows her back. */
   readonly inner: Fade;
 
   constructor(parent: Element, svg: SVGSVGElement, m: DOMMatrix, fur: string, readonly side: -1 | 1) {
@@ -361,7 +361,7 @@ export class CatBody implements Body {
   private readonly blushXf: Xf[];
   private readonly collar: Xf;
   private readonly collarFade: Fade;
-  /** Eyes, nose, mouth, whiskers and blush: hidden when he shows his back. */
+  /** Eyes, nose, mouth, whiskers and blush: hidden when she shows her back. */
   private readonly faceFade: Fade;
   private tailInFront = false;
   /** Where each front leg is drawn now: 0 behind the body, 1 under the head, 2 over it. */
@@ -400,6 +400,8 @@ export class CatBody implements Body {
   private twitchIn = 3;
   private twitchT = -1;
   private twitchSide = 0;
+  /** The last stroke of a petting the ear flick counted (-1: not petted). */
+  private petStroke = -1;
   // Idle life: slow blinks, tail-tip curls, an ear swiveling to listen.
   private slowIn = 6;
   private slowT = -1;
@@ -654,7 +656,7 @@ export class CatBody implements Body {
     // Gestures layer on top.
     let lx = NaN;
     let ly = NaN;
-    if (m.look && (g[G.reach] > 0.001 || ge[G.tilt] > 0.001 || ge[G.search] > 0.001 || ge[G.highFive] > 0.001 || ge[G.listen] > 0.001)) {
+    if (m.look && (g[G.reach] > 0.001 || ge[G.tilt] > 0.001 || ge[G.search] > 0.001 || ge[G.highFive] > 0.001 || ge[G.listen] > 0.001 || ge[G.purr] > 0.001)) {
       // The pointer in authored units (un-mirrored).
       const q = this.toPlace(m.look.x, m.look.y);
       const side = Math.abs(this.side) < 0.3 ? 0.3 * Math.sign(this.side || 1) : this.side;
@@ -700,6 +702,18 @@ export class CatBody implements Body {
       this.twitchSide = this.rand() < 0.5 ? 0 : 1;
       this.twitchIn = 3 + this.rand() * 7;
     }
+    // Petted: an ear flicks as her hand leaves it, every other stroke, one ear then the other.
+    const pet = this.gestureEff[G.purr];
+    if (pet > 0.5 && m.gesture === "purr") {
+      const k = Math.floor((m.gestureTime - 0.8 * PURR_STROKE) / PURR_STROKE);
+      if (k >= 0 && k !== this.petStroke) {
+        this.petStroke = k;
+        if (k % 2 === 1 && this.twitchT < 0) {
+          this.twitchT = 0;
+          this.twitchSide = (k >> 1) % 2;
+        }
+      }
+    } else this.petStroke = -1;
     if (this.twitchT >= 0) {
       this.twitchT += dt;
       if (this.twitchT > 0.35) this.twitchT = -1;
@@ -707,7 +721,7 @@ export class CatBody implements Body {
     // Idle life. A slow blink only when calm and awake, on a resting base.
     const g = m.gesture;
     const calm = !m.eyesClosed && (m.mood === "neutral" || m.mood === "relaxed" || m.mood === "happy") &&
-      (g === "none" || g === "heart" || g === "chin") && (m.base === "stand" || m.base === "sit" || m.base === "floorSit");
+      (g === "none" || g === "heart" || g === "chin" || !known(g)) && (m.base === "stand" || m.base === "sit" || m.base === "floorSit");
     this.slowIn -= dt;
     if (this.slowT < 0 && this.slowIn <= 0) {
       this.slowIn = 8 + this.rand() * 12;
@@ -842,7 +856,7 @@ export class CatBody implements Body {
 
     // The turntable turn (the spin, or turned toward a partner): x narrows
     // by its cosine and nearer parts come forward by their depth times its
-    // sine; past side on he shows his back.
+    // sine; past side on she shows her back.
     const spinC = p[SPIN_C];
     const xs = side * spinC;
     const zs = side * p[SPIN_S];
@@ -871,8 +885,8 @@ export class CatBody implements Body {
     const both = g[G.shy] > 0.3 || g[G.cheer] > 0.3 || g[G.heart] > 0.3 || g[G.waveBoth] > 0.3 || e[CHIN] > 0.5;
     const near = both || g[G.wave] > 0.3 || g[G.reach] > 0.3 || g[G.fingerHeart] > 0.3 || g[G.peace] > 0.3 ||
       this.weights[PEEK] > 0.5 || p[OVER_N] > 0.4;
-    // Turned side on, the far front paw goes behind him (front toward +x,
-    // that is the +x one); showing his back, both do.
+    // Turned side on, the far front paw goes behind her (front toward +x,
+    // that is the +x one); showing her back, both do.
     const turned = !backView && Math.abs(p[SPIN_S]) > 0.6;
     const ffSlot = backView || (turned && p[SPIN_S] < 0) ? 0 : both || p[OVER_F] > 0.4 ? 2 : sideOn > 0.5 ? 0 : 1;
     const fnSlot = backView || (turned && p[SPIN_S] > 0) ? 0 : near ? 2 : 1;
@@ -890,7 +904,7 @@ export class CatBody implements Body {
     // Tail.
     this.drawTail(xs, zs, puff);
     // In a loaf, or hugging herself, the tail wraps round the front; turned
-    // round, it comes in front when it is on the near side of him.
+    // round, it comes in front when it is on the near side of her.
     const tailFront = (e[LOAF] + e[CHIN] * (1 - this.ctx.ledge) + g[G.hug] + g[G.listen] > 0.5 && this.stretch < 0.5) ||
       this.tailDepth > 20;
     if (tailFront !== this.tailInFront) {
@@ -979,7 +993,7 @@ export class CatBody implements Body {
     const back = Math.min(4, el2 * 0.5);
     ex = px - (ex / el2) * back;
     ey = py - (ey / el2) * back;
-    // Held up, the paws lag when the pointer drags him around.
+    // Held up, the paws lag when the pointer drags her around.
     const lag = this.dangleW * (i >= 2 ? 0.3 : 0.15);
     const lagX = this.drag.x * lag;
     const lagY = this.drag.y * lag * 0.5;

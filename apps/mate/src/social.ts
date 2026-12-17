@@ -15,9 +15,15 @@
 import type { Context, Peer, SocialMessage } from "./desktop";
 import { chatScript, type GameMoment, type Kind, type Speaker } from "./chatter";
 import {
+  CHEEK_KISS_AT,
   DANCES,
   DANCE_BPM,
   DANCE_PHRASE_BEATS,
+  EMBRACE_BACK,
+  EMBRACE_FRONT,
+  KISS_GIVER,
+  KISS_RECEIVER,
+  PAIR_GAMES,
   RPS_REVEAL,
   type Dance,
   type Game,
@@ -35,6 +41,8 @@ export const PHRASE_SECONDS = (DANCE_PHRASE_BEATS * 60) / DANCE_BPM;
 export const INVITE_WAIT = 3000;
 /** How long both have to reach their spots once accepted, ms. */
 export const MEET_WAIT = 15000;
+/** The same when one of them comes over from another monitor, ms. */
+export const FAR_WAIT = 45000;
 /** The shared start is this far after "go", ms: time for the message to arrive. */
 export const START_LEAD = 900;
 /** The longest plan accepted, seconds. */
@@ -60,6 +68,12 @@ export interface Act {
   note?: boolean;
   /** The same gesture goes on from the step before (its time keeps running: a hand stays shown). */
   cont?: boolean;
+  /** Hearts over her now and then (a hug, the cat purring). */
+  heart?: boolean;
+  /** Seconds into the step when one heart pops (the peck on the cheek). */
+  pop?: number;
+  /** She is drawn in front of her partner for this step (her window raised). */
+  raise?: boolean;
 }
 
 export interface PlanStep {
@@ -106,6 +120,10 @@ export interface Session {
   plan: Plan | null;
   /** The plan's length, seconds. */
   length: number;
+  /** How long they have to reach their spots, ms (longer when one comes from another monitor). */
+  wait: number;
+  /** The user picked this partner and game from the menu. */
+  picked: boolean;
 }
 
 /** How a companion plays along: the brain. */
@@ -113,8 +131,12 @@ export interface SocialHost {
   /** Wall-clock ms, the same for every companion on this machine. */
   now(): number;
   send(to: number, message: SocialMessage): void;
-  /** Whether she would play this game with that companion now, there. */
-  willPlay(game: GameKind, from: number, meet: Meet): boolean;
+  /**
+   * Whether she would play this game with that companion now, there
+   * (`picked` from the user's menu: then, if she can't, she says why). Also
+   * asked, for her answer only, when a picked invite finds her busy in a game.
+   */
+  willPlay(game: GameKind, from: number, meet: Meet, picked: boolean): boolean;
   /** Sets off to her spot; false when she cannot get there. */
   goTo(meet: Meet, role: 0 | 1): boolean;
   /** The plan to play (asked of the inviter once both are ready). */
@@ -178,6 +200,15 @@ const MOMENTS: Record<GameMoment, true> = {
   applause: true,
   highFive: true,
   thanks: true,
+  hug: true,
+  hugged: true,
+  kiss: true,
+  kissed: true,
+  pet: true,
+  petted: true,
+  busy: true,
+  sleepy: true,
+  coming: true,
 };
 const GAMES: Record<GameKind, true> = { pattyCake: true, rps: true, dance: true, chat: true, highFive: true, hug: true, kiss: true, pet: true };
 
@@ -192,14 +223,28 @@ export function isDance(v: unknown): v is Dance {
   return typeof v === "string" && (DANCES as readonly string[]).includes(v);
 }
 
-/** The games two companions can play: rock-paper-scissors needs two pairs of hands. */
-export function gamesFor(a: Kind, b: Kind): GameKind[] {
-  return a === "vrm" && b === "vrm" ? ["pattyCake", "rps", "dance", "chat"] : ["pattyCake", "dance", "chat"];
+const CATS_ONLY: readonly GameKind[] = ["pattyCake", "dance", "chat"];
+
+/**
+ * The games two companions can play, in the menu's order (types.ts
+ * PAIR_GAMES): two women everything but petting; a woman and the cat
+ * pat-a-cake, a dance, petting and a chat (no hands for rock-paper-scissors,
+ * no hugs or kisses).
+ */
+export function gamesFor(a: Kind, b: Kind): readonly GameKind[] {
+  if (a === "vrm" && b === "vrm") return PAIR_GAMES.vv;
+  if (a === "vrm" || b === "vrm") return PAIR_GAMES.vc;
+  return CATS_ONLY;
 }
 
-/** Whether a companion of this kind plays this game. */
+/** Whether two companions of these kinds play this game together. */
+export function canPlay(a: Kind, b: Kind, game: GameKind): boolean {
+  return gamesFor(a, b).includes(game);
+}
+
+/** Whether a companion of this kind plays this game at all (with someone). */
 export function plays(kind: Kind, game: GameKind): boolean {
-  return game !== "rps" || kind === "vrm";
+  return kind === "vrm" || (game !== "rps" && game !== "hug" && game !== "kiss" && game !== "highFive");
 }
 
 function readAct(x: unknown): Act | null {
@@ -233,6 +278,12 @@ function readAct(x: unknown): Act | null {
   }
   if (o.note !== undefined) act.note = o.note === true;
   if (o.cont !== undefined) act.cont = o.cont === true;
+  if (o.heart !== undefined) act.heart = o.heart === true;
+  if (o.pop !== undefined) {
+    if (!num(o.pop) || o.pop < 0 || o.pop > 30) return null;
+    act.pop = o.pop;
+  }
+  if (o.raise !== undefined) act.raise = o.raise === true;
   return act;
 }
 
@@ -303,7 +354,7 @@ export function buildPlan(
   dance?: Dance,
 ): Plan {
   const steps: PlanStep[] = [];
-  const both = (d: number, x: Act, y: Act = { ...x, say: undefined, text: undefined, at: undefined, for: undefined }) =>
+  const both = (d: number, x: Act, y: Act = { ...x, say: undefined, text: undefined, at: undefined, for: undefined, raise: undefined }) =>
     steps.push({ d, a: [x, y] });
   switch (game) {
     case "pattyCake": {
@@ -373,6 +424,40 @@ export function buildPlan(
       both(0.9, { g: "none", m: "happy" });
       break;
     }
+    case "hug": {
+      // A side hug: the one who asked in front (her hand on the other's shoulder), a gentle sway, hearts.
+      const d = 4.5 + rand() * 1.5;
+      steps.push({
+        d,
+        a: [
+          { g: "embrace", v: EMBRACE_FRONT, m: "happy", say: "hug", for: 2, heart: true, raise: true },
+          { g: "embrace", v: EMBRACE_BACK, m: "happy", say: "hugged", at: 1.6, for: 2.2, heart: true },
+        ],
+      });
+      both(0.9, { g: "none", m: "happy" });
+      break;
+    }
+    case "kiss": {
+      // A friendly peck on the cheek: the one who asked gives it, in front; a blush and a heart.
+      steps.push({
+        d: 2.6,
+        a: [
+          { g: "cheekKiss", v: KISS_GIVER, m: "happy", say: "kiss", for: 1.1, raise: true },
+          { g: "cheekKiss", v: KISS_RECEIVER, m: "happy", pop: CHEEK_KISS_AT, say: "kissed", at: CHEEK_KISS_AT + 0.3, for: 2 },
+        ],
+      });
+      steps.push({ d: 1.2, a: [{ g: "none", m: "happy" }, { g: "shy", m: "happy" }] });
+      break;
+    }
+    case "pet": {
+      // The woman kneels and strokes the cat (whoever asked); the cat purrs, hearts.
+      const d = 5 + rand() * 3;
+      const woman: Act = { g: "petCat", m: "happy", say: "pet", at: 0.4, for: 2.2, raise: true };
+      const cat: Act = { g: "purr", m: "happy", say: "petted", at: 2.4, for: 2.2, heart: true };
+      steps.push({ d, a: a.kind === "cat" && b.kind !== "cat" ? [cat, woman] : [woman, cat] });
+      both(0.9, { g: "none", m: "happy" });
+      break;
+    }
   }
   return { game, steps };
 }
@@ -390,13 +475,18 @@ export class Social {
     private readonly host: SocialHost,
   ) {}
 
-  /** Asks `partner` to play; false when already busy with someone. */
-  invite(partner: number, game: GameKind, meet: Meet): boolean {
+  /**
+   * Asks `partner` to play; false when already busy with someone. `picked`:
+   * the user chose her from the menu (she answers even when she can't);
+   * `far`: she comes over from another monitor (more time to get there).
+   */
+  invite(partner: number, game: GameKind, meet: Meet, picked = false, far = false): boolean {
     if (this.session || partner === this.index) return false;
     const now = this.host.now();
     const id = `${this.index}.${++sessions}.${Math.round(now) % 1e9}`;
-    this.session = { id, game, role: 0, partner, meet, phase: "inviting", since: now, readyMe: false, readyThem: false, start: 0, plan: null, length: 0 };
-    this.host.send(partner, { kind: "invite", id, game, meet: { ...meet } });
+    const wait = far ? FAR_WAIT : MEET_WAIT;
+    this.session = { id, game, role: 0, partner, meet, phase: "inviting", since: now, readyMe: false, readyThem: false, start: 0, plan: null, length: 0, wait, picked };
+    this.host.send(partner, { kind: "invite", id, game, meet: { ...meet }, picked, wait });
     return true;
   }
 
@@ -457,20 +547,28 @@ export class Social {
       return;
     }
     const s = this.session;
+    const picked = msg.picked === true;
     if (s) {
-      // Asked by the one she is asking herself: the lower index's invite wins.
-      if (s.role === 0 && s.phase === "inviting" && s.partner === from && from < this.index) this.end("crossed");
-      else {
-        if (!(s.role === 0 && s.phase === "inviting" && s.partner === from)) reply("decline", { why: "busy" });
+      if (s.role === 0 && s.phase === "inviting" && s.partner === from) {
+        // Asked by the one she is asking herself: one the user picked beats one of their own;
+        // otherwise the lower index's invite wins. Both work it out alike, so one goes on.
+        const theirs = picked !== s.picked ? picked : from < this.index;
+        if (!theirs) return;
+        this.end("crossed");
+      } else {
+        // Busy with someone else. Picked from the user's menu, she says why herself.
+        if (picked) this.host.willPlay(game, from, meet, true);
+        reply("decline", { why: "busy" });
         return;
       }
     }
-    if (!this.host.willPlay(game, from, meet)) {
+    if (!this.host.willPlay(game, from, meet, picked)) {
       reply("decline", { why: "busy" });
       return;
     }
     const now = this.host.now();
-    this.session = { id: msg.id, game, role: 1, partner: from, meet, phase: "meeting", since: now, readyMe: false, readyThem: false, start: 0, plan: null, length: 0 };
+    const wait = num(msg.wait) ? Math.max(MEET_WAIT, Math.min(FAR_WAIT, msg.wait)) : MEET_WAIT;
+    this.session = { id: msg.id, game, role: 1, partner: from, meet, phase: "meeting", since: now, readyMe: false, readyThem: false, start: 0, plan: null, length: 0, wait, picked };
     if (!this.host.goTo(meet, 1)) {
       this.session = null;
       reply("decline", { why: "route" });
@@ -511,7 +609,7 @@ export class Social {
     if (!s) return;
     const now = this.host.now();
     if (s.phase === "inviting" && now - s.since > INVITE_WAIT) this.cancel("no answer");
-    else if (s.phase === "meeting" && now - s.since > MEET_WAIT) this.cancel("late");
+    else if (s.phase === "meeting" && now - s.since > s.wait) this.cancel("late");
     else if (s.phase === "starting" && now >= s.start) {
       s.phase = "playing";
       s.since = now;

@@ -18,6 +18,9 @@ pub const MAX_MODEL_BYTES: u64 = 128 * 1024 * 1024;
 /// `kuro` is drawn in code: no file.
 pub const CAT: &str = "kuro";
 
+/// The most characters out at once: their windows are numbered from 0.
+pub const MAX_OUT: usize = 64;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -102,6 +105,24 @@ pub fn resolve(
         }
     }
     (found, missing)
+}
+
+/// What it takes to go from the characters out (`out`, by id, in window
+/// order) to `wanted`: the places in `out` of those put away, and the
+/// wanted characters not out yet, in order. An empty `wanted` puts every
+/// one away and brings none out.
+pub fn changes<'a>(out: &[&str], wanted: &'a [Character]) -> (Vec<usize>, Vec<&'a Character>) {
+    let away = out
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| !wanted.iter().any(|c| c.id == **id))
+        .map(|(place, _)| place)
+        .collect();
+    let new = wanted
+        .iter()
+        .filter(|c| !out.contains(&c.id.as_str()))
+        .collect();
+    (away, new)
 }
 
 /// Why a file is not a model the window may load.
@@ -219,6 +240,38 @@ mod tests {
         assert_eq!(missing, [("chloe".to_owned(), folder.join("chloe.vrm"))]);
         assert_eq!(read_model(&folder.join("plu.vrm")).expect("read").len(), 20);
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn no_characters_chosen_means_none_out_and_nothing_missing() {
+        let folder = Path::new("/nowhere/companions");
+        let (found, missing) = resolve(&[], &[folder], folder);
+        assert!(found.is_empty() && missing.is_empty());
+    }
+
+    fn character(id: &str) -> Character {
+        Character {
+            id: id.to_owned(),
+            kind: if id == CAT { Kind::Cat } else { Kind::Vrm },
+            name: display_name(id),
+            model: None,
+        }
+    }
+
+    #[test]
+    fn an_empty_list_puts_every_one_away_and_a_new_one_comes_back() {
+        let none: [Character; 0] = [];
+        assert_eq!(changes(&["kuro", "plu"], &none), (vec![0, 1], vec![]));
+        assert_eq!(changes(&[], &none), (vec![], vec![]));
+        let kuro = [character("kuro")];
+        assert_eq!(changes(&[], &kuro), (vec![], vec![&kuro[0]]));
+        assert_eq!(changes(&["kuro"], &kuro), (vec![], vec![]));
+        let two = [character("chloe"), character("kuro")];
+        assert_eq!(
+            changes(&["plu", "kuro"], &two),
+            (vec![0], vec![&two[0]]),
+            "plu goes, kuro stays, chloe comes"
+        );
     }
 
     #[test]

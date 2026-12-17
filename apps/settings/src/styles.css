@@ -1199,6 +1199,8 @@ input:focus-visible {
 
 /* Companions: a card per character, checked while it is out on the desktop. */
 .companion-intro { margin: 0; padding: 12px 14px 0; }
+/* Desktop companions is on, but nobody is checked. */
+.companion-none { padding-top: 6px; color: var(--text); font-weight: 500; }
 .companion-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; padding: 12px 14px 14px; }
 .companion-card { position: relative; display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 8px 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); transition: border-color .16s ease, background .16s ease; }
 .companion-card[data-out] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--card)); box-shadow: 0 0 0 1px var(--accent); }

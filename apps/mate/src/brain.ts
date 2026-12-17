@@ -2,7 +2,21 @@
 // `pos` is the anchor (the feet when standing, the seat when sitting, the
 // grip while held), and the window is placed around it every frame.
 
-import { DANCES, restingMotion, type Body, type Dance, type Gesture, type Motion, type Mood, type Point } from "./types";
+import {
+  DANCES,
+  EMBRACE_FACING,
+  EMBRACE_GAP,
+  KISS_FACING,
+  KISS_GAP,
+  PET_GAP,
+  restingMotion,
+  type Body,
+  type Dance,
+  type Gesture,
+  type Motion,
+  type Mood,
+  type Point,
+} from "./types";
 import type {
   Command,
   CompanionSettings,
@@ -18,8 +32,9 @@ import type {
   Typing,
 } from "./desktop";
 import type { Effects } from "./fx";
-import { Chatter, gameLine, type ChatterInput, type Kind, type Remark } from "./chatter";
-import { buildPlan, gamesFor, isDance, plays, PHRASE_SECONDS, sideBySide, Social, type GameKind, type Meet, type Plan, type Session } from "./social";
+import { Chatter, gameLine, reactLine, type ChatterInput, type Kind, type LifeEvent, type Remark, type Speaker } from "./chatter";
+import { buildPlan, canPlay, gamesFor, isDance, isGame, plays, PHRASE_SECONDS, sideBySide, Social, type GameKind, type Meet, type Plan, type Session } from "./social";
+import { Life, type LifeInput, type LifeIntent } from "./life";
 
 /** The part of a window's top edge she can use (visible, on a screen, not at its very top). */
 interface Spot {
@@ -87,7 +102,9 @@ type Step =
   /** Pops out at one monitor's edge and in at another's (not side by side). */
   | { kind: "warp"; screen: number; side: -1 | 1 }
   /** Falls asleep where the walk before it ended. */
-  | { kind: "nap"; asked: boolean };
+  | { kind: "nap"; asked: boolean }
+  /** Off to another monitor's floor, the way `planTravel` finds (planned when she gets to it) (0.1.61). */
+  | { kind: "travel"; screen: number };
 
 /** What she is looking at. */
 type Attn = "pointer" | "window" | "spot" | "ahead";
@@ -114,7 +131,19 @@ export interface BrainOptions {
   chatter?: ChatterLike;
   /** Seeds her own random stream for the 0.1.60 behaviors (games, dances, typing, chatter). */
   seed?: number;
+  /** Her life with the others (who to spend time with, and how); a `Life` when left out (0.1.61). */
+  life?: LifeLike;
 }
+
+/** What the brain needs of `Life` (tests bring their own). */
+export interface LifeLike {
+  next(input: LifeInput): LifeIntent;
+  did(kind: "game" | "chat" | "visit" | "react", now: number, partner?: number, game?: GameKind): void;
+  saw(event: LifeEvent, about: number, now: number): void;
+}
+
+/** The moments companions tell each other about (chatter.ts LifeEvent). */
+const MOMENTS: readonly LifeEvent[] = ["arrive", "back", "wake", "nap", "dance", "held", "dropped", "patted", "petted", "won", "remark", "leave"];
 
 type Weighted = readonly (readonly [Gesture, number])[];
 
@@ -154,6 +183,8 @@ const JUMP_RISE = 2.45;
 const AWAY = 60;
 /** Seconds between phrases she says unprompted, at least; prompted ones (welcome back, pats). */
 const PHRASE_GAP = 180;
+/** A phrase of her own no sooner than this after any other bubble of hers came up (seconds). */
+const PHRASE_AFTER = 8;
 const REPLY_GAP = 30;
 /** A nap from the menu ends by itself after this long at most (30 … 60 minutes). */
 const NAP_LONGEST = 1800;
@@ -180,8 +211,10 @@ const CAT_SHARE = 0.4;
 const HEAD_SHARE: Record<Kind, number> = { vrm: 0.9, cat: 0.72 };
 /** Turned toward a partner this much while playing, so both faces stay in view. */
 const FACE_PARTNER = 0.7;
-/** Mean seconds between games at activity 0.5, for the whole group out together. */
-const GAME_EVERY = 420;
+/** The user counts as here with input this recently (seconds): their life together goes on only then (0.1.61). */
+const USER_HERE = 120;
+/** The same moment of hers is told to the others at most this often (seconds). */
+const MOMENT_GAP = 4;
 /** Mean seconds between dances of her own at activity 0.5. */
 const DANCE_EVERY = 1200;
 /** The cute pose after a dance, seconds. */
@@ -213,6 +246,20 @@ const pick = <T,>(items: [T, number][]): T => {
 const share = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) ? clamp(v, 0, 1) : fallback);
 
 /** A random stream of her own (mulberry32), so the 0.1.60 behaviors leave `Math.random`'s sequence to the rest. */
+/** A peer's kind as the chatter and games know it. */
+function kindOf(p: Peer): Kind {
+  return p.kind === "cat" ? "cat" : "vrm";
+}
+
+/** How far she turns to her partner for a gesture of a game (Motion.facing magnitude). */
+function facingFor(g: Gesture): number {
+  if (isDance(g)) return 0.4;
+  if (g === "embrace") return EMBRACE_FACING;
+  if (g === "cheekKiss") return KISS_FACING;
+  if (g === "purr") return 0.5;
+  return FACE_PARTNER;
+}
+
 function stream(seed: number): () => number {
   let a = (Math.floor(seed % 4294967296) ^ 0x9e3779b9) >>> 0;
   return () => {
@@ -471,13 +518,42 @@ export class Brain {
   /** Looking at a partner's (or a dancer's) head, screen pixels. */
   private lookPeer = false;
   private readonly peerHead: Point = { x: 0, y: 0 };
-  /** No game of her own before this (brain time); greetings likewise. */
-  private gameNextAt = 0;
-  private greetNextAt = 0;
-  /** The free companion close by at the last look, for the greeting (-1 none). */
-  private nearPeer = -1;
   /** "Play" from the menu: a shrug if nobody plays. */
   private forcedPlay = false;
+  /** The partner was picked from the menu: if she can't, her own answer says so (no shrug). */
+  private pickedPlay = false;
+  // Life together (0.1.61).
+  private readonly life: LifeLike;
+  private readonly lifeInput: LifeInput;
+  /** The game she last told Life about (its id). */
+  private lifeDid = "";
+  /** When she last told the others of each of her moments (brain time). */
+  private readonly momentAt = new Map<LifeEvent, number>();
+  /** Told the others she is out (once there were others). */
+  private arrived0 = false;
+  private lastScreen = -1;
+  /** A visit: the companion she goes to and hangs out with (-1 none), until when, whether she is there yet. */
+  private visitWith = -1;
+  private visitUntil = 0;
+  private visitThere = false;
+  private visitTries = 0;
+  /** Turned to someone she just said something to, until then. */
+  private turnUntil = 0;
+  private momentCount = 0;
+  /** When her last bubble came up (any kind). */
+  private saidAt = -100;
+  /** For her chatter: the others out (kind and name, a new array only when that changes), windows seen for the first time, moves of her window. */
+  private others: readonly Speaker[] = [];
+  private readonly windowIds = new Set<number>();
+  private windowsPrimed = false;
+  private windowsOpened = 0;
+  private windowMoved = 0;
+  /** "Play" from the menu while she was in the air: once she is down (-1 the nearest one, -2 none). */
+  private pendingPlay = -2;
+  private pendingGame: GameKind | undefined = undefined;
+  /** Hearts during a hug or while purring, and the one heart of a peck, in the step playing. */
+  private gameHeartIn = 0;
+  private popShown = false;
   /** A dance she does (hers, or one she joined); null when not dancing. */
   private danceName: Dance | null = null;
   /** Wall ms the dance's beat counts from, and its length in seconds (the cute pose follows). */
@@ -502,6 +578,10 @@ export class Brain {
   private kneelPlay = false;
   /** Tucked away from typing out of a nap the user asked for: back out, she lies down again. */
   private napAfterTuck = false;
+  /** The dance going on, or waiting to, was asked from the menu: nothing but the user ends it (0.1.61). */
+  private danceAsked = false;
+  /** When she last came back out of a tuck (her walk in). */
+  private backAt = -10;
   private keepOutCheck = 0;
   // Typing, screen pixels.
   private typingOn = false;
@@ -541,8 +621,21 @@ export class Brain {
     this.name = options.name ?? (body.kind === "cat" ? "Kuro" : "Mate");
     this.clock = options.clock ?? Date.now;
     this.wall = this.clock();
-    this.rand = stream(options.seed ?? (this.wall % 2147483647) + 7919 * (index + 1));
+    const seed = options.seed ?? (this.wall % 2147483647) + 7919 * (index + 1);
+    this.rand = stream(seed);
     this.chatter = options.chatter ?? new Chatter(this.kind, this.name, index, this.rand);
+    // Life has a stream of its own, so the rest of her doesn't change with it.
+    this.life = options.life ?? new Life(index, this.kind, stream(seed + 4241));
+    this.lifeInput = {
+      now: 0,
+      wall: this.wall,
+      self: { index, kind: this.kind, name: this.name, screen: 0, x: 0, free: false },
+      peers: [],
+      settings: this.settings,
+      userHere: false,
+      typing: false,
+      height: 0,
+    };
     this.chatterInput = {
       now: 0,
       wall: new Date(this.wall),
@@ -557,7 +650,7 @@ export class Brain {
     this.social = new Social(index, {
       now: () => this.clock(),
       send: (to, message) => this.desktop.social(to, message),
-      willPlay: (game, from, meet) => this.willPlay(game, from, meet),
+      willPlay: (game, from, meet, picked) => this.willPlay(game, from, meet, picked),
       goTo: (meet, role) => this.goMeet(meet, role),
       plan: (game, partner) => this.makePlan(game, partner),
       ended: (why, session) => this.gameEnded(why, session),
@@ -790,7 +883,24 @@ export class Brain {
     }
     // A window that appeared, moved or changed size catches her eye.
     if (this.started && this.ledgesSeen && !changed) this.noticeWindows(before, ledges);
+    if (this.started) this.countWindows(ledges);
     if (this.started) this.ledgesSeen = true;
+  }
+
+  /** Counts windows seen for the first time since she came out (ids only, for her chatter). */
+  private countWindows(ledges: readonly Ledge[]): void {
+    // Bounded: after very many, start again (the next refresh only fills it back in).
+    if (this.windowIds.size > 4000) {
+      this.windowIds.clear();
+      this.windowsPrimed = false;
+    }
+    for (let i = 0; i < ledges.length; i++) {
+      const id = ledges[i].window;
+      if (this.windowIds.has(id)) continue;
+      this.windowIds.add(id);
+      if (this.windowsPrimed) this.windowsOpened++;
+    }
+    this.windowsPrimed = true;
   }
 
   /** The usable pieces of the ledges: on a screen, below its top, above its floor, wide enough. */
@@ -1122,7 +1232,7 @@ export class Brain {
 
   /** Whether she may fall asleep from idling now. */
   private canDoze(): boolean {
-    return this.calm() && !this.engaged() && this.time >= this.noNapUntil && !(this.bubbleUntil >= this.time && this.bubbleKind !== "phrase");
+    return this.calm() && !this.engaged() && !this.pendingDance && this.time >= this.noNapUntil && !(this.bubbleUntil >= this.time && this.bubbleKind !== "phrase");
   }
 
   /** The user is back after a while away: a happy greeting. */
@@ -1166,6 +1276,8 @@ export class Brain {
       this.fall();
       return;
     }
+    // The window she stands on was moved (for her chatter: a count, nothing else).
+    if (Math.abs(dx) > 0.5) this.windowMoved++;
     // Her stretch of the edge moves with the window, inside its new edge.
     const next = this.ledgeSupport(spot, l);
     const left = Math.max(next.left, s.left + dx);
@@ -1191,6 +1303,7 @@ export class Brain {
     if (covered && this.mode !== "hidden") {
       this.endEngaged("hidden");
       this.pendingDance = null;
+      this.pendingPlay = -2;
       this.pressed = null;
       if (this.mode === "held") {
         // Let go of her: she will be standing (falling) when shown again.
@@ -1199,6 +1312,8 @@ export class Brain {
         this.vel.y = 0;
         this.beforeHidden = "air";
       } else this.beforeHidden = this.mode;
+      this.endVisit();
+      this.moment("leave");
       this.enter("hidden");
       this.desktop.show(false);
       // The others hear she is gone at once (nothing runs while hidden).
@@ -1255,6 +1370,10 @@ export class Brain {
     else if (name === "time") this.tellTime();
     else if (name === "chat") this.chatNow();
     else if (name === "play") this.play();
+    else if (typeof name === "string" && name.startsWith("play:")) {
+      const m = /^play:(\d{1,4})(?::(\w{1,24}))?$/.exec(name);
+      if (m) this.playWith(Number(m[1]), m[2]);
+    }
     else if (name === "dance") this.danceNow(DANCES[Math.min(DANCES.length - 1, Math.floor(this.rand() * DANCES.length))]);
     else if (typeof name === "string" && name.startsWith("dance:")) {
       const id = name.slice(6);
@@ -1376,6 +1495,12 @@ export class Brain {
     }
     const n = this.clicks.length;
     const head = this.headCss();
+    if (this.danceAsked) {
+      // Dancing for the user: a happy little start, and the dance goes on.
+      this.mood("happy", 1);
+      this.fx.bang({ x: head.x + head.r * 0.9, y: head.y - head.r * 1.4 });
+      return;
+    }
     // Clicked a lot while playing: she has had enough of the game.
     if (n > 2) this.endEngaged("clicked");
     if (n <= 2) {
@@ -1414,6 +1539,7 @@ export class Brain {
     if (this.mode === "hidden" || this.mode === "held") return;
     this.endEngaged("held");
     this.pendingDance = null;
+    this.pendingPlay = -2;
     if (this.mode === "nap") this.mood("surprised", 1);
     // The anchor moves from the feet (or seat) up to the grip, where she hangs.
     const lift = this.H * this.body.grip - (this.isSeated() ? this.H * this.body.seat : 0);
@@ -1435,6 +1561,8 @@ export class Brain {
     this.enter("held");
     this.gesture("none", 0);
     this.mood("surprised", 0.7);
+    this.endVisit();
+    this.moment("held");
   }
 
   private drop(): void {
@@ -1453,6 +1581,7 @@ export class Brain {
     const speed = Math.hypot(this.vel.x, this.vel.y);
     this.placedByHand = speed < GENTLE_DROP * this.H;
     this.enter("air");
+    this.moment("dropped");
     void this.refresh(true);
     // Put down onto a window: people aim at the window, not at its exact top
     // line, so feet a little inside it still mean "on it".
@@ -1486,6 +1615,7 @@ export class Brain {
     if (!this.support || this.mode === "hidden" || this.mode === "held" || this.mode === "air") return;
     this.endEngaged("nap");
     this.pendingDance = null;
+    this.pendingPlay = -2;
     if (this.mode === "tucked") {
       // Not half off the screen: out first, then the nap.
       this.comeBack();
@@ -1501,6 +1631,7 @@ export class Brain {
     this.napAsked = asked;
     this.napUntil = asked ? this.time + NAP_LONGEST * (1 + Math.random()) : Infinity;
     this.gesture("none", 0);
+    this.moment("nap");
   }
 
   /** `drowsy`: up only to get out of the way, the nap to go on (no start, no stretch). */
@@ -1516,6 +1647,7 @@ export class Brain {
     }
     this.mood("surprised", 0.5);
     this.gesture("stretch", 2.3);
+    this.moment("wake");
   }
 
   private tellTime(): void {
@@ -1542,6 +1674,7 @@ export class Brain {
     }
     this.bubbleText = [text, detail];
     this.bubbleUntil = this.time + seconds;
+    this.saidAt = this.time;
     this.bubbleKind = kind;
     // Remarks keep their distance from anything else she says.
     if (kind !== "remark") this.chatter.spoke(this.time);
@@ -1642,6 +1775,8 @@ export class Brain {
     if (this.typingOn || this.social.session) return false;
     if (this.time - this.inputAt > 20) return false;
     if (this.time - this.phraseAt < (prompted ? REPLY_GAP : PHRASE_GAP)) return false;
+    // A little word of her own not right after something else she said.
+    if (!prompted && this.time - this.saidAt < PHRASE_AFTER) return false;
     // Not the moment she appears, either (several companions not all at once).
     if (!prompted && this.time < 60 + this.index * 50) return false;
     this.phraseAt = this.time;
@@ -1659,6 +1794,7 @@ export class Brain {
     if (this.mode === "hidden" || this.mode === "held") return;
     this.endEngaged("tuck");
     this.pendingDance = null;
+    this.pendingPlay = -2;
     if (this.mode === "tucked") {
       // Asked while already tucked for a maximized window: stay, for the stronger reason.
       if (reason === "asked") this.tuckReason = reason;
@@ -1683,13 +1819,14 @@ export class Brain {
     this.napAsked = false;
   }
 
-  private comeBack(): void {
+  /** Out of a tuck; `asked` from the menu (a dance), quickly, even into where they type. */
+  private comeBack(asked = false): void {
     if (this.mode !== "tucked") return;
     this.napAfterTuck = false;
     const floor = this.floorOf(this.screenAt(this.pos.x, this.pos.y));
     const x = clamp(this.pos.x - this.tuckSide * this.H * 1.5, floor.left, floor.right);
     // The user types right where she would come out: she stays tucked until they stop.
-    if (this.typingOn && this.hasZone && this.bodyIn(x, floor.top, TYPING_TRIGGER)) {
+    if (!asked && this.typingOn && this.hasZone && this.bodyIn(x, floor.top, TYPING_TRIGGER)) {
       this.tuckReason = "typing";
       this.comebackAt = Infinity;
       return;
@@ -1697,9 +1834,11 @@ export class Brain {
     this.enter("idle");
     this.setSupport(floor);
     this.pos.y = floor.top;
-    this.plan = [{ kind: "walk", x, free: true }];
+    this.plan = [{ kind: "walk", x, free: true, fast: asked }];
+    this.backAt = this.time;
     this.gesture("wave", 1.6);
     this.ideaIn = 0;
+    this.moment("back");
   }
 
   /** Chooses what to do next when nothing else is going on. */
@@ -1749,7 +1888,7 @@ export class Brain {
       this.plan = [{ kind: "walk", x: clamp(hop.takeoff, s.left, s.right) }, { kind: "jump", to: hop.to, ledge: hop.ledge }];
       this.hopCooldown = 12 * Math.pow(pace, 0.7);
     } else if (choice === "travel") {
-      this.planTravel();
+      if (this.planTravel()) this.moment("leave");
     } else if (choice === "stretch") {
       this.gesture("stretch", 2.3);
     }
@@ -1770,21 +1909,27 @@ export class Brain {
    * when the floors meet side by side, hops when they are side by side at
    * different heights, and otherwise pops out at one edge and in at the other.
    */
-  private planTravel(): boolean {
+  private planTravel(target = -1): boolean {
     const s = this.support;
     const screens = this.surfaces.screens;
     if (s?.kind !== "floor" || screens.length < 2) return false;
     const from = this.screenAt(this.pos.x, this.pos.y);
     const A = screens[from];
-    // A random other monitor with a floor of its own, the side-by-side ones twice as likely.
-    let total = 0;
-    for (let i = 0; i < screens.length; i++) if (i !== from && !this.floorless(i)) total += this.besideSide(A, screens[i]) ? 2 : 1;
-    let r = Math.random() * total;
     let to = -1;
-    for (let i = 0; i < screens.length && to < 0 && total > 0; i++) {
-      if (i === from || this.floorless(i)) continue;
-      r -= this.besideSide(A, screens[i]) ? 2 : 1;
-      if (r <= 0) to = i;
+    if (target >= 0) {
+      // That one (a companion there).
+      if (target === from || target >= screens.length || this.floorless(target)) return false;
+      to = target;
+    } else {
+      // A random other monitor with a floor of its own, the side-by-side ones twice as likely.
+      let total = 0;
+      for (let i = 0; i < screens.length; i++) if (i !== from && !this.floorless(i)) total += this.besideSide(A, screens[i]) ? 2 : 1;
+      let r = Math.random() * total;
+      for (let i = 0; i < screens.length && to < 0 && total > 0; i++) {
+        if (i === from || this.floorless(i)) continue;
+        r -= this.besideSide(A, screens[i]) ? 2 : 1;
+        if (r <= 0) to = i;
+      }
     }
     if (to < 0) return false;
     const B = screens[to];
@@ -1963,6 +2108,15 @@ export class Brain {
       this.warp(step.screen, step.side);
     } else if (step.kind === "nap") {
       this.napNow(step.asked);
+    } else if (step.kind === "travel") {
+      const rest = this.plan;
+      if (step.screen === this.screenAt(this.pos.x, this.pos.y)) return this.nextStep();
+      if (this.support?.kind !== "floor" || !this.planTravel(step.screen)) {
+        this.plan = [];
+        return false;
+      }
+      for (const r of rest) this.plan.push(r);
+      return this.nextStep();
     }
     return true;
   }
@@ -2273,7 +2427,10 @@ export class Brain {
       case "idle":
         this.ideaIn -= dt;
         // Busy with someone (or dancing), she only follows her plan: no ideas of her own.
-        if (this.ideaIn <= 0 && !this.nextStep() && !this.engaged() && !this.pendingDance) this.think();
+        if (this.ideaIn <= 0 && !this.nextStep() && !this.engaged() && !this.pendingDance) {
+          if (this.visitWith >= 0) this.hangOut();
+          else this.think();
+        }
         break;
       case "walk": {
         const s = this.support!;
@@ -2427,7 +2584,10 @@ export class Brain {
       this.rubTurns = Math.max(0, this.rubTurns - dt * 2);
     }
     if (this.rub > H * 0.45 && this.rubTurns >= 2 && this.time - this.lastRubAt < 0.3) {
-      if (this.patUntil < this.time) this.chaseTime = 0;
+      if (this.patUntil < this.time) {
+        this.chaseTime = 0;
+        this.moment("patted");
+      }
       this.patUntil = this.time + 1.1;
     }
     const patting = this.patUntil > this.time;
@@ -2645,7 +2805,7 @@ export class Brain {
       this.mood("surprised", 0.9);
       const head = this.headCss();
       this.fx.bang({ x: head.x + head.r * 0.9, y: head.y - head.r * 1.4 });
-      if ((this.mode === "idle" || this.mode === "walk") && !this.typingOn && !(this.mode === "walk" && this.walkFree)) {
+      if ((this.mode === "idle" || this.mode === "walk") && !this.typingOn && !this.pendingDance && !(this.mode === "walk" && this.walkFree)) {
         this.plan = [];
         this.inspecting = -1;
         this.settleFloor();
@@ -2665,7 +2825,7 @@ export class Brain {
       this.fx.wonder({ x: head.x + head.r * 1.1, y: head.y - head.r * 1.3 });
       if (Math.random() < 0.4) this.phrase(PHRASES[this.body.kind].curious, false);
     }
-    if (Math.random() < 0.15 + 0.35 * this.activity() && !this.typingOn) this.inspect(news);
+    if (Math.random() < 0.15 + 0.35 * this.activity() && !this.typingOn && !this.engaged() && !this.pendingDance) this.inspect(news);
   }
 
   /** Walks over to a new window for a look, or hops onto it when that makes sense. */
@@ -2897,6 +3057,10 @@ export class Brain {
     }
     this.peers = out;
     this.social.peers(out);
+    // Who is out, by kind and name, for her chatter: a new list only when that changes.
+    let same = this.others.length === out.length;
+    for (let i = 0; same && i < out.length; i++) same = this.others[i].kind === kindOf(out[i]) && this.others[i].name === String(out[i].name ?? "");
+    if (!same) this.others = out.map((p) => ({ kind: kindOf(p), name: String(p.name ?? "") }));
     // The dancer she joined or claps for went away, or was picked up.
     const dancer = this.watchFrom >= 0 ? this.watchFrom : this.danceWith;
     if (dancer >= 0) {
@@ -2912,6 +3076,8 @@ export class Brain {
     if (!message || typeof message !== "object" || !Number.isInteger(from)) return;
     if (message.kind === "dancing") this.onDancing(from, message);
     else if (message.kind === "playing") this.onPlaying(message);
+    else if (message.kind === "moment") this.onMoment(from, message);
+    else if (message.kind === "visiting") this.onVisited(from);
     else this.social.receive(from, message);
   }
 
@@ -2962,7 +3128,7 @@ export class Brain {
     if (m === "walk" && this.walkFree) return false;
     for (let i = 0; i < this.plan.length; i++) {
       const k = this.plan[i].kind;
-      if (k === "tuck" || k === "nap" || k === "cross" || k === "warp") return false;
+      if (k === "tuck" || k === "nap" || k === "cross" || k === "warp" || k === "travel") return false;
     }
     return true;
   }
@@ -3010,12 +3176,28 @@ export class Brain {
       if (this.social.session) this.runSession(this.social.session);
     }
     if (this.danceName) this.runDance();
-    else if (this.pendingDance && !this.plan.length && (this.mode === "idle" || this.mode === "sit" || this.mode === "rest")) {
+    else if (this.pendingDance && (!this.plan.length || this.danceAsked) && (this.mode === "idle" || this.mode === "sit" || this.mode === "rest")) {
       const id = this.pendingDance;
       this.pendingDance = null;
+      this.plan = [];
       this.startDance(id, 2 + Math.floor(this.rand() * 3), true);
     }
     if (this.watchFrom >= 0) this.runWatch();
+    if (this.pendingPlay > -2 && (this.mode === "idle" || this.mode === "sit" || this.mode === "rest")) {
+      const who = this.pendingPlay;
+      const game = this.pendingGame;
+      this.pendingPlay = -2;
+      if (who >= 0) this.playWith(who, game);
+      else this.play(game);
+    }
+    if (this.visitWith >= 0) this.runVisit();
+    if (this.turnUntil > 0 && this.time >= this.turnUntil) {
+      this.turnUntil = 0;
+      if (!this.engaged() && !this.visitThere) {
+        this.lookPeer = false;
+        this.faceTarget = NaN;
+      }
+    }
   }
 
   // ---------------------------------------------------------------- games
@@ -3027,30 +3209,83 @@ export class Brain {
    */
   play(game?: GameKind, forced = true): boolean {
     if (this.mode === "hidden" || this.mode === "held" || this.social.session) return false;
-    if (this.mode === "nap") this.wake();
-    if (this.mode === "tucked") this.comeBack();
-    this.stopDance();
-    this.stopWatch();
-    this.pendingDance = null;
-    const p = this.support && this.mode !== "air" && this.mode !== "crouch" ? this.nearestFree(game) : null;
+    this.readyToPlay();
+    if (forced && (this.mode === "air" || this.mode === "land" || this.mode === "crouch")) {
+      // Once she is down.
+      this.pendingPlay = -1;
+      this.pendingGame = game;
+      return true;
+    }
+    const p = this.support ? this.nearestFree(game) : null;
     if (!p) {
       if (forced) this.shrug();
       return false;
     }
-    const games = gamesFor(this.kind, p.kind === "cat" ? "cat" : "vrm");
-    const chosen = game === "highFive" || (game && games.includes(game)) ? game : games[Math.min(games.length - 1, Math.floor(this.rand() * games.length))];
-    return this.inviteTo(p, chosen, forced);
+    return this.inviteTo(p, this.pickGame(p, game), forced);
   }
 
-  /** The nearest free companion on her screen who plays `game`, or null. */
+  /**
+   * "Play together ▸ her ▸ …" from the menu: that one, that game (or one
+   * the two of them play), wherever she is: one goes over to the other.
+   */
+  private playWith(index: number, game?: string): boolean {
+    if (this.mode === "hidden" || this.mode === "held") return false;
+    // Only someone out now (not herself), and only a game the two of them play: otherwise nothing at all.
+    const p = index !== this.index ? this.peer(index) : null;
+    if (!p) return false;
+    let wanted: GameKind | undefined;
+    if (game !== undefined) {
+      if (!isGame(game) || !canPlay(this.kind, kindOf(p), game)) return false;
+      wanted = game;
+    }
+    const s = this.social.session;
+    if (s) {
+      if (s.partner === index && (!wanted || s.game === wanted)) return true;
+      this.social.cancel("menu");
+    }
+    this.readyToPlay();
+    if (this.mode === "air" || this.mode === "land" || this.mode === "crouch") {
+      this.pendingPlay = index;
+      this.pendingGame = wanted;
+      return true;
+    }
+    if (!this.settings.social || !this.support) {
+      this.shrug();
+      return false;
+    }
+    return this.inviteTo(p, this.pickGame(p, wanted), true, true);
+  }
+
+  /** Asked to play from the menu: awake, out, and nothing else going on. */
+  private readyToPlay(): void {
+    if (this.mode === "nap") this.wake();
+    if (this.mode === "tucked") this.comeBack(true);
+    this.stopDance();
+    this.stopWatch();
+    this.endVisit();
+    this.pendingDance = null;
+    this.pendingPlay = -2;
+  }
+
+  /** `game` if the two of them play it, else one they do (a game, not a chat). */
+  private pickGame(p: Peer, game?: GameKind): GameKind {
+    const games = gamesFor(this.kind, kindOf(p));
+    if (game && games.includes(game)) return game;
+    const n = games.includes("chat") ? games.length - 1 : games.length;
+    let i = Math.min(n - 1, Math.floor(this.rand() * n));
+    if (games[i] === "chat") i = 0;
+    return games[i];
+  }
+
+  /** The nearest free companion who plays `game` with her: on her screen first, else on another. */
   private nearestFree(game?: GameKind): Peer | null {
     const screen = this.screenAt(this.pos.x, this.pos.y);
     let best: Peer | null = null;
     let bestD = Infinity;
     for (const p of this.peers) {
-      if (!p.free || p.on === "none" || p.screen !== screen) continue;
-      if (game && (!plays(this.kind, game) || !plays(p.kind === "cat" ? "cat" : "vrm", game))) continue;
-      const d = Math.abs(p.x - this.pos.x) + Math.abs(p.y - this.pos.y) * 0.5;
+      if (!p.free || p.on === "none") continue;
+      if (game && !canPlay(this.kind, kindOf(p), game)) continue;
+      const d = (p.screen === screen ? 0 : 1e6) + Math.abs(p.x - this.pos.x) + Math.abs(p.y - this.pos.y) * 0.5;
       if (d < bestD) {
         bestD = d;
         best = p;
@@ -3059,32 +3294,87 @@ export class Brain {
     return best;
   }
 
-  /** Where she and `p` would play: side by side on a window they share (if it is wide enough), else her screen's floor. */
+  /**
+   * Where she and `p` would play: side by side on a window they share (if
+   * it is wide enough), else her screen's floor. One on another monitor
+   * comes over to her floor, in at the side facing hers.
+   */
   private meetWith(p: Peer, game: GameKind): Meet | null {
     const s = this.support;
     if (!s) return null;
     const screen = this.screenAt(this.pos.x, this.pos.y);
-    if (p.screen !== screen) return null;
+    const far = p.screen !== screen;
     const H = this.H;
-    const cat = this.kind === "cat" || p.kind === "cat";
-    const share = game === "dance" ? (cat ? DANCE_GAP_CAT : DANCE_GAP) : cat ? PLAY_GAP_CAT : PLAY_GAP;
-    const gap = Math.max(share * Math.max(this.ownHeight(), p.height), 0.3 * H);
-    if (s.kind === "ledge" && p.on === "ledge" && p.window === s.window && Math.abs(p.y - s.top) <= 2 && p.x >= s.left - H * 0.3 && p.x <= s.right + H * 0.3) {
+    const gap = this.gapFor(p, game);
+    if (!far && s.kind === "ledge" && p.on === "ledge" && p.window === s.window && Math.abs(p.y - s.top) <= 2 && p.x >= s.left - H * 0.3 && p.x <= s.right + H * 0.3) {
       const spots = sideBySide(this.pos.x, p.x, s.left, s.right, gap);
-      if (spots) return { on: "ledge", screen, window: s.window, y: s.top, x0: spots[0], x1: spots[1] };
+      if (spots) {
+        const [x0, x1] = this.clearOfOthers(spots, p.index, "ledge", screen, s.window, s.top, s.left, s.right);
+        return { on: "ledge", screen, window: s.window, y: s.top, x0, x1 };
+      }
     }
+    if (this.floorless(screen)) return null;
     const f = this.floorOf(screen);
-    const spots = sideBySide(this.pos.x, p.x, f.left, f.right, gap);
-    return spots ? { on: "floor", screen, window: 0, y: f.top, x0: spots[0], x1: spots[1] } : null;
+    const px = far ? (p.x < this.pos.x ? f.left : f.right) : p.x;
+    const spots = sideBySide(this.pos.x, px, f.left, f.right, gap);
+    if (!spots) return null;
+    const [x0, x1] = this.clearOfOthers(spots, p.index, "floor", screen, 0, f.top, f.left, f.right);
+    return { on: "floor", screen, window: 0, y: f.top, x0, x1 };
   }
 
-  private inviteTo(p: Peer, game: GameKind, forced: boolean): boolean {
-    const meet = this.meetWith(p, game);
-    if (!meet || !this.social.invite(p.index, game, meet)) {
+  /**
+   * The two spots, moved along the support if need be so that nobody else
+   * stands on them or between them (else she would have to step out of the
+   * way as they arrive); as they were when there is no clear place nearby.
+   */
+  private clearOfOthers(spots: [number, number], partner: number, on: "floor" | "ledge", screen: number, window: number, y: number, left: number, right: number): [number, number] {
+    const H = this.H;
+    const pad = (BODY_HALF + 0.3) * H;
+    const lo = Math.min(spots[0], spots[1]);
+    const hi = Math.max(spots[0], spots[1]);
+    const blocked = (d: number): boolean => {
+      for (let i = 0; i < this.peers.length; i++) {
+        const p = this.peers[i];
+        if (p.index === partner || p.on !== on || p.screen !== screen || Math.abs(p.y - y) > 2 || (on === "ledge" && p.window !== window)) continue;
+        if (p.x > lo + d - pad && p.x < hi + d + pad) return true;
+      }
+      return false;
+    };
+    if (!blocked(0)) return spots;
+    for (let k = 1; k <= 8; k++) {
+      for (const sign of [1, -1]) {
+        const d = sign * k * 0.35 * H;
+        if (lo + d < left || hi + d > right || blocked(d)) continue;
+        return [spots[0] + d, spots[1] + d];
+      }
+    }
+    return spots;
+  }
+
+  /** How far apart the two of them stand for a game (screen px). */
+  private gapFor(p: Peer, game: GameKind): number {
+    const cat = this.kind === "cat" || p.kind === "cat";
+    const tall = Math.max(this.ownHeight(), p.height);
+    if (game === "hug") return EMBRACE_GAP * tall;
+    if (game === "kiss") return KISS_GAP * tall;
+    // The woman's centre from the cat's.
+    if (game === "pet") return PET_GAP * (this.kind === "cat" ? p.height : this.ownHeight());
+    const share = game === "dance" ? (cat ? DANCE_GAP_CAT : DANCE_GAP) : cat ? PLAY_GAP_CAT : PLAY_GAP;
+    return Math.max(share * tall, 0.3 * this.H);
+  }
+
+  private inviteTo(p: Peer, game: GameKind, forced: boolean, picked = false): boolean {
+    const meet = canPlay(this.kind, kindOf(p), game) ? this.meetWith(p, game) : null;
+    const far = meet !== null && p.screen !== meet.screen;
+    // While the user types: only where both spots, and her way there, are clear of it.
+    const clear = !meet || !this.typingOn || (!far && !this.bodyIn(meet.x0, meet.y, TYPING_TRIGGER) && !this.bodyIn(meet.x1, meet.y, TYPING_TRIGGER) && !this.walkConflicts(meet.x0));
+    if (!meet || !clear || !this.social.invite(p.index, game, meet, picked, far)) {
       if (forced) this.shrug();
       return false;
     }
     this.forcedPlay = forced;
+    this.pickedPlay = picked;
+    this.endVisit();
     // She stops where she is, turns to her and asks.
     this.plan = [];
     this.inspecting = -1;
@@ -3112,13 +3402,41 @@ export class Brain {
     if (!this.typingOn && !(this.bubbleUntil >= this.time && this.bubbleKind === "time")) this.say(PHRASES[this.kind].alone, null, 2.4, "phrase");
   }
 
-  /** Asked to play: whether she would, and can get to her spot. */
-  private willPlay(game: GameKind, from: number, meet: Meet): boolean {
-    if (this.mode === "hidden" || this.typingOn || !plays(this.kind, game)) return false;
-    if (!this.available()) return false;
+  /**
+   * Asked to play: whether she would, and can get to her spot. Picked by
+   * the user from the menu, she comes whatever she was up to, unless she
+   * can't (asleep from a nap they asked for, tucked away, held, dancing):
+   * then she says so.
+   */
+  private willPlay(game: GameKind, from: number, meet: Meet, picked = false): boolean {
     const p = this.peer(from);
-    if (!p || (game === "rps" && p.kind !== "vrm")) return false;
-    return this.reachable(meet, meet.x1);
+    if (this.mode === "hidden" || !p || !canPlay(this.kind, kindOf(p), game) || !this.settings.social) return false;
+    let ok: boolean;
+    if (picked) {
+      if (this.mode === "nap" && !this.napAsked) this.wake();
+      const m = this.mode;
+      if (m === "nap" || m === "tucked" || m === "held" || this.danceName || this.pendingDance || this.social.session) {
+        this.sayBusy(m === "nap" ? "sleepy" : "busy");
+        return false;
+      }
+      ok = (m === "idle" || m === "walk" || m === "sit" || m === "rest") && this.support !== null && !this.pressed && !this.crossing;
+      if (ok) {
+        this.stopWatch();
+        this.endVisit();
+      }
+    } else ok = this.available();
+    // While the user types: only where it's clear of where they type.
+    if (ok && this.typingOn) ok = meet.screen === this.screenAt(this.pos.x, this.pos.y) && !this.bodyIn(meet.x1, meet.y, TYPING_TRIGGER) && !this.walkConflicts(meet.x1);
+    if (ok) ok = this.reachable(meet, meet.x1);
+    if (!ok && picked) this.sayBusy("busy");
+    return ok;
+  }
+
+  /** Picked from the menu but can't: a short word (even asleep, mumbled). */
+  private sayBusy(moment: "busy" | "sleepy"): void {
+    if (this.mode === "hidden") return;
+    if (this.mode !== "nap" && this.free()) this.gesture("tilt", 1.4);
+    this.gameSay(gameLine(moment, this.kind, this.rand), 2.4, "game");
   }
 
   /** Whether she can get to a spot of a meeting: her own floor, or the window she is on. */
@@ -3126,7 +3444,13 @@ export class Brain {
     const s = this.support;
     if (!s || !Number.isFinite(x)) return false;
     const H = this.H;
-    if (meet.screen !== this.screenAt(this.pos.x, this.pos.y)) return false;
+    if (meet.screen !== this.screenAt(this.pos.x, this.pos.y)) {
+      // Over on another monitor: its floor.
+      const screens = this.surfaces.screens;
+      if (meet.on !== "floor" || meet.screen < 0 || meet.screen >= screens.length || this.floorless(meet.screen)) return false;
+      const f = this.floorOf(meet.screen);
+      return Math.abs(f.top - meet.y) <= 2 && x >= f.left - H * 0.3 && x <= f.right + H * 0.3;
+    }
     if (meet.on === "ledge") {
       return s.kind === "ledge" && s.window === meet.window && Math.abs(s.top - meet.y) <= 2 && x >= s.left - H * 0.3 && x <= s.right + H * 0.3;
     }
@@ -3146,9 +3470,11 @@ export class Brain {
     this.routeTries = 0;
     this.playStep = -1;
     this.playShown = -1;
+    this.endVisit();
+    const far = meet.screen !== this.screenAt(this.pos.x, this.pos.y);
     this.route(meet);
-    // Asked, she says yes (a no stays quiet).
-    if (role === 1 && !this.typingOn) this.gameSay(gameLine("accept", this.kind, this.rand), 1.8, "game");
+    // Asked, she says yes (a no stays quiet); from another monitor, she's coming.
+    if (role === 1 && !this.typingOn) this.gameSay(gameLine(far ? "coming" : "accept", this.kind, this.rand), 1.8, "game");
     return true;
   }
 
@@ -3160,6 +3486,11 @@ export class Brain {
     this.inspecting = -1;
     this.lookPeer = false;
     this.faceTarget = NaN;
+    if (meet.screen !== this.screenAt(this.pos.x, this.pos.y)) {
+      // Over to the other monitor, then to her spot there.
+      this.travelTo(meet.screen, { kind: "walk", x: this.meetX, free: true });
+      return;
+    }
     if (meet.on === "floor" && s.kind === "ledge") {
       // Down to the floor first, off the end of the window nearer her spot.
       const f = this.floorOf(meet.screen);
@@ -3230,6 +3561,8 @@ export class Brain {
       return;
     }
     if (s.phase === "meeting") {
+      // Where they will play, told to anyone standing there now (until the meeting would time out).
+      if (s.role === 0 && this.playAnnounced !== `${s.id}:meet` && this.playAnnounced !== `${s.id}:play`) this.announcePlay(s, "meet", s.since + s.wait + 2000);
       if (m === "walk" || m === "air" || m === "crouch" || m === "land" || this.plan.length) {
         this.lookPeer = false;
         return;
@@ -3255,7 +3588,11 @@ export class Brain {
       this.social.cancel("moved");
       return;
     }
-    if (s.role === 0 && this.playAnnounced !== s.id) this.announcePlay(s);
+    if (s.role === 0 && s.plan && this.playAnnounced !== `${s.id}:play`) this.announcePlay(s, "play", s.start + s.length * 1000);
+    if (this.lifeDid !== s.id) {
+      this.lifeDid = s.id;
+      this.life.did(s.game === "chat" ? "chat" : "game", this.time, s.partner, s.game);
+    }
     if (partner) this.kneelPlay = this.kind === "vrm" && partner.kind === "cat" && (s.game === "pattyCake" || s.game === "highFive");
     this.faceTarget = face;
     this.lookPeer = partner !== null;
@@ -3288,7 +3625,7 @@ export class Brain {
     const into = Math.max(0, e - this.stepStart);
     const left = this.stepEnd - e;
     // Dancing together, they turn less to each other (a dance is for whoever watches); hands that meet need ±0.7.
-    if (Number.isFinite(this.faceTarget)) this.faceTarget = Math.sign(this.faceTarget || 1) * (isDance(act.g) ? 0.4 : FACE_PARTNER);
+    if (Number.isFinite(this.faceTarget)) this.faceTarget = Math.sign(this.faceTarget || 1) * facingFor(act.g);
     if (this.playShown !== this.playStep) {
       // A chat line ends exactly where the next one starts.
       if (this.playShown >= 0 && this.bubbleText && this.bubbleKind === "chat") this.say(null, null, 0);
@@ -3300,12 +3637,32 @@ export class Brain {
       this.ambient = false;
       this.heartAt = -1;
       this.noteAt = -1;
-      if (act.g === "rps") this.variant = act.v ?? 0;
+      if (act.g === "rps" || act.g === "embrace" || act.g === "cheekKiss") this.variant = act.v ?? 0;
       if (act.m) this.mood(act.m, left + 0.3);
       this.noteIn = 0.6 + this.rand() * 1.2;
+      // A hug, a kiss, petting: whoever must be drawn in front asks for it.
+      if (act.raise) this.desktop.raise();
+      this.gameHeartIn = 0.5 + this.rand() * 0.5;
+      this.popShown = false;
+    }
+    if (act.heart) {
+      this.gameHeartIn -= this.lastDt;
+      if (this.gameHeartIn <= 0) {
+        this.gameHeartIn = 0.9 + this.rand() * 0.7;
+        const h = this.headCss();
+        this.fx.heart({ x: h.x + h.r * (this.rand() - 0.5), y: h.y - h.r * 1.3 });
+      }
+    }
+    if (act.pop !== undefined && !this.popShown && into >= act.pop) {
+      this.popShown = true;
+      const h = this.headCss();
+      this.fx.heart({ x: h.x + h.r * 0.6, y: h.y - h.r * 0.9 });
     }
     if (!this.lineShown && into >= (act.at ?? 0)) {
       this.lineShown = true;
+      // Moments the others may say something about.
+      if (act.say === "win") this.moment("won");
+      else if (act.say === "petted" && this.kind === "cat") this.moment("petted");
       const text = act.text ?? (act.say ? gameLine(act.say, this.kind, this.rand) : "");
       if (text) this.gameSay(text, act.for ?? Math.max(0.8, left), plan.game === "chat" ? "chat" : "game");
     }
@@ -3327,6 +3684,8 @@ export class Brain {
   /** A session ended, played to the end or not: back to her own life. */
   private gameEnded(why: string, s: Session): void {
     const done = why === "done";
+    // Called off after telling the others where: the spot is free again.
+    if (!done && s.role === 0 && (this.playAnnounced === `${s.id}:meet` || this.playAnnounced === `${s.id}:play`)) this.announcePlay(s, "off", this.wall);
     this.kneelPlay = false;
     this.playStep = -1;
     this.playShown = -1;
@@ -3349,32 +3708,70 @@ export class Brain {
         }
       }
     } else this.mood("happy", 1.5);
-    const shrug = this.forcedPlay && (why === "declined" || why === "no answer");
+    const missed = why === "declined" || why === "no answer";
+    const shrug = this.forcedPlay && missed;
+    const picked = this.pickedPlay;
     this.forcedPlay = false;
-    // Some time before the next game; less after one that did not happen.
-    this.gameNextAt = this.time + (done ? 150 + this.rand() * 150 : 40 + this.rand() * 30);
+    this.pickedPlay = false;
     if (this.mode === "idle") this.ideaIn = Math.max(this.ideaIn, 1 + this.rand() * 2);
-    if (shrug) this.shrug();
+    if (shrug && picked && why === "declined") {
+      // The one she picked said why herself: just a little sigh.
+      if (this.free()) this.gesture("tilt", 1.4);
+      this.mood("sad", 1.4);
+    } else if (shrug) this.shrug();
   }
 
   // ---------------------------------------------------------------- dances
 
-  /** "Dance" from the menu: she wakes, comes out, stands up if she can, and dances. */
+  /**
+   * "Dance" from the menu: she wakes, comes out, stands up if she can, and
+   * dances, whatever she was doing (within about a second), unless she is
+   * held or put away. A peer's invite never takes its place.
+   */
   private danceNow(id: Dance): void {
     if (this.mode === "held" || this.mode === "hidden") return;
     this.social.cancel("dance");
     this.stopWatch();
     this.stopDance();
     if (this.mode === "nap") this.wake();
-    if (this.mode === "tucked") this.comeBack();
+    if (this.mode === "tucked") {
+      this.comeBack(true);
+      // Straight into the walk in (half off the screen there): the dance once she is in.
+      const step = this.plan[0];
+      if ((this.mode as Mode) === "idle" && step?.kind === "walk") {
+        this.plan.shift();
+        this.walkTo = step.x;
+        this.walkFast = true;
+        this.walkFree = true;
+        this.enter("walk");
+      }
+    }
+    // The dance is the last thing asked: no game asked before she landed.
+    this.pendingPlay = -2;
     this.pendingDance = id;
-    if (this.mode === "walk" && !this.plan.length && this.walkFree) return; // out of a tuck: dance once there
-    if (this.mode === "walk") {
+    this.danceAsked = true;
+    this.inspecting = -1;
+    const m = this.mode;
+    if (m === "crouch") {
+      // About to jump: she stays where she is.
+      this.jumpTarget = null;
+      this.plan = [];
+      this.enter("idle");
+    } else if (m === "air" || m === "land") {
+      // Once she is down.
+      this.plan = [];
+      return;
+    } else if (m === "walk") {
+      if (this.walkFree && !this.plan.length && this.time - this.backAt < 3) {
+        // Just out of a tuck, half off the screen: in first (quickly), then the dance.
+        this.walkFast = true;
+        return;
+      }
       this.plan = [];
       this.enter("idle");
       this.settleFloor();
-    }
-    if ((this.mode === "idle" || this.mode === "sit" || this.mode === "rest") && !this.plan.length) {
+    } else this.plan = [];
+    if (this.mode === "idle" || this.mode === "sit" || this.mode === "rest") {
       this.pendingDance = null;
       this.startDance(id, 2 + Math.floor(this.rand() * 3), true);
     }
@@ -3386,7 +3783,11 @@ export class Brain {
    */
   private startDance(id: Dance, phrases: number, prompted: boolean, start = this.wall, withIndex = -1, length = phrases * PHRASE_SECONDS): void {
     const s = this.support;
-    if (!s) return;
+    if (!s) {
+      // Nothing under her after all: the dance is off (nothing left waiting for it).
+      this.danceAsked = false;
+      return;
+    }
     this.danceName = id;
     this.danceStart = start;
     this.danceLength = length;
@@ -3410,19 +3811,21 @@ export class Brain {
       this.say(gameLine("dance", this.kind, this.rand), null, 2.2, "phrase");
       this.phraseAt = this.time;
     }
-    if (withIndex < 0) this.announceDance(id, start, length);
+    if (withIndex < 0) {
+      this.announceDance(id, start, length);
+      this.moment("dance");
+    }
   }
 
   /** Tells the others on her screen where she and her partner play, so nobody stands in the middle of it. */
-  private announcePlay(s: Session): void {
-    this.playAnnounced = s.id;
-    const screen = this.screenAt(this.pos.x, this.pos.y);
+  private announcePlay(s: Session, stage: "meet" | "play" | "off", until: number): void {
+    this.playAnnounced = `${s.id}:${stage}`;
+    const screen = s.meet.screen;
     const x0 = Math.round(Math.min(s.meet.x0, s.meet.x1));
     const x1 = Math.round(Math.max(s.meet.x0, s.meet.x1));
-    const until = Math.round(s.start + s.length * 1000);
     for (const p of this.peers) {
       if (p.index === s.partner || p.screen !== screen || Math.abs(p.x - (x0 + x1) / 2) > this.H * 6) continue;
-      this.desktop.social(p.index, { kind: "playing", id: `${s.id}.p`, x0, x1, y: s.meet.y, until });
+      this.desktop.social(p.index, { kind: "playing", id: `${s.id}.p`, x0, x1, y: s.meet.y, until: Math.round(until) });
     }
   }
 
@@ -3432,6 +3835,11 @@ export class Brain {
     if (typeof x0 !== "number" || typeof x1 !== "number" || typeof y !== "number" || typeof until !== "number") return;
     if (!finite(x0, x1, y, until) || x1 < x0 || x1 - x0 > this.H * 3 || until - this.wall > 130000) return;
     const k = this.keepOut;
+    if (until <= this.wall) {
+      // Called off: that spot is free again (another game's spot stays kept).
+      if (k.x0 === x0 && k.x1 === x1 && k.y === y) k.until = until;
+      return;
+    }
     k.x0 = x0;
     k.x1 = x1;
     k.y = y;
@@ -3482,8 +3890,15 @@ export class Brain {
 
   private runDance(): void {
     const m = this.mode;
+    if (this.danceAsked && this.plan.length && (m === "idle" || m === "sit")) this.plan = [];
     if ((m !== "idle" && m !== "sit") || this.plan.length) {
+      // Asked from the menu and knocked off her feet (her window went away): she dances again once down.
+      const again = this.danceAsked && (m === "air" || m === "land" || m === "crouch" || m === "walk") ? this.danceName : null;
       this.stopDance();
+      if (again) {
+        this.pendingDance = again;
+        this.danceAsked = true;
+      }
       return;
     }
     const e = (this.wall - this.danceStart) / 1000;
@@ -3515,6 +3930,7 @@ export class Brain {
       this.danceName = null;
       this.danceWith = -1;
       this.posing = false;
+      this.danceAsked = false;
       if (this.watchFrom < 0 && !this.social.session) {
         this.lookPeer = false;
         this.faceTarget = NaN;
@@ -3524,6 +3940,7 @@ export class Brain {
   }
 
   private stopDance(): void {
+    this.danceAsked = false;
     if (!this.danceName) return;
     const dancing = this.gestureName === this.danceName || (this.posing && this.gestureName === this.dancePose);
     this.danceName = null;
@@ -3611,54 +4028,308 @@ export class Brain {
     if (this.slowIn < 0) this.slowIn = 1;
     const r = this.chatter.next(this.chatterFacts());
     if (r) this.remark(r, false);
-    this.maybePlay();
+    this.lifeTick();
     this.maybeDance();
-  }
-
-  /** Now and then she asks a free companion close by to play (a high five when they meet up close). */
-  private maybePlay(): void {
-    if (!this.settings.social || !this.peers.length || this.typingOn || this.social.session) return;
-    // Only while the user is around: games are for someone to see.
-    if (this.time - this.inputAt > 20) {
-      this.nearPeer = -1;
-      return;
-    }
-    if (this.time < 60 + this.index * 5 || !this.available() || this.mode === "walk") {
-      this.nearPeer = -1;
-      return;
-    }
-    const s = this.support!;
-    const screen = this.screenAt(this.pos.x, this.pos.y);
-    let near = -1;
-    let free = 0;
-    for (const p of this.peers) {
-      if (!p.free || p.screen !== screen) continue;
-      free++;
-      const same = p.on === s.kind && (s.kind === "floor" || (s.kind === "ledge" && p.window === s.window));
-      if (same && Math.abs(p.x - this.pos.x) < this.H * 1.1) near = p.index;
-    }
-    // Two of them meet up close: now and then a high five (the lower index asks).
-    const met = near >= 0 && near !== this.nearPeer;
-    this.nearPeer = near;
-    if (met && near > this.index && this.time >= this.greetNextAt && this.time >= this.gameNextAt - 60 && this.rand() < 0.3) {
-      this.greetNextAt = this.time + 240 + this.rand() * 240;
-      const p = this.peer(near);
-      if (p) this.inviteTo(p, "highFive", false);
-      return;
-    }
-    if (!free || this.time < this.gameNextAt || !this.settled()) return;
-    // Together they play about as often as GAME_EVERY says, however many are out.
-    const mean = GAME_EVERY * Math.pow(this.pace(), 0.6) * (this.peers.length + 1);
-    if (this.rand() < 1 / mean) this.play(undefined, false);
   }
 
   /** Now and then a dance of her own, while the user is around (never while they type). */
   private maybeDance(): void {
-    if (this.typingOn || this.time < this.danceNextAt || this.time - this.inputAt > 20 || !this.available() || !this.settled()) return;
+    if (this.typingOn || this.time < this.danceNextAt || this.time - this.inputAt > USER_HERE || !this.available() || !this.settled()) return;
     const mean = DANCE_EVERY * Math.pow(this.pace(), 0.7);
     if (this.rand() >= 1 / mean) return;
     this.danceNextAt = this.time + 90;
     this.startDance(DANCES[Math.min(DANCES.length - 1, Math.floor(this.rand() * DANCES.length))], this.rand() < 0.5 ? 2 : 3, false);
+  }
+
+  // ---------------------------------------------------------------- life together (0.1.61)
+
+  /** The user has been at the computer lately (input within about two minutes), not away while she naps. */
+  private userHere(): boolean {
+    return this.time - this.inputAt <= USER_HERE && !(this.mode === "nap" && !this.napAsked);
+  }
+
+  /** Once a second: tells Life how things are and carries out what she'd like to do. */
+  private lifeTick(): void {
+    if (this.mode === "hidden") return;
+    this.trackScreen();
+    const L = this.lifeInput;
+    L.now = this.time;
+    L.wall = this.wall;
+    L.self.screen = this.screenAt(this.pos.x, this.pos.y);
+    L.self.x = this.pos.x;
+    L.self.free = this.available();
+    L.peers = this.peers;
+    L.settings = this.settings;
+    L.userHere = this.userHere();
+    L.typing = this.typingOn;
+    L.height = this.ownHeight();
+    const intent = this.life.next(L);
+    if (intent) this.carryOut(intent);
+  }
+
+  /** What Life asked for, if she can (if not, Life hears nothing and asks again later). */
+  private carryOut(intent: NonNullable<LifeIntent>): void {
+    if (intent.kind === "react") {
+      const p = this.peer(intent.about);
+      if (p) this.react(intent.event, p);
+      return;
+    }
+    const p = this.peer(intent.with);
+    if (!p || p.on === "none" || !this.available()) return;
+    if (intent.kind === "game") this.inviteTo(p, intent.game, false);
+    else if (intent.kind === "chat") this.inviteTo(p, "chat", false);
+    else this.visit(p);
+  }
+
+  /** Tells the others she came out (once, early) or came over from another monitor. */
+  private trackScreen(): void {
+    if (this.mode === "tucked" || !this.support) return;
+    const screen = this.screenAt(this.pos.x, this.pos.y);
+    if (!this.arrived0) {
+      // Out just now, once she hears of the others (or never, if she was out alone a while).
+      if (this.peers.length || this.time > 20) {
+        this.arrived0 = true;
+        this.lastScreen = screen;
+        if (this.time <= 20) this.moment("arrive");
+      }
+      return;
+    }
+    if (screen !== this.lastScreen && this.mode !== "air" && this.mode !== "held") {
+      this.lastScreen = screen;
+      this.moment("arrive");
+    }
+  }
+
+  /** One of her moments, told to the others so their Life can see it (each kind at most every few seconds). */
+  private moment(event: LifeEvent): void {
+    if (!this.settings.social || !this.peers.length) return;
+    const last = this.momentAt.get(event);
+    if (last !== undefined && this.time - last < MOMENT_GAP && this.time >= last) return;
+    this.momentAt.set(event, this.time);
+    const message: SocialMessage = { kind: "moment", id: `m${this.index}.${++this.momentCount}`, event };
+    for (let i = 0; i < this.peers.length; i++) this.desktop.social(this.peers[i].index, message);
+  }
+
+  /** Another companion's moment. */
+  private onMoment(from: number, message: SocialMessage): void {
+    const event = message.event;
+    if (typeof event !== "string" || !(MOMENTS as readonly string[]).includes(event) || from === this.index) return;
+    this.life.saw(event as LifeEvent, from, this.time);
+  }
+
+  /** Someone came over to hang out with her: she turns to her with a wave. */
+  private onVisited(from: number): void {
+    const p = this.peer(from);
+    if (!p || !this.settings.social || this.mode === "hidden") return;
+    this.life.did("visit", this.time, from);
+    if (this.free() && !this.engaged() && !this.plan.length) {
+      this.turnTo(p, 4);
+      this.gesture("wave", 1.4);
+      this.mood("happy", 2);
+    }
+  }
+
+  /** Turns to `p` and looks at her for a few seconds. */
+  private turnTo(p: Peer, seconds: number): void {
+    if (this.engaged()) return;
+    this.aimAt(p);
+    this.lookPeer = true;
+    this.faceTarget = Math.sign(p.x - this.pos.x || 1) * 0.5;
+    this.turnUntil = this.time + seconds;
+  }
+
+  /** A word about another one's moment (reactLine), in her bubble; whether it showed. */
+  private react(event: LifeEvent, p: Peer): boolean {
+    const m = this.mode;
+    if (m === "hidden" || m === "nap" || m === "tucked" || m === "held" || m === "air" || this.engaged()) return false;
+    if (this.bubbleUntil >= this.time) return false;
+    const line = reactLine(event, { kind: this.kind, name: this.name }, { kind: kindOf(p), name: String(p.name ?? "") }, this.context, this.rand);
+    if (!line) return false;
+    this.gameSay(line, 3.2, "chat");
+    if (this.bubbleText === null || this.bubbleKind !== "chat") return false;
+    if (p.screen === this.screenAt(this.pos.x, this.pos.y) && this.free() && !this.plan.length) {
+      this.turnTo(p, 3.2);
+      this.gesture(this.rand() < 0.55 ? "wave" : "tilt", 1.4);
+    }
+    this.life.did("react", this.time, p.index);
+    return true;
+  }
+
+  /** Walks over (or goes to her monitor) to hang out with `p` a while; whether she set off. */
+  private visit(p: Peer): boolean {
+    if (!this.support || p.on === "none" || this.engaged() || this.pendingDance) return false;
+    const far = p.screen !== this.screenAt(this.pos.x, this.pos.y);
+    this.visitWith = p.index;
+    this.visitThere = false;
+    this.visitTries = 0;
+    this.visitUntil = this.time + 20 + this.rand() * 40 + (far ? 30 : 0);
+    if (!this.goVisit(p)) {
+      this.visitWith = -1;
+      return false;
+    }
+    this.life.did("visit", this.time, p.index);
+    this.desktop.social(p.index, { kind: "visiting", id: `v${this.index}.${++this.momentCount}` });
+    return true;
+  }
+
+  /** Plans the way to `p`: over to her monitor, or to a spot beside her. */
+  private goVisit(p: Peer): boolean {
+    const s = this.support;
+    if (!s) return false;
+    if (p.screen !== this.screenAt(this.pos.x, this.pos.y)) return this.travelTo(p.screen);
+    const plan = this.visitSpot(p, s);
+    if (!plan) return false;
+    this.plan = plan;
+    this.inspecting = -1;
+    this.lookPeer = false;
+    this.faceTarget = NaN;
+    if (this.mode === "walk") this.settleFloor();
+    if (this.mode === "walk" || this.mode === "sit" || this.mode === "rest") this.enter("idle");
+    this.ideaIn = 0;
+    return true;
+  }
+
+  /**
+   * The way to a spot beside `p` (on her own side when there is room): along
+   * the window they share, up onto hers, or on the floor below it.
+   */
+  private visitSpot(p: Peer, s: Support): Step[] | null {
+    const H = this.H;
+    const side = this.pos.x < p.x ? -1 : 1;
+    const off = H * 0.65;
+    const spotOn = (t: { left: number; right: number; top: number }): number => {
+      for (const d of [side, -side]) {
+        const x = p.x + d * off;
+        if (x < t.left || x > t.right) continue;
+        if (this.typingOn && this.hasZone && this.bodyIn(x, t.top, TYPING_TRIGGER)) continue;
+        return x;
+      }
+      return NaN;
+    };
+    if (p.on === "ledge") {
+      const spot = this.spotOf(p.window, p.x, p.y);
+      if (spot) {
+        const t = this.ledgeSupport(spot);
+        const x = spotOn(t);
+        if (Number.isFinite(x)) {
+          if (s.kind === "ledge" && s.window === p.window) return Math.abs(x - this.pos.x) < H * 0.15 ? [] : [{ kind: "walk", x }];
+          const rise = s.top - t.top;
+          const onScreen = t.top >= spot.roof + H * 0.9;
+          const takeoff = clamp(x, s.left, s.right);
+          if (this.settings.hop && onScreen && rise <= H * HOP_RISE && rise >= -H * 4 && Math.abs(x - takeoff) <= H * 2.6) {
+            return [
+              { kind: "walk", x: takeoff },
+              { kind: "jump", to: { x, y: t.top }, ledge: { window: spot.window, left: spot.left, right: spot.right, top: spot.top } },
+            ];
+          }
+        }
+      }
+      // Can't get up there: the floor below her.
+    }
+    const f = this.floorOf(this.screenAt(this.pos.x, this.pos.y));
+    const x = spotOn(f);
+    if (!Number.isFinite(x)) return null;
+    if (s.kind === "floor") return Math.abs(x - this.pos.x) < H * 0.15 ? [] : [{ kind: "walk", x }];
+    const plan = this.downFrom(s, x);
+    plan.push({ kind: "walk", x });
+    return plan;
+  }
+
+  /** Off the end of her window nearer `x`, down to the floor. */
+  private downFrom(s: Support, x: number): Step[] {
+    const f = this.floorOf(this.screenAt(this.pos.x, this.pos.y));
+    const edge = x < s.left ? s.left : x > s.right ? s.right : x - s.left < s.right - x ? s.left : s.right;
+    const land = clamp(edge + (edge === s.left ? -1 : 1) * this.H * 0.5, f.left, f.right);
+    return [
+      { kind: "walk", x: edge },
+      { kind: "jump", to: { x: land, y: f.top }, ledge: null },
+    ];
+  }
+
+  /** A visit going on, every frame: on her way, there (turned to her), or off again when it's over. */
+  private runVisit(): void {
+    const p = this.peer(this.visitWith);
+    const m = this.mode;
+    if (!p || p.on === "none" || this.time >= this.visitUntil || !this.settings.social || this.engaged() || this.pendingDance || m === "held" || m === "hidden" || m === "nap" || m === "tucked") {
+      this.endVisit();
+      return;
+    }
+    if ((m !== "idle" && m !== "sit" && m !== "rest") || this.plan.length) return;
+    const H = this.H;
+    const near = p.screen === this.screenAt(this.pos.x, this.pos.y) && Math.abs(p.x - this.pos.x) <= H * 1.4 && Math.abs(p.y - this.pos.y) <= H * 3;
+    if (near) {
+      if (!this.visitThere) {
+        this.visitThere = true;
+        this.visitTries = 0;
+        this.ideaIn = Math.min(this.ideaIn, 0.6);
+        this.mood("happy", 2);
+      }
+      this.aimAt(p);
+      this.lookPeer = true;
+      this.faceTarget = Math.sign(p.x - this.pos.x || 1) * 0.5;
+      return;
+    }
+    // Not there (she moved on, or the way was cut): again, a few times at most.
+    this.visitThere = false;
+    this.lookPeer = false;
+    this.faceTarget = NaN;
+    if (this.visitTries >= 3 || !this.goVisit(p)) {
+      this.endVisit();
+      return;
+    }
+    this.visitTries++;
+  }
+
+  /** Hanging out beside her: sitting together on a window, a rest on the floor, a little sway. */
+  private hangOut(): void {
+    const s = this.support;
+    const p = this.peer(this.visitWith);
+    if (!s || !p || !this.visitThere) {
+      this.ideaIn = 0.5;
+      return;
+    }
+    if (s.kind === "ledge" && this.rand() < 0.75) {
+      this.enter("sit");
+      this.ideaIn = 8 + this.rand() * 10;
+      return;
+    }
+    if (s.kind === "floor" && this.rand() < 0.25) {
+      this.enter("rest");
+      this.ideaIn = 6 + this.rand() * 8;
+      return;
+    }
+    this.ideaIn = 3 + this.rand() * 4;
+    if (this.rand() < 0.45) this.gesture("sway", Math.min(4, this.ideaIn - 0.3));
+  }
+
+  /** The visit is over (or something else came up). */
+  private endVisit(): void {
+    if (this.visitWith < 0) return;
+    this.visitWith = -1;
+    this.visitThere = false;
+    this.visitUntil = 0;
+    this.visitTries = 0;
+    if (!this.engaged()) {
+      this.lookPeer = false;
+      this.faceTarget = NaN;
+    }
+  }
+
+  /** Off to another monitor (down from her window first), then `then` there. */
+  private travelTo(screen: number, then?: Step): boolean {
+    const s = this.support;
+    const screens = this.surfaces.screens;
+    if (!s || screen < 0 || screen >= screens.length || this.floorless(screen)) return false;
+    const plan: Step[] = s.kind === "ledge" ? this.downFrom(s, this.pos.x) : [];
+    plan.push({ kind: "travel", screen });
+    if (then) plan.push(then);
+    this.plan = plan;
+    this.inspecting = -1;
+    if (this.mode === "walk") this.settleFloor();
+    if (this.mode === "walk" || this.mode === "sit" || this.mode === "rest") this.enter("idle");
+    this.ideaIn = 0;
+    this.moment("leave");
+    return true;
   }
 
   // ---------------------------------------------------------------- chatter
@@ -3688,6 +4359,9 @@ export class Brain {
       this.dozeAt < 0 &&
       this.bubbleUntil < this.time;
     c.company = 1 + this.peers.length;
+    c.others = this.others;
+    c.windowsOpened = this.windowsOpened;
+    c.windowMoved = this.windowMoved;
     return c;
   }
 
@@ -3702,6 +4376,7 @@ export class Brain {
     }
     if (r.gesture && r.gesture !== "none" && (asked || this.free())) this.gesture(r.gesture, Math.min(seconds, 4));
     if (r.mood) this.mood(r.mood, Math.min(seconds, 6));
+    this.moment("remark");
   }
 
   /** "Tell me something" from the menu: right away (awake first). */
@@ -3710,6 +4385,7 @@ export class Brain {
     if (this.mode === "tucked") this.comeBack();
     this.endEngaged("chat");
     this.pendingDance = null;
+    this.pendingPlay = -2;
     this.remark(this.chatter.now(this.chatterFacts()), true);
   }
 
@@ -3895,6 +4571,8 @@ export class Brain {
       }
       return;
     }
+    // A dance asked from the menu: the user wants to see it.
+    if (this.danceAsked) return;
     this.typingCheckIn -= dt;
     if (this.typingCheckIn > 0 || !this.hasZone) return;
     this.typingCheckIn = 0.25;

@@ -23,7 +23,7 @@ use crate::{
     context::Context,
     desktop,
     geometry::{Ledge, Surfaces},
-    menu::Choice,
+    menu::{Choice, Company, Partner},
     native,
     peers::{self, Companion, Peer, PeerStatus, SentStatus},
     places::{self, Places, SavedPlace},
@@ -50,6 +50,8 @@ pub const CONTEXT: &str = "mate://context";
 const MAX_SIDE: i32 = 8192;
 /// Saved places reach the disk at most this often.
 const SAVE_EVERY: Duration = Duration::from_secs(5);
+/// `raise` called again sooner (every frame, say) does nothing.
+const RAISE_GAP: Duration = Duration::from_millis(100);
 
 fn log(text: &str) {
     muelle_shell::log::line(&format!("compañeros: {text}"));
@@ -107,6 +109,8 @@ pub struct Slot {
     pub typing_sent: Option<Typing>,
     /// The version of the context last sent.
     pub context_sent: Option<u64>,
+    /// When `raise` last reordered (or looked at) her window.
+    pub raised: Option<Instant>,
 }
 
 impl Slot {
@@ -128,6 +132,7 @@ impl Slot {
             peers_sent: None,
             typing_sent: None,
             context_sent: None,
+            raised: None,
         }
     }
 
@@ -347,7 +352,8 @@ pub fn run(dock: Option<native::Dock>) {
             menu,
             save,
             status,
-            social
+            social,
+            raise
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -390,25 +396,31 @@ fn sync_windows(app: &AppHandle) {
             }
             inner.missing = missing_ids;
         }
+        // None wanted (the last one unchecked): every window closes, and
+        // the process stays, idle, until one is chosen again.
+        let (away, new) = {
+            let out: Vec<&str> = inner
+                .slots
+                .iter()
+                .map(|slot| slot.character.id.as_str())
+                .collect();
+            let (away, new) = characters::changes(&out, &wanted);
+            (away, new.into_iter().cloned().collect::<Vec<_>>())
+        };
         let mut closing = Vec::new();
+        let mut place = 0;
         inner.slots.retain_mut(|slot| {
-            let keep = wanted.iter().any(|c| c.id == slot.character.id);
+            let keep = !away.contains(&place);
+            place += 1;
             if !keep && let Some(window) = slot.window.take() {
                 closing.push(window);
             }
             keep
         });
         let mut opening = Vec::new();
-        for character in wanted {
-            if inner
-                .slots
-                .iter()
-                .any(|slot| slot.character.id == character.id)
-            {
-                continue;
-            }
+        for character in new {
             // A window just closed may still hold its label for a moment.
-            let Some(index) = (0..64).find(|index| {
+            let Some(index) = (0..characters::MAX_OUT).find(|index| {
                 !inner.slots.iter().any(|slot| slot.index == *index)
                     && app.get_webview_window(&format!("mate-{index}")).is_none()
             }) else {
@@ -564,7 +576,7 @@ pub fn spanish(app: &AppHandle) -> bool {
 /// program (Settings) now takes the focus.
 pub fn menu_choice(app: &AppHandle, index: usize, choice: Choice, at: (i32, i32)) -> bool {
     match choice {
-        Choice::Tell(command) => {
+        Choice::Tell(_) | Choice::Play { .. } => {
             let label = app
                 .state::<Mate>()
                 .lock()
@@ -572,7 +584,7 @@ pub fn menu_choice(app: &AppHandle, index: usize, choice: Choice, at: (i32, i32)
                 .iter()
                 .find(|slot| slot.index == index && slot.ready)
                 .map(|slot| slot.label.clone());
-            if let Some(label) = label {
+            if let (Some(label), Some(command)) = (label, choice.command()) {
                 emit(app, &label, COMMAND, command);
             }
             false
@@ -585,16 +597,31 @@ pub fn menu_choice(app: &AppHandle, index: usize, choice: Choice, at: (i32, i32)
     }
 }
 
-/// Whether companion `index` may offer to play together: another companion
-/// is on screen, and they are allowed to.
-pub fn can_play(app: &AppHandle, index: usize) -> bool {
+/// Who may play with companion `index`, for her menu: every other
+/// companion out, on any screen, by index; one can be asked once her
+/// window listens and she is on screen.
+pub fn company(app: &AppHandle, index: usize) -> Company {
     let mate = app.state::<Mate>();
     let inner = mate.lock();
-    inner.config.companion_social
-        && inner
+    Company {
+        me: inner
             .slots
             .iter()
-            .any(|slot| slot.index != index && slot.ready && slot.on_screen())
+            .find(|slot| slot.index == index)
+            .map_or(Kind::Vrm, |slot| slot.character.kind),
+        social: inner.config.companion_social,
+        partners: inner
+            .slots
+            .iter()
+            .filter(|slot| slot.index != index)
+            .map(|slot| Partner {
+                index: slot.index,
+                kind: slot.character.kind,
+                name: slot.character.name.clone(),
+                ready: slot.ready && slot.on_screen(),
+            })
+            .collect(),
+    }
 }
 
 /// Settings, open at the companions section on her screen, started from
@@ -902,6 +929,37 @@ fn status(webview: WebviewWindow, mate: State<'_, Mate>, status: SentStatus) {
         slot.status = Some(status);
     }
     share_peers(webview.app_handle(), None);
+}
+
+/// Puts her window in front of the other companions' (a hug, a kiss,
+/// petting the cat) without the focus, and without moving it among other
+/// programs' windows. At most every `RAISE_GAP`.
+#[tauri::command]
+fn raise(webview: WebviewWindow, mate: State<'_, Mate>) {
+    let (window, others) = {
+        let mut inner = mate.lock();
+        let now = Instant::now();
+        let Some(slot) = inner.slot_mut(webview.label()) else {
+            return;
+        };
+        if !slot.on_screen()
+            || slot
+                .raised
+                .is_some_and(|at| now.duration_since(at) < RAISE_GAP)
+        {
+            return;
+        }
+        slot.raised = Some(now);
+        let window = slot.hwnd;
+        let others: Vec<isize> = inner
+            .slots
+            .iter()
+            .filter(|slot| slot.hwnd != 0 && slot.hwnd != window)
+            .map(|slot| slot.hwnd)
+            .collect();
+        (window, others)
+    };
+    native::raise(window, &others);
 }
 
 /// A message for companion `to`, relayed as is (`mate://social`) when it is

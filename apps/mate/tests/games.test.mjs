@@ -50,16 +50,10 @@ test("pat-a-cake: asked and accepted, side by side facing each other, in step, t
   assert.ok(a.desktop.lastStatus.free && b.desktop.lastStatus.free, "both free before");
   assert.ok(a.brain.play("pattyCake"), "she asks");
   await g.tick();
-  assert.deepEqual(
-    g.relayed.map((r) => r.message.kind),
-    ["invite", "accept"],
-  );
+  assert.deepEqual(g.protocol, ["invite", "accept"]);
   assert.ok(linesOf("invite").has(a.fx.lines.at(-1).text), "she says so");
   await g.until(() => a.motion.gesture === "pattyCake" && b.motion.gesture === "pattyCake", 20, "both playing");
-  assert.deepEqual(
-    g.relayed.map((r) => r.message.kind),
-    ["invite", "accept", "ready", "go"],
-  );
+  assert.deepEqual(g.protocol, ["invite", "accept", "ready", "go"]);
   assert.equal(a.support.kind, "floor");
   assert.equal(a.pos.y, b.pos.y, "on the same floor");
   const H = Math.max(a.H, b.H);
@@ -418,43 +412,80 @@ test("a partner who goes away (her window closed) ends the game; an invite nobod
   g.assertClean();
 });
 
-test("no game starts while the user types, and an invite then is declined", async () => {
-  const g = await group(["vrm", "vrm"], { settings: { activity: 1 } });
-  const { a, b } = g;
-  // Typing up in a corner, nowhere near them.
-  const zone = { left: 100, top: 100, right: 500, bottom: 300 };
-  for (const w of g.worlds) w.typing(zone);
-  let games = 0;
-  await g.run(900, (t) => {
-    if (Math.floor(t * 30) % 30 === 0) for (const w of g.worlds) w.desktop.emit("idle", 0.4);
-    if (session(a) || session(b)) games++;
-  });
-  assert.equal(games, 0, "no game in 15 minutes of typing");
-  // Asked from the menu anyway: she declines while the user types.
-  a.brain.play("pattyCake");
-  await g.run(0.2);
-  assert.equal(session(a), null);
-  assert.equal(session(b), null);
-  assert.ok(g.relayed.some((r) => r.message.kind === "decline"));
-  // Typing stops: they play again on their own now and then.
-  for (const w of g.worlds) w.typing(null);
-  await g.run(900, (t) => {
-    if (Math.floor(t * 30) % 30 === 0) for (const w of g.worlds) w.desktop.emit("idle", 0.4);
-    if (session(a)?.phase === "playing") games++;
-  });
-  assert.ok(games > 0, "games once the user stops typing");
-  g.assertClean();
+/** The user is at the PC (input a moment ago): `idle` about once a second. */
+function userAround(g) {
+  let next = 0;
+  return (t) => {
+    if (t >= next) {
+      next = t + 1;
+      for (const w of g.worlds) w.desktop.emit("idle", 0.4);
+    }
+  };
+}
+
+/** Whether a body (feet x, floor y, height H) stands in a rect. */
+const inRect = (w, r) => w.pos.x + 0.3 * w.H > r.left && w.pos.x - 0.3 * w.H < r.right && w.pos.y > r.top && w.pos.y - w.H < r.bottom;
+
+test("while the user types: games only where they are clear of it; nothing between two of them across the zone", async () => {
+  // Typing at the left end of the floor, away from them: games go on, out of it.
+  {
+    const g = await group(["vrm", "vrm"], { settings: { playAmount: 1 } });
+    const { a, b } = g;
+    const zone = { left: 0, top: 760, right: 260, bottom: 1080 };
+    for (const w of g.worlds) w.typing(zone);
+    const around = userAround(g);
+    let games = 0;
+    await g.run(600, (t) => {
+      around(t);
+      if (session(a)?.phase === "playing" && session(a).game !== "chat") games++;
+      for (const w of g.worlds) assert.ok(!(session(w)?.phase === "playing" && inRect(w, zone)), `${w.name} plays in the zone`);
+    });
+    assert.ok(games > 0, "games away from where they type");
+    void b;
+    g.assertClean();
+  }
+  // Typing right between them: they step clear, and nothing starts across it (not even from the menu).
+  {
+    const g = await group(["vrm", "vrm"], { settings: { playAmount: 1 } });
+    const { a, b } = g;
+    const zone = { left: 700, top: 700, right: 1220, bottom: 1080 };
+    for (const w of g.worlds) w.typing(zone);
+    const around = userAround(g);
+    let sessions = 0;
+    await g.run(900, (t) => {
+      around(t);
+      if (session(a) || session(b)) sessions++;
+    });
+    assert.equal(sessions, 0, "no game across the zone in 15 minutes of typing");
+    assert.ok(!inRect(a, zone) && !inRect(b, zone), "both clear of it");
+    a.brain.play("pattyCake");
+    await g.run(0.2);
+    assert.equal(session(a), null);
+    assert.equal(session(b), null);
+    assert.ok(!g.protocol.includes("go"));
+    // Typing stops: they play again on their own now and then.
+    for (const w of g.worlds) w.typing(null);
+    let games = 0;
+    await g.run(600, (t) => {
+      around(t);
+      if (session(a)?.phase === "playing") games++;
+    });
+    assert.ok(games > 0, "games once the user stops typing");
+    g.assertClean();
+  }
 });
 
-test("games of their own: never in the first minute, now and then after, more when wild than lazy", async () => {
-  const count = async (activity, seed) => {
-    const g = await group(["vrm", "vrm"], { settings: { activity }, seed });
+test("games of their own: not in their first seconds, now and then after, more with the play amount up", async () => {
+  const count = async (playAmount, seed) => {
+    const g = await group(["vrm", "vrm"], { settings: { playAmount }, seed });
     let started = 0;
     let first = Infinity;
     let was = false;
+    const around = userAround(g);
     await g.run(2400, (t) => {
-      if (Math.floor(t * 30) % 30 === 0) for (const w of g.worlds) w.desktop.emit("idle", 0.4);
-      const on = session(g.a)?.phase === "playing" || session(g.b)?.phase === "playing";
+      around(t);
+      const s = session(g.a)?.phase === "playing" ? session(g.a) : session(g.b)?.phase === "playing" ? session(g.b) : null;
+      const on = s !== null && s.game !== "chat";
       if (on && !was) {
         started++;
         first = Math.min(first, g.a.in.time);
@@ -465,11 +496,29 @@ test("games of their own: never in the first minute, now and then after, more wh
     return { started, first };
   };
   const mid = await count(0.5, 3);
-  assert.ok(mid.first > 60, `the first at ${mid.first}`);
-  assert.ok(mid.started >= 2 && mid.started <= 12, `${mid.started} games in 40 minutes`);
+  assert.ok(mid.first > 20, `the first at ${mid.first}`);
+  assert.ok(mid.started >= 3 && mid.started <= 25, `${mid.started} games in 40 minutes`);
   const lazy = await count(0, 3);
   const wild = await count(1, 3);
-  assert.ok(wild.started > lazy.started, `wild ${wild.started}, lazy ${lazy.started}`);
+  assert.ok(wild.started > mid.started && mid.started > lazy.started, `wild ${wild.started}, mid ${mid.started}, lazy ${lazy.started}`);
+  assert.ok(lazy.started <= 5, `lazy ${lazy.started}`);
+});
+
+test("no games, chats or visits of their own while the user is away (no input for over two minutes)", async () => {
+  const g = await group(["vrm", "vrm"], { settings: { playAmount: 1, chattiness: 1, napMinutes: 0 } });
+  const { a, b } = g;
+  let next = 0;
+  let late = 0;
+  await g.run(900, (t) => {
+    if (t >= next) {
+      next = t + 1;
+      // Idle since the set-up's last pointer move.
+      for (const w of g.worlds) w.desktop.emit("idle", t + 1.5);
+    }
+    if (t > 125 && (session(a) || session(b) || a.in.visitWith >= 0 || b.in.visitWith >= 0)) late++;
+  });
+  assert.equal(late, 0, "nothing of their own with nobody there");
+  g.assertClean();
 });
 
 test("on a wide window they share, they play right there; otherwise they meet on the floor", async () => {
@@ -528,11 +577,11 @@ test("coming down from a window to her spot, she lands on her own side and never
   await g.run(1.5);
   assert.equal(b.support.kind, "ledge");
   assert.equal(a.support.kind, "floor");
-  assert.ok(a.brain.play("highFive"));
+  assert.ok(a.brain.play("pattyCake"));
   await g.until(
-    () => a.motion.gesture === "highFive",
+    () => a.motion.gesture === "pattyCake",
     20,
-    "the high five",
+    "pat-a-cake",
     () => {
       if (b.support?.kind === "floor" || b.mode === "air") assert.ok(b.pos.x > a.pos.x, `crossed at ${b.pos.x.toFixed(0)} / ${a.pos.x.toFixed(0)}`);
     },

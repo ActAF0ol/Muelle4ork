@@ -2110,7 +2110,7 @@ const companionList = [
 const companionCheck = (view, name) => [...elements(view.body())].find((node) =>
   node.type === "input" && node.props["aria-label"] === texts.en.companionsPutOut.replace("{name}", name));
 
-test("companion cards put characters out, at most four and never none", async () => {
+test("companion cards put characters out, at most four, and the last one can be put away too", async () => {
   const view = fixture("companionCards", { companions: true, companionCharacters: ["cutegirl"] }, undefined, { companions: companionList });
   // The built-in characters show before the list arrives.
   assert.ok(companionCheck(view, "Kuro"));
@@ -2121,7 +2121,7 @@ test("companion cards put characters out, at most four and never none", async ()
     assert.ok(html.includes(text), text);
   }
   assert.equal((html.match(new RegExp(`>${texts.en.companionsBuiltIn}<`, "g")) ?? []).length, 4);
-  assert.equal(companionCheck(view, "Cute Girl").props.disabled, true, "the last one out stays");
+  assert.equal(companionCheck(view, "Cute Girl").props.disabled, false, "the last one out can be put away (0.1.61)");
   assert.equal(companionCheck(view, "Chloe").props.disabled, true, "a missing model cannot come out");
   for (const name of ["Plu", "Kuro", "Mika"]) {
     companionCheck(view, name).props.onChange({ target: { checked: true } });
@@ -2131,14 +2131,22 @@ test("companion cards put characters out, at most four and never none", async ()
   assert.equal(companionCheck(view, "Cute Girl").props.disabled, false);
   companionCheck(view, "Cute Girl").props.onChange({ target: { checked: false } });
   assert.deepEqual(view.calls.at(-1), { companionCharacters: ["plu", "kuro", "user-mika"] });
+  for (const [name, left] of [["Plu", ["kuro", "user-mika"]], ["Mika", ["kuro"]], ["Kuro", []]]) {
+    assert.equal(companionCheck(view, name).props.disabled, false, name);
+    companionCheck(view, name).props.onChange({ target: { checked: false } });
+    assert.deepEqual(view.calls.at(-1), { companionCharacters: left }, name);
+  }
+  assert.equal(view.calls.filter((patch) => "companions" in patch).length, 0, "Desktop companions stays on");
   const { chooseCompanion, toggleDay } = view.module("CompanionsSection.tsx");
-  assert.deepEqual(chooseCompanion(["kuro"], "kuro", false), ["kuro"]);
+  assert.deepEqual(chooseCompanion(["kuro"], "kuro", false), []);
+  assert.deepEqual(chooseCompanion([], "kuro", true), ["kuro"]);
+  assert.deepEqual(chooseCompanion(["kuro"], "plu", false), ["kuro"]);
   assert.deepEqual(chooseCompanion(["a", "b", "c", "d"], "e", true), ["a", "b", "c", "d"]);
   assert.equal(toggleDay(0b1, 0), 0b1);
   assert.equal(toggleDay(0x7f, 6), 0x3f);
 });
 
-test("removing a character deletes only that user model and keeps someone out", async () => {
+test("removing a character deletes only that user model, and nobody comes out in her place", async () => {
   const view = fixture("companionCards", { companionCharacters: ["user-mika"] }, undefined, { companions: companionList });
   await view.mount();
   const removeButtons = [...elements(view.body())].filter((node) => node.type === "button" && node.props.children === texts.en.companionsRemove);
@@ -2146,8 +2154,37 @@ test("removing a character deletes only that user model and keeps someone out", 
   removeButtons[0].props.onClick();
   await settle();
   assert.deepEqual(view.companionCalls.at(-1), { remove: "user-mika" });
-  assert.deepEqual(view.calls.at(-1), { companionCharacters: ["cutegirl"] });
+  assert.deepEqual(view.calls.at(-1), { companionCharacters: [] });
   assert.ok(!renderToStaticMarkup(view.body()).includes("Mika"));
+});
+
+test("with Desktop companions on and nobody checked, the Characters card says how to put someone out", async () => {
+  const hint = (view) => [...elements(view.body())].find((node) => node.props.className?.includes("companion-none"));
+  const view = fixture("companionCards", { companions: true, companionCharacters: ["kuro"] }, undefined, { companions: companionList });
+  await view.mount();
+  assert.equal(hint(view), undefined, "someone is out");
+  companionCheck(view, "Kuro").props.onChange({ target: { checked: false } });
+  assert.deepEqual(view.calls.at(-1), { companionCharacters: [] });
+  const shown = hint(view);
+  assert.equal(shown.props.role, "status");
+  assert.equal(shown.props.children, texts.en.companionsNoneOut);
+  const html = renderToStaticMarkup(view.body());
+  assert.ok(html.indexOf(texts.en.companionsCharactersHint) < html.indexOf(texts.en.companionsNoneOut), "under the card's own hint");
+  assert.ok(html.indexOf(texts.en.companionsNoneOut) < html.indexOf("companion-grid"), "above the characters");
+  for (const name of ["Cute Girl", "Plu", "Kuro", "Mika", "Robo"]) assert.equal(companionCheck(view, name).props.disabled, false, name);
+  companionCheck(view, "Plu").props.onChange({ target: { checked: true } });
+  assert.equal(hint(view), undefined, "gone once someone is out");
+  // Not while companions are off, and not without the companion program (nothing can be checked then).
+  for (const [config, native] of [
+    [{ companions: false, companionCharacters: [] }, {}],
+    [{ companions: true, companionCharacters: [] }, { companionsInstalled: false }],
+    // A saved character whose file is gone does not count.
+    [{ companions: true, companionCharacters: ["user-gone"] }, {}],
+  ]) {
+    const other = fixture("companionCards", config, undefined, { companions: companionList, ...native });
+    await other.mount();
+    assert.equal(Boolean(hint(other)), config.companions && native.companionsInstalled !== false, JSON.stringify(config));
+  }
 });
 
 test("adding a character asks Windows for a .vrm and explains a refusal", async () => {
@@ -2270,12 +2307,14 @@ test("talk & play follows Behavior, starts all on, and folds its talk options aw
   assert.match(card, new RegExp(`<section class="card-group" aria-label="${en.companionsTalkPlay.replace("&", "&amp;")}">`));
   assert.deepEqual(talkPlay(view).props.children.map((row) => [row.type.name, row.props.label]), [
     ["Row", en.companionsTalk], ["SubRow", en.companionsChattiness], ["SubRow", en.companionsAppAware],
-    ["Row", en.companionsSocial], ["Row", en.companionsAvoidTyping],
+    ["Row", en.companionsSocial], ["SubRow", en.companionsPlayAmount], ["Row", en.companionsAvoidTyping],
   ]);
   for (const hint of [en.companionsTalkHint, en.companionsAppAwareHint, en.companionsSocialHint, en.companionsAvoidTypingHint]) {
     assert.ok(card.includes(renderToStaticMarkup(React.createElement("span", null, hint)).slice(6, -7)), hint);
   }
-  for (const word of [en.companionsNowAndThen, en.companionsChatty]) assert.ok(card.includes(`<span>${word}</span>`), word);
+  for (const word of [en.companionsNowAndThen, en.companionsChatty, en.companionsOnceInAWhile, en.companionsAllTheTime]) {
+    assert.ok(card.includes(`<span>${word}</span>`), word);
+  }
 
   // As muelle_config starts them: everything on, chattiness 35%.
   for (const label of [en.companionsTalk, en.companionsAppAware, en.companionsSocial, en.companionsAvoidTyping]) {
@@ -2287,6 +2326,11 @@ test("talk & play follows Behavior, starts all on, and folds its talk options aw
   assert.deepEqual([chattiness.props.value, chattiness.props.min, chattiness.props.max, chattiness.props.unit, chattiness.props.disabled],
     [35, 0, 100, "%", false]);
   assert.deepEqual(chattiness.props.ends, [en.companionsNowAndThen, en.companionsChatty]);
+  const playAmount = talkControl(view, en.companionsPlayAmount, "min");
+  assert.deepEqual([playAmount.props.value, playAmount.props.min, playAmount.props.max, playAmount.props.unit, playAmount.props.disabled],
+    [50, 0, 100, "%", false]);
+  assert.deepEqual(playAmount.props.ends, [en.companionsOnceInAWhile, en.companionsAllTheTime]);
+  assert.equal(talkControl(view, en.companionsPlayAmount, "open").props.open, true);
   const folds = () => [en.companionsChattiness, en.companionsAppAware].map((label) => talkControl(view, label, "open").props.open);
   assert.deepEqual(folds(), [true, true]);
 
@@ -2294,6 +2338,8 @@ test("talk & play follows Behavior, starts all on, and folds its talk options aw
     [en.companionsChattiness, 80, { companionChattiness: 80 }],
     [en.companionsChattiness, 0, { companionChattiness: 0 }],
     [en.companionsAppAware, false, { companionAppAware: false }],
+    [en.companionsPlayAmount, 100, { companionPlayAmount: 100 }],
+    [en.companionsPlayAmount, 15, { companionPlayAmount: 15 }],
     [en.companionsSocial, false, { companionSocial: false }],
     [en.companionsAvoidTyping, false, { companionAvoidTyping: false }],
     [en.companionsTalk, false, { companionTalk: false }],
@@ -2301,6 +2347,10 @@ test("talk & play follows Behavior, starts all on, and folds its talk options aw
     view.change(label, value);
     assert.deepEqual(view.calls.at(-1), saved, label);
   }
+  // Play with each other off: its slider folds away, greyed, keeping its value.
+  const amount = talkControl(view, en.companionsPlayAmount, "min");
+  assert.deepEqual([talkControl(view, en.companionsPlayAmount, "open").props.open, amount.props.disabled, amount.props.value], [false, true, 15]);
+  assert.match(renderToStaticMarkup(talkControl(view, en.companionsPlayAmount, "open")), /^<div class="row-sub" data-open="false" inert="">/);
   // Folded, not gone: they keep their place and choice, out of reach of the keyboard.
   assert.deepEqual(folds(), [false, false]);
   for (const label of [en.companionsChattiness, en.companionsAppAware]) {
@@ -2313,12 +2363,17 @@ test("talk & play follows Behavior, starts all on, and folds its talk options aw
   assert.deepEqual(view.calls.at(-1), { companionTalk: true });
   assert.deepEqual(folds(), [true, true]);
   assert.match(renderToStaticMarkup(talkControl(view, en.companionsAppAware, "open")), /^<div class="row-sub" data-open="true">/);
-  assert.equal(view.calls.length, 7, "one save per change, nothing else");
+  view.change(en.companionsSocial, true);
+  assert.deepEqual(view.calls.at(-1), { companionSocial: true });
+  assert.equal(talkControl(view, en.companionsPlayAmount, "open").props.open, true);
+  assert.equal(talkControl(view, en.companionsPlayAmount, "min").props.disabled, false);
+  assert.equal(view.calls.length, 10, "one save per change, nothing else");
 });
 
 test("saved talk & play choices show, with the talk options folded while Talk to me is off", async () => {
   const view = fixture("companionCards", {
     companionTalk: false, companionChattiness: 90, companionAppAware: false, companionSocial: false, companionAvoidTyping: false,
+    companionPlayAmount: 80,
   }, undefined, { companions: companionList });
   await view.mount();
   const en = texts.en;
@@ -2326,7 +2381,8 @@ test("saved talk & play choices show, with the talk options folded while Talk to
     assert.equal(talkControl(view, label, "checked").props.checked, false, label);
   }
   assert.equal(talkControl(view, en.companionsChattiness, "min").props.value, 90);
-  for (const label of [en.companionsChattiness, en.companionsAppAware]) {
+  assert.equal(talkControl(view, en.companionsPlayAmount, "min").props.value, 80);
+  for (const label of [en.companionsChattiness, en.companionsAppAware, en.companionsPlayAmount]) {
     assert.equal(talkControl(view, label, "open").props.open, false, label);
   }
   const quiet = fixture("companionCards", { companionTalk: true, companionChattiness: 5 }, undefined, { companions: companionList });
@@ -2343,8 +2399,8 @@ test("Settings starts the companions' limits and switches where muelle_config do
   const companions = readFileSync(`${root}crates/muelle-config/src/companions.rs`, "utf8");
   const config = readFileSync(`${root}crates/muelle-config/src/lib.rs`, "utf8");
   const constant = (name) => companions.match(new RegExp(String.raw`pub const COMPANION_${name}: [^=]+= ([^;]+);`))?.[1];
-  for (const name of ["size", "opacity", "activity", "travel", "chattiness"]) {
-    const NAME = name.toUpperCase();
+  for (const name of ["size", "opacity", "activity", "travel", "chattiness", "playAmount"]) {
+    const NAME = name.replace(/[A-Z]/g, (letter) => `_${letter}`).toUpperCase();
     assert.equal(constant(`${NAME}_RANGE`), `(${COMPANIONS[name].min}, ${COMPANIONS[name].max})`, name);
     assert.equal(constant(`${NAME}_DEFAULT`), String(COMPANIONS[name].default), name);
   }
@@ -2358,15 +2414,18 @@ test("Settings starts the companions' limits and switches where muelle_config do
 });
 
 test("every language names the talk & play controls, each its own", () => {
-  const labels = ["companionsTalk", "companionsChattiness", "companionsAppAware", "companionsSocial", "companionsAvoidTyping"];
+  const labels = ["companionsTalk", "companionsChattiness", "companionsAppAware", "companionsSocial", "companionsPlayAmount", "companionsAvoidTyping"];
   const hints = ["companionsTalkHint", "companionsAppAwareHint", "companionsSocialHint", "companionsAvoidTypingHint"];
   for (const [language, t] of Object.entries(texts)) {
-    for (const key of ["companionsTalkPlay", ...labels, ...hints, "companionsNowAndThen", "companionsChatty"]) {
+    for (const key of ["companionsTalkPlay", ...labels, ...hints, "companionsNowAndThen", "companionsChatty", "companionsOnceInAWhile", "companionsAllTheTime", "companionsNoneOut"]) {
       assert.ok(typeof t[key] === "string" && t[key].trim(), `${language}.${key}`);
       if (language !== "en") assert.notEqual(t[key], texts.en[key], `${language}.${key} is translated`);
     }
     assert.equal(new Set(labels.map((key) => t[key])).size, labels.length, `${language}: one name per control`);
     assert.notEqual(t.companionsNowAndThen, t.companionsChatty, language);
+    assert.notEqual(t.companionsOnceInAWhile, t.companionsAllTheTime, language);
+    assert.ok(t.companionsSocialHint.includes("Kuro"), `${language}: the hint names petting Kuro (0.1.61)`);
+    assert.notEqual(t.companionsNoneOut, t.companionsCharactersHint, language);
     assert.ok(!labels.includes(t.companionsTalkPlay) && t.companionsTalkPlay !== t.companionsBehavior, language);
   }
 });
@@ -2381,7 +2440,7 @@ test("without the companion program the page says how to add it, and every saved
     companions: true, companionCharacters: ["kuro", "user-mika"], companionSize: 44, companionSeeThrough: true, companionOpacity: 35,
     companionActivity: 80, companionTravel: 10, companionHop: false, companionPlay: true, companionTuckForMaximized: true,
     companionSmooth: true, companionNapMinutes: 15,
-    companionTalk: true, companionChattiness: 70, companionAppAware: false, companionSocial: false, companionAvoidTyping: true,
+    companionTalk: true, companionChattiness: 70, companionAppAware: false, companionSocial: true, companionPlayAmount: 25, companionAvoidTyping: true,
     companionAlarms: [{ time: "07:30", label: "Stretch", days: 0b001_1111, enabled: true }],
   };
   const view = fixture("companionCards", structuredClone(saved), undefined, { companions: notInstalledList, companionsInstalled: false });
@@ -2420,7 +2479,7 @@ test("without the companion program the page says how to add it, and every saved
     [en.companionsSeeThrough, "checked", true], [en.companionsHop, "checked", false], [en.companionsPlay, "checked", true],
     [en.companionsTuck, "checked", true], [en.companionsSmooth, "checked", true], [en.companionsNap, "options", "15"],
     [en.companionsTalk, "checked", true], [en.companionsChattiness, "min", 70], [en.companionsAppAware, "checked", false],
-    [en.companionsSocial, "checked", false], [en.companionsAvoidTyping, "checked", true],
+    [en.companionsSocial, "checked", true], [en.companionsPlayAmount, "min", 25], [en.companionsAvoidTyping, "checked", true],
     [en.companionsAlarmOn, "checked", true],
   ]) {
     const node = control(label, prop);
@@ -2430,6 +2489,7 @@ test("without the companion program the page says how to add it, and every saved
   assert.equal(control(en.companionsOpacity, "open").props.open, true);
   assert.equal(control(en.companionsChattiness, "open").props.open, true, "Talk to me stays on, so its options show, greyed");
   assert.equal(control(en.companionsAppAware, "open").props.open, true);
+  assert.equal(control(en.companionsPlayAmount, "open").props.open, true, "Play with each other stays on: its slider shows, greyed");
   const field = (label) => body.find((node) => node.type === "input" && node.props["aria-label"] === label);
   assert.deepEqual([field(en.companionsAlarmTime).props.value, field(en.companionsAlarmLabel).props.value], ["07:30", "Stretch"]);
   const chips = body.filter((node) => node.props.className === "day-chip");

@@ -265,7 +265,8 @@ export interface Config {
   dockEffectStrength?: number;
   /** Desktop companions: characters on the desktop (`muelle-mate.exe`). */
   companions?: boolean;
-  /** The characters out, by id, at most `COMPANIONS.atOnce`. */
+  /** The characters out, by id, at most `COMPANIONS.atOnce`; may be empty
+   * (Desktop companions on, nobody out). */
   companionCharacters?: string[];
   /** Height in percent of the screen's working height, within `COMPANIONS.size`. */
   companionSize?: number;
@@ -297,6 +298,9 @@ export interface Config {
   companionAppAware?: boolean;
   /** Companions out together play, dance and chat with each other. On by default. */
   companionSocial?: boolean;
+  /** How often they play together while `companionSocial` is on, in percent,
+   * within `COMPANIONS.playAmount`: 0 once in a while … 100 all the time. */
+  companionPlayAmount?: number;
   /** They keep clear of where the user is typing; keys are never read. On by default. */
   companionAvoidTyping?: boolean;
   companionAlarms?: CompanionAlarm[];
@@ -323,6 +327,7 @@ export const COMPANIONS = {
   activity: { min: 0, max: 100, default: 50 },
   travel: { min: 0, max: 100, default: 30 },
   chattiness: { min: 0, max: 100, default: 35 },
+  playAmount: { min: 0, max: 100, default: 50 },
   /** `companionTalk`, `companionAppAware`, `companionSocial` and
    * `companionAvoidTyping` until changed. */
   talk: true,

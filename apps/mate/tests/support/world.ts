@@ -3,7 +3,9 @@
 // moves in fixed 30 Hz ticks; `surfaces()` is async, so pending calls are let
 // through between ticks like the real bridge.
 
-import { Brain, type ChatterLike } from "../../src/brain";
+import { Brain, type ChatterLike, type LifeLike } from "../../src/brain";
+import type { LifeInput, LifeIntent } from "../../src/life";
+import type { LifeEvent } from "../../src/chatter";
 import type { Effects } from "../../src/fx";
 import {
   DEFAULT_SETTINGS,
@@ -22,11 +24,11 @@ import {
   type Typing,
 } from "../../src/desktop";
 import type { ChatterInput, Remark } from "../../src/chatter";
-import { gameLine, chatScript } from "../../src/chatter";
+import { gameLine, chatScript, reactLine } from "../../src/chatter";
 import * as social from "../../src/social";
 import { DANCES, DANCE_BPM, DANCE_PHRASE_BEATS, RPS_REVEAL, type Body, type Frame, type Motion, type Point } from "../../src/types";
 
-export { Brain, DEFAULT_SETTINGS, social, gameLine, chatScript, DANCES, DANCE_BPM, DANCE_PHRASE_BEATS, RPS_REVEAL };
+export { Brain, DEFAULT_SETTINGS, social, gameLine, chatScript, reactLine, DANCES, DANCE_BPM, DANCE_PHRASE_BEATS, RPS_REVEAL };
 
 // ------------------------------------------------------------------ random
 
@@ -205,6 +207,31 @@ export class FakeChatter implements ChatterLike {
     this.spokeAt.push(now);
   }
   get last(): ChatterInput | undefined {
+    return this.inputs[this.inputs.length - 1];
+  }
+}
+
+/** A stand-in for her Life: records what the brain tells it and asks for what a test queues. */
+export class FakeLife implements LifeLike {
+  inputs: LifeInput[] = [];
+  dids: { kind: string; now: number; partner?: number; game?: string }[] = [];
+  saws: { event: LifeEvent; about: number; now: number }[] = [];
+  /** Asked for at the next `next()` call, then cleared. */
+  queued: LifeIntent = null;
+  next(input: LifeInput): LifeIntent {
+    this.inputs.push({ ...input, self: { ...input.self }, peers: input.peers.map((p) => ({ ...p })) });
+    if (this.inputs.length > 4000) this.inputs.splice(0, 2000);
+    const q = this.queued;
+    this.queued = null;
+    return q;
+  }
+  did(kind: "game" | "chat" | "visit" | "react", now: number, partner?: number, game?: string): void {
+    this.dids.push({ kind, now, partner, game });
+  }
+  saw(event: LifeEvent, about: number, now: number): void {
+    this.saws.push({ event, about, now });
+  }
+  get last(): LifeInput | undefined {
     return this.inputs[this.inputs.length - 1];
   }
 }
@@ -410,7 +437,14 @@ interface BrainInside {
   watchFrom: number;
   peers: Peer[];
   typingOn: boolean;
-  gameNextAt: number;
+  /** 0.1.61: life together. */
+  visitWith: number;
+  visitThere: boolean;
+  visitUntil: number;
+  pendingPlay: number;
+  turnUntil: number;
+  lookPeer: boolean;
+  available(): boolean;
   bubbleKind: string | null;
   pad: { l: number; t: number; r: number };
   faceTarget: number;
@@ -434,6 +468,8 @@ export interface WorldOptions {
   clock?: () => number;
   /** Seeds the brain's own random stream (0.1.60 behaviors). */
   brainSeed?: number;
+  /** Her life with the others: the app's unless a test brings its own (0.1.61). */
+  life?: LifeLike;
 }
 
 /** Where the wall clock starts in the tests (any fixed time will do). */
@@ -477,6 +513,7 @@ export class World {
       clock,
       chatter,
       seed: opts.brainSeed ?? 1000 + 17 * this.index + (opts.seed ?? 7),
+      life: opts.life,
     });
     this.desktop.clock = () => this.in.time;
     this.fx.clock = () => this.in.time;
@@ -825,6 +862,7 @@ export interface MemberOptions {
   settings?: Partial<CompanionSettings>;
   saved?: SavedPlace | null;
   chatter?: ChatterLike | "real";
+  life?: LifeLike;
 }
 
 export interface GroupOptions {
@@ -853,6 +891,16 @@ export class Group {
   relayed: { from: number; to: number; message: SocialMessage; t: number }[] = [];
   /** Members the relay no longer hears from or tells about (a window closed). */
   gone = new Set<number>();
+
+  /** The kinds of the game messages relayed (invite, accept, ready, go…), without moments, visits and dance or play news. */
+  get protocol(): string[] {
+    const out: string[] = [];
+    for (const r of this.relayed) {
+      const k = r.message.kind;
+      if (k !== "moment" && k !== "visiting" && k !== "dancing" && k !== "playing") out.push(k);
+    }
+    return out;
+  }
   private statusSeen: number[] = [];
 
   constructor(opts: GroupOptions) {
@@ -867,6 +915,7 @@ export class Group {
           kind: m.kind ?? "vrm",
           name: m.name,
           chatter: m.chatter,
+          life: m.life,
           settings: { ...opts.settings, ...m.settings },
           clock: () => this.clockMs,
         }),

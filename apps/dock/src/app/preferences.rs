@@ -159,8 +159,9 @@ impl App {
         let Ok(Some(saved)) = muelle_config::load(&muelle_config::default_path()) else {
             return Ok(());
         };
-        // Turned on in Settings, or not running although on: start them.
-        super::mate::sync(saved.companions);
+        // Turned on in Settings, a first character chosen, or not running
+        // although wanted: start them.
+        super::mate::sync(super::mate::wanted(&saved));
         // Connecting again with a new key changes no setting at all.
         self.camera_settings_saved();
         self.apply_saved_config(saved)

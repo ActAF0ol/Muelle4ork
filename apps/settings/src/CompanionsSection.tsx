@@ -41,12 +41,11 @@ const PROBLEM_TEXTS = {
 export const ALARM_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /** The characters out after a check changes: never more than
- * `COMPANIONS.atOnce`, and never none, so turning companions on always
- * shows someone. */
+ * `COMPANIONS.atOnce`. The last one can be put away too: with none out,
+ * Desktop companions stays on and the desktop stays empty. */
 export function chooseCompanion(out: readonly string[], id: string, on: boolean): string[] {
   if (on) return out.includes(id) || out.length >= COMPANIONS.atOnce ? [...out] : [...out, id];
-  const rest = out.filter((other) => other !== id);
-  return rest.length > 0 ? rest : [...out];
+  return out.filter((other) => other !== id);
 }
 
 /** An alarm's days with one flipped; the last day cannot be taken away,
@@ -100,6 +99,7 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
   const nap = config.companionNapMinutes ?? COMPANIONS.nap.default;
   const seeThrough = config.companionSeeThrough ?? false;
   const talk = config.companionTalk ?? COMPANIONS.talk;
+  const social = config.companionSocial ?? COMPANIONS.social;
 
   const turn = (companions: boolean) => {
     const first = entries.find((entry) => !entry.missing)?.id ?? COMPANIONS.default;
@@ -122,10 +122,8 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
     removeCompanion(entry.id)
       .then(() => {
         setEntries((list) => list.filter((other) => other.id !== entry.id));
-        if (saved.includes(entry.id)) {
-          const rest = saved.filter((id) => id !== entry.id);
-          onChange({ companionCharacters: rest.length > 0 ? rest : [COMPANIONS.default] });
-        }
+        // Nobody else comes out in her place: the list may end up empty.
+        if (saved.includes(entry.id)) onChange({ companionCharacters: saved.filter((id) => id !== entry.id) });
       })
       .catch((error) => {
         setNotice("remove");
@@ -147,7 +145,7 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
     const isOut = out.includes(entry.id);
     const full = !isOut && out.length >= COMPANIONS.atOnce && !entry.missing;
     // Without the companion program no one comes out, and who is out stays.
-    const blocked = !installed || (isOut ? out.length <= 1 : full || entry.missing);
+    const blocked = !installed || (!isOut && (full || entry.missing));
     const byline = entry.author ? t.companionsBy.replace("{author}", entry.author) : "";
     return (
       <div className="companion-card" key={entry.id} data-out={isOut ? "" : undefined}>
@@ -201,6 +199,9 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
       </Card>
       <Card title={t.companionsCharacters}>
         <p className="row-hint companion-intro">{t.companionsCharactersHint}</p>
+        {installed && enabled && out.length === 0 ? (
+          <p className="row-hint companion-intro companion-none" role="status">{t.companionsNoneOut}</p>
+        ) : null}
         <div className="companion-grid">{entries.map(card)}</div>
         <Row label={t.companionsOwn} hint={t.companionsOwnHint}>
           <button type="button" className="push" disabled={adding} onClick={add}>{t.companionsAdd}</button>
@@ -299,6 +300,18 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
           />
         </SubRow>
         {toggle("companionSocial", t.companionsSocial, COMPANIONS.social, t.companionsSocialHint)}
+        <SubRow label={t.companionsPlayAmount} open={social}>
+          <Slider
+            label={t.companionsPlayAmount}
+            value={config.companionPlayAmount ?? COMPANIONS.playAmount.default}
+            min={COMPANIONS.playAmount.min}
+            max={COMPANIONS.playAmount.max}
+            unit="%"
+            ends={[t.companionsOnceInAWhile, t.companionsAllTheTime]}
+            disabled={!installed || !social}
+            onChange={(companionPlayAmount) => onChange({ companionPlayAmount })}
+          />
+        </SubRow>
         {toggle("companionAvoidTyping", t.companionsAvoidTyping, COMPANIONS.avoidTyping, t.companionsAvoidTypingHint)}
       </Card>
       <Card>

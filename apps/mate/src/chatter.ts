@@ -1,13 +1,17 @@
 // What she says on her own (facts, the weather, the time, what the user is
-// up to), and the lines companions say to each other. Pure: no timers, no
-// DOM, no network. The brain asks about once a second and shows the answer.
+// up to, little thoughts, a word about a housemate), the lines companions say
+// to each other, and what one says about another's moment. Pure: no timers,
+// no DOM, no network. The brain asks about once a second and shows the answer.
 //
 // The schedule: remarks come now and then (a random gap around a mean set by
-// `chattiness`, longer when several companions are out), only while the user
-// is at the computer and not typing, never in a meeting, a video or a game,
-// and never right after another bubble. A low battery is a status cue and may
-// come sooner. Every table is drawn from a shuffle bag, so no line repeats
-// before its table has been used up.
+// `chattiness`: about 20 minutes at 0, 3½ at 0.5, every 15–30 seconds at 1;
+// longer when several companions are out), only while the user is at the
+// computer and not typing, never in a meeting, a video or a game, and never
+// right after another bubble (90 s at 0 … 7 s at 1). A low battery is a status
+// cue and may come sooner; the user coming back and a window opening or moving
+// may take the next turn. Every table is a shuffle bag (no line again before
+// the table is used up) in an order every companion's window shares, each
+// starting at her own place, so housemates don't echo each other.
 
 import type { AppKind, Context, Weather } from "./desktop";
 import type { Gesture, Mood } from "./types";
@@ -31,9 +35,31 @@ export interface ChatterInput {
   canSpeak: boolean;
   /** How many companions are out, her included (1 …): together they talk no more than one would alone. */
   company: number;
+  /**
+   * Optional (0.1.61): the other companions out, any monitor (names and
+   * kinds only), so a comment may mention a housemate. Keep the same array
+   * until it changes.
+   */
+  others?: readonly Speaker[];
+  /**
+   * Optional (0.1.61): a running count of the windows the brain has seen
+   * appear since she came out (from window ids only). Only its increases
+   * matter: she may say a word about a new window.
+   */
+  windowsOpened?: number;
+  /**
+   * Optional (0.1.61): a running count of moves of the window she stands on
+   * (a drag counts as many; only increases matter): she may enjoy the ride.
+   */
+  windowMoved?: number;
 }
 
-export type RemarkTopic = "fact" | "weather" | "time" | "app" | "break" | "battery" | "greeting";
+/**
+ * What a remark is about. From 0.1.61 also "comment" (a little thought, or a
+ * word about a housemate), "back" (the user is back after a while away) and
+ * "window" (a window opened, or the one under her moved).
+ */
+export type RemarkTopic = "fact" | "weather" | "time" | "app" | "break" | "battery" | "greeting" | "comment" | "back" | "window";
 
 export interface Remark {
   text: string;
@@ -48,37 +74,70 @@ export interface Remark {
 }
 
 // ------------------------------------------------------------------ timing
+// Most waits slide with `chattiness` along a curve: `slide(c, quiet, chatty)`
+// is `quiet` at 0 and `chatty` at 1, geometric in between and bent so the
+// middle of the slider still feels calm (0.5 is about 3½ minutes between
+// remarks, 1 almost non-stop).
 
-/** No remark in the first two minutes (later still for the second, third … companion). */
+/** Mean gap between remarks for one companion alone: chattiness 0 (~20 min), 0.5 (~3½ min), 1 (~22 s). */
+const GAP_QUIET = 20 * 60;
+const GAP_CHATTY = 22;
+/** Remarks keep this far (seconds) from any other bubble: 90 s at 0 … 7 s at 1. */
+const AFTER_QUIET = 90;
+const AFTER_CHATTY = 7;
+/** No remark right after she comes out (two minutes at 0, a few seconds at 1), a little later for the next companions. */
 const START_QUIET = 120;
-const START_STAGGER = 45;
-/** Remarks keep this far (seconds) from any other bubble. */
-const AFTER_BUBBLE = 90;
+const START_CHATTY = 10;
+const STAGGER_QUIET = 45;
+const STAGGER_CHATTY = 8;
+/** The curve's bend (see `slide`). */
+const BEND = 1.2;
 /** Only while the user is at the computer. */
 const MAX_IDLE = 30;
-/** Mean gap between remarks for one companion alone: chattiness 0 … 1. */
-const GAP_QUIET = 20 * 60;
-const GAP_CHATTY = 3 * 60;
+/** Not until the typing has been over this long (seconds). */
+const AFTER_TYPING = 6;
 /** Each gap is the mean times an exponential draw clamped to these. */
 const GAP_SHORTEST = 0.4;
 const GAP_LONGEST = 2.5;
 /** Time counts toward the next remark at most this much per call (a long pause in calls is not talk time). */
 const MAX_STEP = 5;
-/** The weather again after 45 minutes when it changed (sky, warmth, day or night) … */
-const WEATHER_EVERY = 45 * 60;
-/** … but the same weather only after 2 hours, or this many mean gaps if longer. */
-const WEATHER_SAME = 2 * 3600;
+/** The weather with numbers again after 45 minutes (20 at 1) when it changed (sky, warmth, day or night) … */
+const REPORT_QUIET = 45 * 60;
+const REPORT_CHATTY = 20 * 60;
+/** … but the same weather only after 2 hours (40 minutes at 1), or this many mean gaps if longer. */
+const SAME_QUIET = 2 * 3600;
+const SAME_CHATTY = 40 * 60;
 const WEATHER_GAPS = 4;
+/** A little word about the sky (no numbers) at most this often: 45 minutes at 0 … 5 at 1. */
+const SKY_QUIET = 45 * 60;
+const SKY_CHATTY = 5 * 60;
+/** Something about the time of day (besides the greetings) at most this often: 45 minutes … 10. */
+const HOUR_QUIET = 45 * 60;
+const HOUR_CHATTY = 10 * 60;
 const BREAK_AFTER = 50 * 60;
 const BREAK_EVERY = 45 * 60;
 /** App lines mostly come within this long of switching apps … */
 const APP_FRESH = 2 * 60;
-/** … and not about the same kind of app again within this long. */
-const APP_AGAIN = 30 * 60;
+/** … and not about the same kind of app again within 30 minutes (4 at 1). */
+const APP_QUIET = 30 * 60;
+const APP_CHATTY = 4 * 60;
 /** The share of switches she remarks on early (when half the gap has passed). */
 const APP_EARLY = 0.6;
-/** Long after a switch, the app is a topic only this often. */
+/** Long after a switch, the app is a topic only this often (0.12 at 0 … 0.57 at 1). */
 const APP_STALE = 0.12;
+const APP_STALE_CHATTY = 0.57;
+/** Away this long (seconds without input), she may say a word once the user is back (after the brain's own "welcome back"). */
+const BACK_AWAY = 5 * 60;
+/** At most once per 30 minutes (8 at 1), and only within this long of the return. */
+const BACK_QUIET = 30 * 60;
+const BACK_CHATTY = 8 * 60;
+const BACK_WITHIN = 90;
+/** A window opening or the window under her moving: at most every 20 minutes (90 s at 1), within 20 s of it. */
+const WINDOW_QUIET = 20 * 60;
+const WINDOW_CHATTY = 90;
+const WINDOW_WITHIN = 20;
+/** A housemate in a comment, when someone else is out, this often. */
+const HOUSEMATE = 0.35;
 
 const SILENT: ReadonlySet<AppKind> = new Set<AppKind>(["meeting", "video", "game"]);
 
@@ -161,6 +220,15 @@ export const FACTS: readonly string[] = [
   "Cheetahs can't roar, but they can purr!",
   "Lions can sleep up to 20 hours a day.",
   "Snow leopards wrap their long, fluffy tails around themselves to keep warm.",
+  "A newborn kangaroo is only about the size of a jellybean.",
+  "Hummingbirds can fly backwards!",
+  "Sea otters have a pouch of loose skin under each arm for stashing food and a favorite rock.",
+  "A baby giraffe can usually stand up within an hour of being born.",
+  "Baby elephants sometimes suck their trunks for comfort, a bit like a thumb.",
+  "Every zebra's stripes are unique, like a fingerprint.",
+  "Ants don't have lungs. They breathe through tiny holes along their bodies.",
+  "Kittens are born with blue eyes, and the color often changes as they grow.",
+  "Penguins can't fly in the air, but they 'fly' underwater with their flippers.",
   // Space
   "Venus spins so slowly that one turn takes longer than its whole trip around the Sun.",
   "Saturn is less dense than water. In a giant bathtub, it would float!",
@@ -184,6 +252,13 @@ export const FACTS: readonly string[] = [
   "Winds on Neptune can blow faster than 2,000 km/h.",
   "Starlight can be very old: some of the stars you see sent their light centuries ago.",
   "The Moon has moonquakes!",
+  "Neptune takes about 165 Earth years to go once around the Sun.",
+  "Mars has two tiny moons, named Phobos and Deimos.",
+  "The space station circles Earth about every 90 minutes.",
+  "Astronauts on the space station can see about 16 sunrises a day.",
+  "Our galaxy, the Milky Way, is a giant spiral, and the Sun sits in one of its arms.",
+  "A comet's tail points away from the Sun.",
+  "Moonlight is really sunlight bouncing off the Moon.",
   // Nature and food
   "Bananas are berries, but strawberries aren't!",
   "Some kinds of bamboo can grow almost a meter in a single day.",
@@ -215,6 +290,17 @@ export const FACTS: readonly string[] = [
   "Antarctica counts as a desert, the biggest one on Earth!",
   "The Pacific Ocean covers about a third of Earth's surface.",
   "Earth isn't perfectly round. It bulges a little around the middle.",
+  "Avocados are berries, botanically speaking!",
+  "Almonds are the seeds of a fruit closely related to peaches.",
+  "Broccoli, cabbage, cauliflower and kale all come from the same plant species.",
+  "Cinnamon comes from the inner bark of trees.",
+  "Kiwifruit used to be called Chinese gooseberry.",
+  "Apples, pears and strawberries all belong to the rose family.",
+  "Coast redwoods can grow taller than 100 meters.",
+  "Thunder is the sound of air expanding super fast as lightning heats it.",
+  "Count the seconds between lightning and thunder: about 3 seconds means 1 km away.",
+  "A rainbow always shows up on the opposite side of the sky from the Sun.",
+  "Snow looks white, but each tiny ice crystal is actually clear.",
   // Science
   "At the 'triple point', water can boil and freeze at the same time!",
   "Glass is made mostly from sand.",
@@ -224,6 +310,10 @@ export const FACTS: readonly string[] = [
   "Helium makes voices sound squeaky because sound moves faster through it.",
   "Bubbles are round because a sphere holds the most air with the least surface.",
   "An ostrich's eye is bigger than its brain.",
+  "Ice floats because water expands when it freezes.",
+  "Cut a magnet in half and you get two smaller magnets, each with two poles.",
+  "Velcro was inspired by burrs that stuck to a dog's fur.",
+  "Post-it Notes came from a glue that didn't stick very well.",
   // History oddities
   "Oxford University is older than the Aztec Empire.",
   "Cleopatra lived closer in time to the Moon landing than to the building of the Great Pyramid.",
@@ -241,6 +331,10 @@ export const FACTS: readonly string[] = [
   "In 1947, engineers found a real moth stuck in a computer: an actual bug!",
   "The QWERTY keyboard layout goes back to typewriters from the 1870s.",
   "A leap year adds February 29 to keep our calendar in step with Earth's trip around the Sun.",
+  "The first photos of Earth from space were taken from a rocket in 1946.",
+  "Ancient Egyptians played a board game called Senet.",
+  "Paper money was first used in China.",
+  "The first bicycles had no pedals. Riders pushed along with their feet.",
   // Language
   "'Typewriter' can be typed using only the top row of letters on a keyboard.",
   "The dot over a lowercase i or j is called a tittle.",
@@ -258,6 +352,10 @@ export const FACTS: readonly string[] = [
   "'Sushi' actually refers to the seasoned rice, not the fish.",
   "The # symbol is also called an octothorpe.",
   "'The quick brown fox jumps over the lazy dog' uses every letter of the alphabet.",
+  "'Kawaii' is the Japanese word for cute!",
+  "'Pajamas' comes from a Persian word meaning 'leg clothing'.",
+  "'Shampoo' comes from a Hindi word meaning to press or knead.",
+  "In Japanese, 'arigatou' means thank you.",
   // People
   "Try it: you can't hum while holding your nose closed!",
   "Your heart beats about 100,000 times a day.",
@@ -475,7 +573,7 @@ const PERIOD_LINES: Record<Period, readonly Line[]> = {
 
 const CAT_PERIOD_LINES: Record<Period, readonly Line[]> = {
   morning: [
-    ["Nya~ good morning!", "*big stretch*"],
+    ["Nya~ good morning!", "Stretchy stretch~"],
     ["Mrrp~ morning!", "Breakfast time, nya?"],
     ["Nyaa~ ohayo!", "Purr~"],
   ],
@@ -495,9 +593,9 @@ const CAT_PERIOD_LINES: Record<Period, readonly Line[]> = {
     ["Purr~ good evening!", "{name} is happy you're here~"],
   ],
   late: [
-    ["Nyaa~ *yawn*", "{name} thinks it's sleepy time~"],
+    ["Nyaaawn~", "{name} thinks it's sleepy time~"],
     ["Mrrp... so late~", "Curl up and rest soon, nya?"],
-    ["Purr~ *yawn*", "Sleepy time, whenever you're ready~"],
+    ["Purr~ so sleepy…", "Sleepy time, whenever you're ready~"],
   ],
   weekend: [
     ["Nya~ it's {day}!", "Lazy day, purr~"],
@@ -545,9 +643,9 @@ const BREAKS: readonly Act[] = [
 ];
 
 const CAT_BREAKS: readonly Act[] = [
-  ["Mrrrow~ *big stretch*", "Stretch with {name}?", "stretch"],
+  ["Mrrrow~ big stretch!", "Stretch with {name}?", "stretch"],
   ["Nya~ water break?", "{name} just had some~", "talk"],
-  ["*blink blink*", "Rest your eyes too, nya~", "tilt"],
+  ["Blink, blink~ mrrp.", "Rest your eyes too, nya~", "tilt"],
   ["Purr~ you work so hard", "Little break, nya?", "talk"],
 ];
 
@@ -573,124 +671,411 @@ const APP_LINES: Record<Talky, readonly Line[]> = {
     ["Ooh, coding~?", "You've got this! ♪"],
     ["Writing code~? So cool!", null],
     ["Bugs, begone~!", "Ganbatte~!"],
+    ["Coding again~? You're so smart!", null],
+    ["Semicolons and curly braces~ ♪", null],
+    ["Tiny bugs, big brain~", null],
+    ["I'll cheer every time it compiles~!", null],
+    ["Code looks like poetry sometimes~", null],
+    ["Debugging detective mode~!", null],
+    ["You make coding look easy~", null],
+    ["Commit early, commit often~ ♪", null],
+    ["Making something cool~?", "I can't wait to see!"],
+    ["Ganbare, programmer-san~!", null],
+    ["Your code is going to be so tidy~", null],
+    ["One more function~ you've got it!", null],
+    ["Rubber duck debugging? I can be your duck~", "Quack~"],
+    ["I bet your editor is so colorful~", null],
+    ["Clean code, happy heart~", null],
+    ["Every bug you fix makes me cheer~", null],
+    ["Building something amazing~ ♪", null],
+    ["I'd name a variable 'mochi'~", "Ehehe~"],
+    ["Refactoring~? So neat!", null],
+    ["You're in the zone~!", null],
+    ["Green tests would be so nice~ ♪", null],
   ],
   terminal: [
     ["Terminal time~", "Hacker mode, so cool!"],
-    ["So many commands~", "Sugoi~!"],
-    ["Ooh, the terminal~", "You look like a pro~"],
+    ["Command time~", "Sugoi~!"],
+    ["Ooh, the terminal~", "Such a pro~"],
+    ["Typing commands like a wizard~", null],
+    ["That terminal looks so cool~", null],
+    ["Command-line magic~ ✨", null],
+    ["You speak computer~! Sugoi!", null],
+    ["All those little prompts~", null],
+    ["Running something important~?", null],
+    ["Fingers crossed it all runs~", null],
+    ["So pro~!", null],
+    ["Terminal time is focus time~", null],
+    ["Techy text time~! ♪", null],
+    ["Ganbare, command-line master~!", null],
+    ["Shh~ the computer is thinking!", null],
+    ["I wish I knew all those commands~", null],
+    ["Like a movie hacker~ but nicer!", null],
+    ["Waiting for it to finish~?", "I'll wait too!"],
+    ["You make the terminal look friendly~", null],
+    ["A little window full of power~", null],
+    ["Beep boop~ computer magic!", null],
   ],
   browser: [
     ["Exploring the web~?", null],
     ["Browsing time~ ♪", "Find anything fun?"],
     ["Off on a web adventure~?", null],
+    ["Ooh, browsing~", "I won't peek, promise!"],
+    ["The internet is so big~", null],
+    ["Tabs, tabs, tabs~ ♪", null],
+    ["Learning something new~?", null],
+    ["Web surfing~! Cowabunga~", null],
+    ["So many websites, so little time~", null],
+    ["Find anything cute~?", null],
+    ["Shopping or researching~?", "Either way, have fun!"],
+    ["Bookmark the good stuff~", null],
+    ["Click, scroll, click~ ♪", null],
+    ["Internet adventures~!", null],
+    ["I bet you're finding great stuff~", null],
+    ["Browsing is like window-shopping~", null],
+    ["Off exploring~ come back with stories!", null],
+    ["How many tabs today~?", "No judging~!"],
+    ["Reading time~ ♪", null],
+    ["Hmm~ such a curious mind!", null],
+    ["Web adventures are the best~", null],
   ],
   writing: [
     ["Writing something~?", "I believe in you!"],
     ["Words are flowing~ ♪", null],
     ["Ooh, writing time~", "Ganbatte!"],
+    ["Every word counts~!", null],
+    ["You're a wordsmith~!", null],
+    ["Writing is magic~", "Making something from nothing!"],
+    ["One sentence at a time~ ♪", null],
+    ["I bet it's going to be great~", null],
+    ["Ooh, a writer at work~", null],
+    ["Let the ideas flow~", null],
+    ["Typewriter vibes~ ♪", null],
+    ["Words, words, lovely words~", null],
+    ["Writing a story~?", "I love stories!"],
+    ["First drafts are allowed to be messy~", "Just write!"],
+    ["You've got a way with words~", null],
+    ["Paragraph power~!", null],
+    ["Write, write, write~ Ganbatte!", null],
+    ["So focused~ I'll be quiet… mostly!", null],
+    ["Every great book started like this~", null],
+    ["I'm your number one reader~", null],
+    ["Tip-tap, writing time~", null],
   ],
   spreadsheet: [
     ["Spreadsheet time~", "So many tidy little cells!"],
     ["Number magic~ ♪", null],
     ["Ooh, formulas~", "So smart!"],
+    ["Rows and columns~ so neat!", null],
+    ["Formula wizard~!", null],
+    ["Making charts~?", "I love charts!"],
+    ["Numbers are cute when they line up~", null],
+    ["Spreadsheet master~!", null],
+    ["SUM it up~! Ehehe~", null],
+    ["All those little boxes~ ♪", null],
+    ["Organizing numbers~? So smart!", null],
+    ["You make math look fun~", null],
+    ["Cell by cell~ ♪", null],
+    ["Pivot tables are a superpower~", null],
+    ["Color-coding is so satisfying~", null],
+    ["Crunching numbers~!", null],
+    ["Data time~? So smart!", null],
+    ["Cuteness level: 100%~!", "I calculated it!"],
+    ["Tidy columns make me happy~", null],
+    ["A fresh sheet, maybe~?", null],
+    ["Numbers don't stand a chance~", null],
   ],
   slides: [
     ["Making slides~?", "They'll look great!"],
     ["Presentation time~", "You'll do great!"],
     ["Slides~!", "Make them sparkle~"],
+    ["Slide by slide~ ♪", null],
+    ["Ooh, a fancy title slide~?", null],
+    ["Your slides will shine~ ✨", null],
+    ["Pictures make slides so fun~", null],
+    ["Presentation pro~!", null],
+    ["Less text, more cute pictures~", "Ehehe~"],
+    ["Practicing your talk~?", "You'll be great!"],
+    ["Transitions~! Swoosh~", null],
+    ["I'd clap at your presentation~", null],
+    ["Making it pretty~ ♪", null],
+    ["Bullet points incoming~!", null],
+    ["You're going to wow them~", null],
+    ["Big ideas on little slides~", null],
+    ["Every slide a masterpiece~", null],
+    ["Ooh, choosing colors~?", null],
+    ["Next slide, please~!", null],
+    ["Let's make them say 'sugoi'~", null],
   ],
   email: [
     ["Email time~", "You've got this!"],
     ["Inbox adventures~ ♪", null],
-    ["Writing emails~?", "So grown-up!"],
+    ["Writing emails~?", "So professional~!"],
+    ["Emails, emails~ ♪", null],
+    ["Replying like a pro~", null],
+    ["One email at a time~", null],
+    ["Inbox zero dreams~ ✨", null],
+    ["Sending good vibes with every email~", null],
+    ["So polite and professional~", null],
+    ["Mail time~! ♪", null],
+    ["You're so organized~", null],
+    ["Little envelopes flying everywhere~", null],
+    ["Best regards~! Ehehe~", null],
+    ["Answering emails is hard work~", "Ganbare!"],
+    ["Email ninja~!", null],
+    ["Clearing the inbox~ ♪", null],
+    ["Sorting mail~ so tidy!", null],
+    ["I'd send you a cute sticker if I could~", null],
+    ["Sending~! Whoosh~", null],
+    ["Professional mode~ ♪", null],
   ],
   chat: [
     ["Chatting with friends~?", null],
     ["Say hi from me~!", null],
     ["Ooh, chat time~ ♪", null],
+    ["Chatting~? Tell them I said hi!", null],
+    ["Friends are the best~", null],
+    ["Messaging friends~? ♪", null],
+    ["Emoji time~?", "Use a cute one!"],
+    ["Keeping in touch~ so sweet!", null],
+    ["Chit-chat~ ♪", null],
+    ["Ooh, chatting~", "I won't peek!"],
+    ["Sending stickers~?", null],
+    ["Chat buddies~!", null],
+    ["Sending something sweet~?", null],
+    ["Friends make every day better~", null],
+    ["Group chat adventures~", null],
+    ["Talking with someone nice~?", null],
+    ["Messages flying~!", null],
+    ["Have a fun chat~ ♪", null],
+    ["Hehe, I'm chatty too~", null],
+    ["Being social~! Yay~", null],
   ],
   music: [
     ["Ooh, music~! ♪", null],
     ["Music time~", "La la la~ ♪"],
     ["Good vibes~ ♪", null],
+    ["Music on~?", "Let's sway together! ♪"],
+    ["Hum hum~ ♪", "Humming along!"],
+    ["Music makes everything better~", null],
+    ["Dance break~?", "Ehehe~ ♪"],
+    ["Ooh, a good beat~?", null],
+    ["Tap your foot with me~ ♪", null],
+    ["Music and focus~ perfect combo!", null],
+    ["Playlist time~!", null],
+    ["I wanna dance~! ♪", null],
+    ["A love song or a dance song~?", null],
+    ["Headphone vibes~ ♪", null],
+    ["Music is magic~", null],
+    ["Sway, sway~ ♪", null],
+    ["Let's have a tiny concert~", null],
+    ["Background music makes work cozy~", null],
+    ["Bop bop~ ♪", null],
+    ["I'd sing along if I knew the words~", null],
+    ["Music on, worries off~", null],
+    ["What's your favorite song~?", null],
   ],
   design: [
     ["Designing something pretty~?", null],
     ["So creative~!", "I love it~"],
     ["Art time~ ♪", null],
+    ["Making something beautiful~?", null],
+    ["Colors and shapes~ ♪", null],
+    ["Artist at work~!", null],
+    ["You have such a good eye~", null],
+    ["Pixels, pixels~ ♪", null],
+    ["Picking colors is the best part~", null],
+    ["Creative mode: on~!", null],
+    ["A little to the left~?", "Ehehe, just kidding!"],
+    ["Design magic~ ✨", null],
+    ["I love it when art happens~", null],
+    ["Layers on layers~", null],
+    ["Make it pop~!", null],
+    ["Your creativity is sparkling~", null],
+    ["Pastel palette, maybe~?", null],
+    ["Drawing something cute~?", null],
+    ["Every artist needs a cheerleader~", null],
+    ["Shapes and curves~ ♪", null],
+    ["Masterpiece in progress~", null],
   ],
   files: [
     ["Tidying files~?", "So organized!"],
     ["Looking for something~?", null],
     ["File adventures~ ♪", null],
+    ["Folder adventures~ ♪", null],
+    ["Organizing~! So satisfying!", null],
+    ["Everything in its place~", null],
+    ["Where did that file go~?", "We'll find it!"],
+    ["Tidy folders, tidy mind~", null],
+    ["Moving things around~?", null],
+    ["Little folders everywhere~", null],
+    ["Spring cleaning mode~!", null],
+    ["Sorting things out~ ♪", null],
+    ["So many files, I bet~", null],
+    ["Drag and drop~ ♪", null],
+    ["File explorer, brave adventurer~", null],
+    ["Found it~? Yay!", null],
+    ["Neat and tidy~", null],
+    ["Folders inside folders~", "Like a puzzle!"],
+    ["Housekeeping time~ ♪", null],
+    ["Making room for new stuff~?", null],
   ],
   notes: [
     ["Taking notes~?", "So diligent!"],
     ["Jotting ideas down~ ♪", null],
     ["Notes time~", "Good ideas incoming!"],
+    ["Writing ideas down~ smart!", null],
+    ["Little notes, big ideas~", null],
+    ["To-do lists are so satisfying~", null],
+    ["Jot, jot~ ♪", null],
+    ["Notes are like tiny treasures~", null],
+    ["Remembering things~? Good thinking!", null],
+    ["A list~! I love lists!", null],
+    ["Ideas, captured~ ✨", null],
+    ["Check, check, check~ ♪", null],
+    ["Your future self will thank you~", null],
+    ["Brainstorming~?", "Ooh, exciting!"],
+    ["Planning something~?", null],
+    ["Sticky-note energy~!", null],
+    ["Organized thoughts~ ♪", null],
+    ["Doodles allowed~!", null],
+    ["Taking notes like a pro~", null],
+    ["Every big plan starts with a note~", null],
   ],
 };
 
 const CAT_APP_LINES: Record<Talky, readonly Line[]> = {
   code: [
-    ["Mrrp? Code!", "So many colors~"],
-    ["Nya~ the blinky cursor!", null],
+    ["Mrrp? Code!", "Code cat reporting~"],
+    ["Nya~ code time!", null],
     ["Purr~ code, code~", null],
+    ["Mrrp? Can I bat that bracket?", null],
+    ["Nya~ I'm supervising!", null],
+    ["Purr~ no bugs, please~", null],
+    ["Mrrow~ can I help type?", null],
+    ["Nya nya~ code buddies!", null],
+    ["Mrrp! I found a bug!", "…a pixel."],
   ],
   terminal: [
     ["Nya? A dark window~", "Like {name}'s fur!"],
     ["Mrrp~ tap tap tap", null],
     ["Purr~ so many letters", null],
+    ["Nya? What do the letters say?", null],
+    ["Mrrp~ paw, paw at the letters!", null],
+    ["Purr~ I'm a hacker cat~", null],
+    ["Mrrow~ words, words, words!", null],
+    ["Nya~ the text goes zoom!", null],
+    ["Mrrp! Beep boop!", null],
   ],
   browser: [
     ["Nya~ exploring?", null],
     ["Mrrp? Any cat videos?", null],
     ["Purr~ surf surf", null],
+    ["Nya~ so many tabs to hunt!", null],
+    ["Mrrp? Kitten pictures, maybe?", null],
+    ["Purr~ I'm surfing too!", null],
+    ["Mrrow~ can I click too?", null],
+    ["Nya nya~ let's explore!", null],
+    ["Mrrp~ I won't peek~", null],
   ],
   writing: [
     ["Mrrp~ tap tap tap", null],
     ["Nya~ write write!", null],
     ["Purr~ so many words", null],
+    ["Purr~ I'll be super quiet~", null],
+    ["Nya~ I'm your muse!", null],
+    ["Mrrow~ pounce on that word!", null],
+    ["Mrrp? Is there a cat in the story?", null],
+    ["Nya nya~ go, go!", null],
+    ["Purr~ I'll keep you company~", null],
   ],
   spreadsheet: [
     ["Mrrp? So many boxes~", null],
     ["Nya~ boxes!", "{name} loves boxes!"],
     ["Purr~ tidy boxes", null],
+    ["Mrrp? Boxes? Or cells?", null],
+    ["Nya~ can I sit in a box?", null],
+    ["Purr~ let's count treats!", null],
+    ["Mrrow~ I'm a number cat!", null],
+    ["Nya? Cells to chase!", null],
+    ["Mrrp~ so tidy!", null],
   ],
   slides: [
     ["Nya~ pretty slides?", null],
     ["Mrrp! Presentation!", null],
     ["Purr~ shiny slides", null],
+    ["Nya~ put me on a slide!", null],
+    ["Mrrp? A slide with a cat?", null],
+    ["Purr~ so pretty~", null],
+    ["Mrrow~ next slide!", null],
+    ["Nya nya~ paw applause!", null],
+    ["Mrrp~ I can present too!", null],
   ],
   email: [
     ["Mrrp~ letters!", null],
     ["Nya~ mail time?", null],
     ["Purr~ inbox~", null],
+    ["Mrrp? Mail!", null],
+    ["Nya~ envelopes to chase!", null],
+    ["Purr~ I'm your email helper!", null],
+    ["Mrrow~ I'll sit on the inbox~", null],
+    ["Nya? Any fish emails?", null],
+    ["Mrrp~ whoosh!", null],
   ],
   chat: [
     ["Nya~ say hi from {name}!", null],
     ["Mrrp? Friends?", null],
     ["Purr~ chat chat", null],
+    ["Nya~ tell them hi!", null],
+    ["Mrrp? New friends?", null],
+    ["Purr~ I'm chatty too~", null],
+    ["Mrrow~ meow to your friends!", null],
+    ["Nya nya~ chitter chatter!", null],
+    ["Mrrp~ paws over my eyes~", null],
   ],
   music: [
     ["Nya~ ♪", null],
     ["Purr~ music! ♪", null],
     ["Mrrp~ tail swish ♪", null],
+    ["Nya~ ♪ sway, sway~", null],
+    ["Mrrp~ dance with me!", null],
+    ["Purr~ bop, bop~", null],
+    ["Mrrow~ ♪ I'm singing!", null],
+    ["Nya nya~ ♪", "Music cat~"],
+    ["Purrrr~ such a vibe~", null],
   ],
   design: [
     ["Nya~ pretty colors!", null],
     ["Mrrp! Art!", null],
     ["Purr~ so creative", null],
+    ["Nya~ add a paw print!", null],
+    ["Mrrp? Ooh, colors!", null],
+    ["Purr~ we're artists~", null],
+    ["Mrrow~ I want the brush!", null],
+    ["Nya~ I love pastels!", null],
+    ["Mrrp~ this cat approves!", null],
   ],
   files: [
     ["Mrrp? Folders~", "Like little boxes!"],
     ["Nya~ tidy tidy", null],
     ["Purr~ files", null],
+    ["Mrrp? A box of files?", null],
+    ["Nya~ is a folder a box?", null],
+    ["Purr~ tidy cat, tidy files~", null],
+    ["Mrrow~ sniff, sniff, folders!", null],
+    ["Nya? Where's my file?", null],
+    ["Mrrp~ I'll help sort!", null],
   ],
   notes: [
     ["Nya~ notes!", null],
     ["Mrrp~ scribble scribble", null],
     ["Purr~ write it down", null],
+    ["Nya~ sign it with a paw!", null],
+    ["Mrrp? A note for me?", null],
+    ["Purr~ list item one: fish!", null],
+    ["Mrrow~ a sticky note on my tail!", null],
+    ["Nya nya~ jot, jot!", null],
+    ["Mrrp~ such a smart human!", null],
   ],
 };
 
@@ -708,6 +1093,640 @@ const APP_ACT: Record<Talky, readonly [vrm: Gesture, cat: Gesture]> = {
   files: ["tilt", "tilt"],
   notes: ["talk", "talk"],
 };
+
+// ------------------------------------------------------------------ little thoughts (0.1.61)
+
+/** Her own little thoughts and questions: cozy, cute, never needy. */
+const COMMENTS: readonly Line[] = [
+  ["Hmm hmm~ ♪", "Just humming a little song~"],
+  ["Your screen is so bright and pretty~", null],
+  ["I wonder what clouds taste like~", "Cotton candy, maybe?"],
+  ["Ne, what's your favorite snack~?", "Mine is strawberry daifuku!"],
+  ["I like hanging out here with you~", null],
+  ["That cursor is so zippy~!", null],
+  ["If I had a tiny teapot, I'd make tea for everyone~", null],
+  ["Today feels like a good day~ ♪", null],
+  ["Ehehe~ I'm just happy~", null],
+  ["The Dock looks so tidy today~", null],
+  ["I'm practicing my idol pose~", "How's this? ✌"],
+  ["Sometimes I count the icons~", "One, two, three… so many!"],
+  ["What's your favorite season~?", "I love spring flowers~"],
+  ["I should learn a new dance~", "Maybe a spinny one!"],
+  ["Stretchy stretch~", "Mmm, that feels nice!"],
+  ["Your desktop is cozy~", "Like a little home!"],
+  ["I wonder if pandas ever get tired of bamboo~", null],
+  ["Pudding or cake~?", "So hard to choose!"],
+  ["Let's make today a cute one~!", null],
+  ["I'm cheering for you, quietly~", "Ganbare~ ♪"],
+  ["Ne, ne~ you're doing great!", null],
+  ["What would you name a pet cloud~?", "I'd name mine Mochi!"],
+  ["If I could fly, I'd visit the Moon~", null],
+  ["Ehehe~ I almost tripped on a pixel!", null],
+  ["I'm thinking about pancakes~", "Fluffy ones~"],
+  ["Can I tell you a secret~?", "I think you're awesome!"],
+  ["Breathe in… breathe out~", "So calm~"],
+  ["I wonder what's for dinner~", null],
+  ["I'm getting good at standing on windows~", "Balance level: pro!"],
+  ["Pastel colors make me so happy~", null],
+  ["Hmm~ maybe I'll take up knitting!", "A tiny scarf~"],
+  ["One day I'll bake cookies for you~", "Pretend ones, ehehe~"],
+  ["I love it when the screen glows like this~", null],
+  ["Have you ever seen a shooting star~?", null],
+  ["I wonder how far the edge of the screen goes~", null],
+  ["La la la~ ♪", "This song is stuck in my head!"],
+  ["Being here feels so cozy~", null],
+  ["Do you like rainy days or bright days~?", null],
+  ["I'm counting how many times I smiled today~", "So many!"],
+  ["What's the cutest animal~?", "Red pandas, right?"],
+  ["Ooh, I just had a great idea~", "…I forgot it, ehehe~"],
+  ["Tea time sounds nice~", "With a little cookie!"],
+  ["My hair is extra bouncy today~", null],
+  ["I think I'll do a twirl later~", null],
+  ["Doo-bee-doo~ ♪", null],
+  ["I'm making a wish list~", "Number one: more pudding!"],
+  ["Ne~ do you believe in lucky days?", "Today feels lucky!"],
+  ["Strawberry milk would be perfect right now~", null],
+  ["I'm a professional desktop decoration~", "Ehehe~"],
+  ["Peaceful~", "I like this kind of quiet."],
+  ["If I had a garden, I'd grow sunflowers~", null],
+  ["Mmm~ thinking happy thoughts~", null],
+  ["I wonder what fish dream about~", null],
+  ["Do you think penguins like dancing~?", "I bet they do!"],
+  ["Note to self: be extra cute today~", null],
+  ["I'm saving you a seat on this window~", null],
+  ["What's the best ice cream flavor~?", "Matcha? Vanilla? Both!"],
+  ["Kira kira~ ✨", null],
+  ["You seem so focused~", "Sugoi!"],
+  ["My lucky number is 7~", "Lucky seven!"],
+  ["Let's have a cozy day~", null],
+  ["Pigtails tomorrow, maybe~?", null],
+  ["I'm a tiny bit proud of my balance~", "Ehehe~"],
+  ["Cute things make the day better~", null],
+  ["I love little routines~", "They're comforting~"],
+  ["What would you do with a free day~?", "I'd nap and dance!"],
+  ["I wish I could pet a cloud~", null],
+  ["Every day is a little adventure~", null],
+  ["I'm naming the icons in my head~", "That one's Mr. Sparkle!"],
+  ["Bubbles! I want to blow bubbles~", null],
+  ["I can balance on one foot, you know~", "Wobble wobble~"],
+  ["Hehe~ I'm in a good mood~", null],
+  ["What's your favorite color~?", "Mine changes every day~"],
+  ["I'm rooting for you~!", null],
+  ["Ooh, a dust bunny! …no, just a pixel~", null],
+  ["My dream is a giant pillow fort~", null],
+  ["Today's mood: sparkly~ ✨", null],
+  ["I made up a new word: fuwafuwa-licious~", null],
+  ["The little things are the best things~", null],
+  ["I want to try painting someday~", null],
+  ["Ne, are you a cat person or a dog person~?", "I love both!"],
+  ["I wonder what the Moon smells like~", null],
+  ["A little sparkle for you~ ✨", null],
+  ["Mochi, dango, taiyaki~ ♪", "My snack song!"],
+];
+
+/** Little wonderings put together from a few words (a big pool, so the chattiest setting rarely repeats one). */
+const WONDERS: readonly string[] = (() => {
+  const many = ["otters", "pandas", "penguins", "bunnies", "hamsters", "kittens", "puppies", "ducklings", "koalas", "foxes", "owls", "seals", "hedgehogs", "sloths", "capybaras", "red pandas"];
+  const one = ["otter", "panda", "penguin", "bunny", "hamster", "kitten", "duckling", "koala", "fox", "owl", "seal", "hedgehog", "sloth", "capybara"];
+  const treats = ["pudding", "mochi", "strawberry cake", "melon bread", "taiyaki", "dango", "cookies", "ice cream", "pancakes", "crepes", "macarons", "rice crackers"];
+  const doing = ["nap", "dance", "snack", "float around", "roll around", "cuddle"];
+  const out: string[] = [];
+  for (const a of many) out.push(`I wonder what ${a} dream about~`);
+  for (const a of many) for (const t of treats) out.push(`Do you think ${a} like ${t}~?`);
+  for (const a of one) for (const d of doing) out.push(`If I were ${/^[aeiou]/.test(a) ? "an" : "a"} ${a}, I'd ${d} all day~`);
+  return out;
+})();
+/** The share of her little thoughts that come from WONDERS. */
+const WONDERING = 0.3;
+
+const CAT_COMMENTS: readonly Line[] = [
+  ["Nya~", "Stretchy time~"],
+  ["Mrrp?", "That cursor keeps moving~"],
+  ["Purrrr~", "Cozy loaf mode~"],
+  ["Nya nya~", "I almost caught a pixel!"],
+  ["Mrrow~", "Swish, swish~"],
+  ["Nya~ blink… blink…", "A slow blink means I like you~"],
+  ["Mrrp! Pounce!", "…missed."],
+  ["Nyaaawn~ so cozy", null],
+  ["Purr~ knead, knead~", "Making biscuits~"],
+  ["Mrrp? Sniff, sniff…", null],
+  ["Nya~ I dreamed of fish~", null],
+  ["Mrrp? Did you hear that?", null],
+  ["Nyaa~ ♪", "Happy tail~"],
+  ["Mrrrow~ roll, roll~", "Belly? …maybe."],
+  ["Purr purr~", "Life is good~"],
+  ["Nya? What's over there?", "Cat business~"],
+  ["Mrrp~ paw-washing time~", null],
+  ["Nya~ I'm a loaf now~", null],
+  ["Mrrp! Boop!", null],
+  ["Mrrow~ the screen edge is so smooth~", null],
+  ["Nya nya nya~ ♪", "Little dance~"],
+  ["Purr~ I want a sunbeam~", null],
+  ["Mrrp? Hmm?", null],
+  ["Nya~ my tail's all curly~", null],
+  ["Nya nya nya! Zoomies!", null],
+  ["Mrrrp~ chirp, chirp!", null],
+  ["Nya~ the Dock!", "So many shiny icons~"],
+  ["Purrrr~ happy to be here~", null],
+  ["Mrrp? Is there a box?", "Boxes are the best~"],
+  ["Nyaa~ paw wave!", null],
+  ["Mrrow~ tuna would be nice~", null],
+  ["Sniff… nya~", "Smells like a good day~"],
+  ["Purr~ wiggle, wiggle, whiskers~", null],
+  ["Mrrp! Tail up!", "Happy cat~"],
+  ["Nya~ curling up~", null],
+  ["Mrrp~ bat, bat!", null],
+];
+
+/** A word about a housemate ({o}): [her own kind][the housemate's kind]. */
+const HOUSEMATES: Record<Kind, Record<Kind, readonly Line[]>> = {
+  vrm: {
+    vrm: [
+      ["{o} is so fun to be around~", null],
+      ["I hope {o} saves me some snacks~", null],
+      ["I think {o} is planning a dance~", "I'm joining!"],
+      ["{o} has the best laugh~", null],
+      ["Should I make {o} a flower crown later~?", null],
+      ["{o} and I make a good team~", null],
+      ["I wonder what {o} is thinking about~", null],
+      ["{o}'s outfit is extra cute today~", null],
+      ["{o} hums while napping~", "Shh, it's a secret!"],
+      ["Living with {o} is never boring~", null],
+      ["{o} promised me pudding later~", null],
+      ["I should teach {o} my new move~", null],
+      ["{o}'s finger hearts are the best~", null],
+      ["Movie night with {o} later, maybe~", null],
+    ],
+    cat: [
+      ["{o} is the fluffiest~", null],
+      ["Look at {o}'s little tail~", "So cute!"],
+      ["I want to pet {o} later~", null],
+      ["{o} is guarding us, I think~", null],
+      ["{o} has such pretty eyes~", null],
+      ["I wonder if {o} wants a treat~", null],
+      ["{o} naps better than anyone~", null],
+      ["Don't tell {o}, but I saved her a fish snack~", null],
+      ["{o}'s purr is the best sound~", null],
+      ["{o} found a new favorite spot~", null],
+    ],
+  },
+  cat: {
+    vrm: [
+      ["Mrrp~ {o}! Pet me later?", null],
+      ["Nya~ can I sit by you, {o}?", null],
+      ["Purr~ {o}'s lap looks comfy~", null],
+      ["Mrrrow? {o}, where are the treats?", null],
+      ["Nya nya~ I like you, {o}~", null],
+      ["Mrrp! Wait for me, {o}!", null],
+    ],
+    cat: [
+      ["Nya~ hold still, {o}, ear wash~", null],
+      ["Mrrrow~ {o}'s tail! Pounce!", null],
+      ["Purr~ nap by me, {o}~", null],
+      ["Mrrp? Boop, {o}!", null],
+    ],
+  },
+};
+
+// ------------------------------------------------------------------ the time of day (0.1.61)
+
+type Part = "morning" | "midday" | "afternoon" | "evening" | "late";
+
+/** Morning 05–10, midday 11–13, afternoon 14–17, evening 18–22, late 23–04. */
+function partOfDay(wall: Date): Part {
+  const h = wall.getHours();
+  if (h >= 5 && h < 11) return "morning";
+  if (h >= 11 && h < 14) return "midday";
+  if (h >= 14 && h < 18) return "afternoon";
+  if (h >= 18 && h < 23) return "evening";
+  return "late";
+}
+
+/** A word about the time of day, besides the once-a-day greetings. */
+const HOUR_LINES: Record<Part, readonly Line[]> = {
+  morning: [
+    ["Morning light is so soft~", null],
+    ["Breakfast time~?", "Toast with jam sounds nice!"],
+    ["A fresh morning~ ♪", "Let's do our best!"],
+    ["I love mornings like this~", null],
+    ["Mmm~ morning stretch!", null],
+    ["Coffee or tea this morning~?", null],
+    ["The day's just getting started~", "So many possibilities!"],
+    ["My morning brain is waking up~", "Ehehe~"],
+    ["Early bird mode~!", null],
+    ["Mornings smell like toast~", null],
+  ],
+  midday: [
+    ["Almost noon~", null],
+    ["My tummy says it's lunchtime~", null],
+    ["Halfway through the day~!", "You're doing great!"],
+    ["A bento would be nice~", null],
+    ["Onigiri sounds perfect right now~", null],
+    ["Noon already? Time flies~", null],
+    ["Lunch plans~?", "Something yummy, I hope!"],
+    ["Midday energy~! ♪", null],
+  ],
+  afternoon: [
+    ["Afternoon snack time~?", null],
+    ["Afternoons feel so cozy~", null],
+    ["A little afternoon slump~?", "You've got this!"],
+    ["Tea and a cookie sounds perfect~", null],
+    ["Halfway through the afternoon~ ♪", null],
+    ["Mmm~ sleepy afternoon vibes~", null],
+    ["Afternoons are for humming~ ♪", null],
+    ["Is it snack o'clock yet~?", null],
+  ],
+  evening: [
+    ["Evening already~ cozy time!", null],
+    ["What's for dinner tonight~?", null],
+    ["The evening feels so calm~", null],
+    ["Time for comfy clothes~?", null],
+    ["Evenings are my favorite~", null],
+    ["Dinner and a show~?", "Maybe a dance show? ♪"],
+    ["Getting cozy~", "Blanket mode activated~"],
+    ["Hot cocoa sounds nice tonight~", null],
+    ["The day went by so fast~", null],
+  ],
+  late: [
+    ["Shh~ it's so quiet at night~", null],
+    ["Night owl club~ ♪", null],
+    ["Late-night snack~?", "Just a tiny one~"],
+    ["The world's asleep~", "It's just us night owls~"],
+    ["Fuwaa~ so late~", null],
+    ["Midnight feels a little magical~", null],
+    ["Sleepy hours~", "Rest whenever you're ready~"],
+    ["Nighttime is so peaceful~", null],
+  ],
+};
+
+const CAT_HOUR_LINES: Record<Part, readonly Line[]> = {
+  morning: [
+    ["Nya~ morning stretches!", null],
+    ["Mrrp! Breakfast?", null],
+    ["Purr~ this window is so bright~", null],
+    ["Nyaa~ still waking up…", null],
+  ],
+  midday: [
+    ["Mrrp? Lunch?", "Pretty please~"],
+    ["Nya~ noon nap time~", null],
+    ["Purr~ my tummy's rumbling~", null],
+  ],
+  afternoon: [
+    ["Nya~ afternoon nap, anyone?", null],
+    ["Mrrrow~ snack time?", null],
+    ["Purr~ such a lazy afternoon~", null],
+    ["Mrrp~ a light spot! Gotcha!", null],
+  ],
+  evening: [
+    ["Nya~ is it dinner yet?", null],
+    ["Purr~ evening cuddles?", null],
+    ["Mrrow~ zoomies time!", null],
+    ["Nyaa~ so cozy~", null],
+  ],
+  late: [
+    ["Mrrp… night patrol, on duty.", null],
+    ["Purr… sleepy loaf…", null],
+    ["Mrrrow~ midnight zoomies!", null],
+    ["Nya… quiet paws, shh~", null],
+  ],
+};
+
+// ------------------------------------------------------------------ the user back, windows (0.1.61)
+
+/** A little later than the brain's "welcome back", after a while away. */
+const BACK_LINES: readonly Line[] = [
+  ["Hope your break was nice~", null],
+  ["Ready for more~?", "Let's go!"],
+  ["Ehehe~ I kept your spot warm!", null],
+  ["Feeling refreshed~?", null],
+  ["Welcome back to the desk~ ♪", null],
+  ["I practiced a dance while you were gone~", null],
+  ["Did you get a snack~?", null],
+  ["Yay, everyone's here again~", null],
+  ["Back for round two~?", "You've got this!"],
+  ["I counted clouds while you were away~", null],
+  ["Everything's just as you left it~", null],
+  ["Oh! There you are~ ♪", null],
+];
+
+const CAT_BACK_LINES: readonly Line[] = [
+  ["Mrrp! You're back!", null],
+  ["Nya~ tail up!", "Happy you're back~"],
+  ["Purr~ headbump for you~", null],
+  ["Mrrrow~ oh! I was napping~", null],
+  ["Nya nya! Yay, yay!", null],
+  ["Mrrp? Snacks?", "Just asking~"],
+];
+
+const WINDOW_OPENED: readonly Line[] = [
+  ["Ooh, a new window~!", null],
+  ["What's that one~?", null],
+  ["A new window! Can I stand on it~?", null],
+  ["So many windows~!", null],
+  ["Something new popped up~", null],
+  ["Ooh, opening things~", "Busy busy~"],
+  ["Another window~! So productive!", null],
+  ["Hello, new window~!", null],
+];
+
+const CAT_WINDOW_OPENED: readonly Line[] = [
+  ["Mrrp? A new window!", null],
+  ["Nya! What's in there?", null],
+  ["Mrrow~ let me check it~", null],
+  ["Nya? Sniff, sniff… new!", null],
+];
+
+const WINDOW_MOVED: readonly Line[] = [
+  ["Wheee~ we're moving!", null],
+  ["Whoa~ hold on!", null],
+  ["Window ride~! ♪", null],
+  ["Ehehe~ that tickles!", null],
+  ["Going for a ride~!", null],
+  ["Wobble wobble~", null],
+  ["A free ride~ thank you!", null],
+  ["Eep~! That was fun!", null],
+];
+
+const CAT_WINDOW_MOVED: readonly Line[] = [
+  ["Mrrow?! Hold on tight!", null],
+  ["Nya~ window surfing!", null],
+  ["Mrrp! Wobbly!", null],
+  ["Nya nya~ wheee!", null],
+];
+
+// ------------------------------------------------------------------ a word about the sky (0.1.61)
+
+/** No numbers: a little word about the sky, between the reports. [day, night] per sky. */
+const SKY_LINES: Record<Weather["condition"], readonly [day: readonly Line[], night: readonly Line[]]> = {
+  clear: [
+    [
+      ["What a pretty blue sky~", null],
+      ["The sunshine makes everything sparkly~", null],
+      ["Perfect day for a walk~", null],
+      ["The sun's out~ ♪", null],
+      ["Such a bright day~!", null],
+      ["Blue skies all day~!", null],
+      ["A perfect sunshine day~ ♪", null],
+      ["The light is so pretty today~", null],
+    ],
+    [
+      ["Clear skies tonight~", "Maybe you can see the stars!"],
+      ["A starry kind of night~", null],
+      ["The Moon must look so pretty tonight~", null],
+      ["Such a clear night~", null],
+      ["The night sky looks so deep~", null],
+      ["A twinkly kind of night~", null],
+      ["Such a calm, clear night~", null],
+    ],
+  ],
+  partly: [
+    [
+      ["Sun and clouds are playing tag~", null],
+      ["Fluffy clouds today~", "That one looks like a bunny!"],
+      ["A little sun, a little cloud~", null],
+      ["Peekaboo, sun~!", null],
+      ["The clouds look like cotton candy~", null],
+      ["Sunny spells and fluffy clouds~", null],
+      ["Cloud-watching weather~!", null],
+    ],
+    [
+      ["A few clouds out tonight~", null],
+      ["Clouds drifting by tonight~", null],
+      ["Stars peeking between the clouds~", null],
+      ["Clouds and moonlight tonight~", null],
+      ["A soft, cloudy-ish night~", null],
+      ["The Moon's playing peekaboo~", null],
+    ],
+  ],
+  cloudy: [
+    [
+      ["Cloudy and calm today~", null],
+      ["Gray skies are cozy too~", null],
+      ["A soft, cloudy day~", null],
+      ["The clouds are like a big blanket~", null],
+      ["A cozy gray day~", null],
+      ["Clouds all over~ like a duvet!", null],
+      ["Gray days are good for tea~", null],
+    ],
+    [
+      ["A cloudy, cozy night~", null],
+      ["The clouds are tucking the sky in~", null],
+      ["Snug clouds tonight~", null],
+      ["The clouds are keeping the night snug~", null],
+      ["A quiet gray night~", null],
+      ["Cloudy and calm tonight~", null],
+    ],
+  ],
+  fog: [
+    [
+      ["So foggy out~ like a dream!", null],
+      ["Misty and mysterious~", null],
+      ["The fog makes everything soft~", null],
+      ["The world is all soft and blurry~", null],
+      ["Foggy days feel magical~", null],
+      ["Like walking in a cloud~", null],
+    ],
+    [
+      ["A foggy night~ so mysterious!", null],
+      ["Misty night~", "Cozy inside!"],
+      ["Fog and quiet tonight~", null],
+      ["The fog is so dreamy tonight~", null],
+      ["A soft, misty night~", null],
+      ["Fog makes the night so quiet~", null],
+    ],
+  ],
+  drizzle: [
+    [
+      ["A little drizzle out there~", null],
+      ["Tiny raindrops today~", null],
+      ["Drizzly days are cozy~", null],
+      ["Just a sprinkle out there~", null],
+      ["Light rain, soft sounds~", null],
+      ["A gentle drizzle~ so calm", null],
+    ],
+    [
+      ["Soft drizzle tonight~", null],
+      ["A drizzly night~", "Perfect for tea!"],
+      ["Tiny raindrops tonight~", null],
+      ["Drizzle and quiet tonight~", null],
+      ["A soft, sprinkly night~", null],
+      ["Gentle raindrops tonight~", null],
+    ],
+  ],
+  rain: [
+    [
+      ["Pitter-patter~ it's raining!", null],
+      ["Rainy days are so cozy~", null],
+      ["I love the sound of rain~", null],
+      ["Puddle-jumping weather~!", null],
+      ["Rain, rain~ cozy day!", null],
+      ["The rain sounds like music~", null],
+      ["Perfect weather for tea and blankets~", null],
+    ],
+    [
+      ["Rain tapping on the windows tonight~", null],
+      ["Rainy night~", "So cozy inside!"],
+      ["Rain sounds are the best for sleeping~", null],
+      ["Rain makes the night so cozy~", null],
+      ["Pitter-patter lullaby tonight~", null],
+      ["A rainy, snuggly night~", null],
+    ],
+  ],
+  snow: [
+    [
+      ["It's snowing~! ❄", null],
+      ["Snowflakes everywhere~", "So pretty!"],
+      ["Snowman weather~!", null],
+      ["Everything's so white and soft~", null],
+      ["Snow day vibes~ ♪", null],
+      ["Fluffy snow everywhere~", null],
+      ["The snow makes everything sparkle~", null],
+    ],
+    [
+      ["Snowy night~ so quiet!", null],
+      ["Snowflakes in the dark~", "Magical!"],
+      ["A hush of snow tonight~", null],
+      ["The snow glows a little at night~", null],
+      ["Quiet, snowy night~", null],
+      ["Snowflakes drifting down tonight~", null],
+    ],
+  ],
+  storm: [
+    [
+      ["Stormy out there~", "Good thing we're inside!"],
+      ["Thunder~! Let's stay cozy", null],
+      ["Big storm today~", "Blankets and tea!"],
+      ["Wild weather out there~", null],
+      ["The storm is so loud~ cozy in here!", null],
+      ["Stormy skies~ let's stay snug", null],
+    ],
+    [
+      ["Stormy night~ let's stay snug", null],
+      ["Thunder tonight~ eep!", "We're safe inside~"],
+      ["Storm outside, cozy inside~", null],
+      ["Rumbly night~ blankets time!", null],
+      ["Thunder and blankets tonight~", null],
+      ["A noisy sky tonight~ we're cozy", null],
+    ],
+  ],
+};
+
+const CAT_SKY_LINES: Record<Weather["condition"], readonly [day: readonly Line[], night: readonly Line[]]> = {
+  clear: [
+    [
+      ["Purr~ I found a sunbeam!", null],
+      ["Nya~ so bright, I'm squinting~", null],
+    ],
+    [
+      ["Mrrp~ the night sky is pretty~", null],
+      ["Nya~ hi, moon~", null],
+    ],
+  ],
+  partly: [
+    [
+      ["Mrrp? Clouds, floating by~", null],
+      ["Nya~ sun, then shade, then sun~", null],
+    ],
+    [
+      ["Mrrp~ clouds hiding the moon~", null],
+      ["Nya~ peekaboo, stars~", null],
+    ],
+  ],
+  cloudy: [
+    [
+      ["Nya~ gray days are for naps~", null],
+      ["Purr~ cloudy and cozy~", null],
+    ],
+    [
+      ["Purr~ such a snug night~", null],
+      ["Mrrp~ no stars tonight~", null],
+    ],
+  ],
+  fog: [
+    [
+      ["Mrrp? Where did the world go?", null],
+      ["Nya~ so misty~", null],
+    ],
+    [
+      ["Mrrow~ a foggy night~", null],
+      ["Nya? So mysterious~", null],
+    ],
+  ],
+  drizzle: [
+    [
+      ["Nya… tiny drops~", null],
+      ["Mrrp? Drip, drip~", null],
+    ],
+    [
+      ["Purr~ I like the drizzle sounds~", null],
+      ["Mrrp~ dry and cozy in here~", null],
+    ],
+  ],
+  rain: [
+    [
+      ["Mrrow… no going out today.", null],
+      ["Nya~ so many raindrops~", null],
+    ],
+    [
+      ["Purr~ the rain sings lullabies~", null],
+      ["Mrrp~ cozy rainy night~", null],
+    ],
+  ],
+  snow: [
+    [
+      ["Nya?! Snow!", null],
+      ["Mrrp~ I want to catch a snowflake!", null],
+    ],
+    [
+      ["Purr~ the snow is so quiet~", null],
+      ["Nya~ snowflakes in the dark~", null],
+    ],
+  ],
+  storm: [
+    [
+      ["Mrrow! I'm hiding!", null],
+      ["Nya… thunder, but we're safe inside~", null],
+    ],
+    [
+      ["Mrrp… cuddle close?", null],
+      ["Nya… stormy night, cozy inside~", null],
+    ],
+  ],
+};
+
+/** The remark tables, read-only, for the tests. */
+export const TABLES = {
+  COMMENTS,
+  CAT_COMMENTS,
+  WONDERS,
+  HOUSEMATES,
+  HOUR_LINES,
+  CAT_HOUR_LINES,
+  BACK_LINES,
+  CAT_BACK_LINES,
+  WINDOW_OPENED,
+  CAT_WINDOW_OPENED,
+  WINDOW_MOVED,
+  CAT_WINDOW_MOVED,
+  SKY_LINES,
+  CAT_SKY_LINES,
+  APP_LINES,
+  CAT_APP_LINES,
+  PERIOD_LINES,
+  CAT_PERIOD_LINES,
+  LEADS,
+  CAT_LEADS,
+  WEATHER_OPEN,
+  CAT_WEATHER_OPEN,
+  TIPS,
+  CAT_TIPS,
+  BREAKS,
+  CAT_BREAKS,
+  BATTERY_LOW,
+  BATTERY_VERY_LOW,
+  CAT_BATTERY_LOW,
+  CAT_BATTERY_VERY_LOW,
+} as const;
 
 // ------------------------------------------------------------------ helpers
 
@@ -744,32 +1763,106 @@ function weighted(weights: readonly number[], rand: () => number): number {
   return weights.length - 1;
 }
 
-/** Shuffle bags: each table is used up, in a random order, before any line comes again. */
-class Bags {
-  private readonly bags = new Map<string, { order: number[]; at: number }>();
+/** `quiet` at chattiness 0 and `chatty` at 1: geometric in between, bent toward the quiet end (0.5 stays calm). */
+function slide(c: number, quiet: number, chatty: number): number {
+  return quiet * Math.pow(chatty / quiet, Math.pow(clamp(c, 0, 1), BEND));
+}
 
-  constructor(private readonly rand: () => number) {}
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * clamp(t, 0, 1);
+}
+
+/** The slider's value, 0 … 1 (the default when it is not a number). */
+function chattiness(value: number): number {
+  return Number.isFinite(value) ? clamp(value, 0, 1) : 0.35;
+}
+
+function frac(x: number): number {
+  return x - Math.floor(x);
+}
+
+/** FNV-1a: a small stable hash of a table's name. */
+function hash(text: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return h >>> 0;
+}
+
+/** A small seeded generator (mulberry32), for orders every companion's window agrees on. */
+function seededRandom(seed: number): () => number {
+  let s = seed | 0;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * The pacing for a chattiness, for one companion alone (exported for the
+ * tests): the mean seconds between remarks, the seconds a remark keeps from
+ * any other bubble, and the quiet start (plus `stagger` per later companion).
+ */
+export function pacing(value: number): { mean: number; after: number; start: number; stagger: number } {
+  const c = chattiness(value);
+  return {
+    mean: slide(c, GAP_QUIET, GAP_CHATTY),
+    after: slide(c, AFTER_QUIET, AFTER_CHATTY),
+    start: lerp(START_QUIET, START_CHATTY, c),
+    stagger: lerp(STAGGER_QUIET, STAGGER_CHATTY, c),
+  };
+}
+
+const PHI = 0.6180339887498949;
+const PHI2 = 0.7548776662466927;
+
+/**
+ * Shuffle bags: every line of a table once, in a shuffled order, before any
+ * comes again. The order is the same in every companion's window today (it
+ * comes from the table's name and the date), and each companion starts at
+ * her own place in it, so two women out together don't tell the same fact
+ * twice for a good long while.
+ */
+class Bags {
+  private readonly bags = new Map<string, { order: number[]; at: number; day: number }>();
+  private day = 0;
+  private offset = -1;
+
+  constructor(private readonly index: number) {}
+
+  /** Today's date (from 05:00) and, the first time, where this companion starts in every table. */
+  today(wall: Date): void {
+    const day = dayOf(wall);
+    this.day = day.getFullYear() * 512 + day.getMonth() * 32 + day.getDate();
+    if (this.offset < 0) {
+      const minute = Number.isFinite(wall.getTime()) ? wall.getHours() * 60 + wall.getMinutes() : 0;
+      this.offset = frac(clamp(Math.round(this.index) || 0, 0, 64) * PHI + minute * PHI2);
+    }
+  }
 
   pick<T>(key: string, items: readonly T[]): T {
+    const n = items.length;
     let bag = this.bags.get(key);
-    if (!bag || bag.at >= bag.order.length) {
-      const last = bag ? bag.order[bag.order.length - 1] : -1;
+    if (!bag || bag.day !== this.day || bag.order.length !== n) {
+      const rand = seededRandom(hash(key) ^ Math.imul(this.day, 0x9e3779b1));
       const order = items.map((_, i) => i);
-      for (let i = order.length - 1; i > 0; i--) {
-        const j = int(this.rand, i + 1);
+      for (let i = n - 1; i > 0; i--) {
+        const j = int(rand, i + 1);
         [order[i], order[j]] = [order[j], order[i]];
       }
-      // Not the last line of the previous round first.
-      if (order.length > 1 && order[0] === last) {
-        const j = 1 + int(this.rand, order.length - 1);
-        [order[0], order[j]] = [order[j], order[0]];
-      }
-      bag = { order, at: 0 };
+      const offset = this.offset < 0 ? frac(this.index * PHI) : this.offset;
+      bag = { order, at: Math.floor(frac(offset + rand()) * n) % Math.max(1, n), day: this.day };
       this.bags.set(key, bag);
     }
-    return items[bag.order[bag.at++]];
+    const item = items[bag.order[bag.at]];
+    bag.at = (bag.at + 1) % n;
+    return item;
   }
 }
+
+/** What a remark due now may be about (several of these share a topic). */
+type Choice = "fact" | "comment" | "period" | "hour" | "app" | "weather";
 
 // ------------------------------------------------------------------ chatter
 
@@ -778,16 +1871,23 @@ export class Chatter {
   /** The brain clock at the first call, and at the last. */
   private start: number | null = null;
   private last: number | null = null;
+  /** The slider as last seen (for `spoke`, which gets no input). */
+  private chat = 0.35;
   /** The mean gap in use (seconds), the gap drawn for the next remark, and the talk time counted toward it. */
   private mean = 0;
   private gap = 0;
   private elapsed = 0;
   /** No remark before this (another bubble just showed). */
   private quietUntil = -Infinity;
+  /** When the user last typed. */
+  private typedAt = -Infinity;
   private lastTopic: RemarkTopic | null = null;
+  /** The last weather remark of either sort, the last with numbers, and the weather as it said (sky, warmth, day or night). */
   private weatherAt = -Infinity;
-  /** The weather as last said (sky, warmth, day or night). */
+  private reportAt = -Infinity;
   private weatherSaid = "";
+  /** The last word about the time of day (besides the once-a-day greetings). */
+  private hourAt = -Infinity;
   private breakAt = -Infinity;
   /** The day (from 05:00) the period lines below were said on. */
   private day = "";
@@ -799,6 +1899,18 @@ export class Chatter {
   private appSince = -Infinity;
   private appAt: number | null = null;
   private readonly appSaid = new Map<AppKind, number>();
+  /** The user was away; when they came back; when she says a word about it; when she last did. */
+  private away = false;
+  private backFrom = -Infinity;
+  private backAt: number | null = null;
+  private backSaid = -Infinity;
+  /** The window counts as last seen, and a word about a window waiting until `windowUntil`. */
+  private opened: number | null = null;
+  private moved: number | null = null;
+  private windowAt: number | null = null;
+  private windowUntil = -Infinity;
+  private windowWhat: "open" | "moved" = "open";
+  private windowSaid = -Infinity;
 
   constructor(
     readonly kind: Kind,
@@ -806,7 +1918,7 @@ export class Chatter {
     readonly index: number,
     private readonly rand: () => number = Math.random,
   ) {
-    this.bags = new Bags(rand);
+    this.bags = new Bags(index);
   }
 
   /** Asked about once a second: a remark to say now, or null (most of the time). */
@@ -815,15 +1927,29 @@ export class Chatter {
     const step = this.last === null ? 0 : clamp(now - this.last, 0, MAX_STEP);
     this.last = now;
     if (this.start === null) this.start = now;
+    this.chat = chattiness(input.settings.chattiness);
+    this.bags.today(input.wall);
     this.watch(input);
     this.retune(input);
     if (!this.open(input)) return null;
     this.elapsed += step || 0;
-    if (now - this.start < START_QUIET + START_STAGGER * clamp(this.index, 0, 4) || now < this.quietUntil) return null;
+    const c = this.chat;
+    const startQuiet = lerp(START_QUIET, START_CHATTY, c) + lerp(STAGGER_QUIET, STAGGER_CHATTY, c) * clamp(this.index, 0, 4);
+    if (now - this.start < startQuiet || now < this.quietUntil) return null;
 
     // A low battery is a status cue: it doesn't wait for the schedule.
     const battery = this.batteryDue(input);
     if (battery) return this.said(input, this.batteryRemark(input, battery));
+
+    // What just happened comes first: the user back, a window opening or moving.
+    if (this.backAt !== null && now >= this.backAt) {
+      this.backAt = null;
+      if (now - this.backFrom <= BACK_WITHIN) return this.said(input, this.backRemark(input));
+    }
+    if (this.windowAt !== null && now >= this.windowAt) {
+      this.windowAt = null;
+      if (now <= this.windowUntil) return this.said(input, this.windowRemark(input));
+    }
 
     const due = this.elapsed >= this.gap;
     // A fresh app switch or a due break may take the next turn early, once half the gap has passed.
@@ -843,14 +1969,16 @@ export class Chatter {
    * ignores the schedule and `settings.talk`, never null.
    */
   now(input: ChatterInput): Remark {
+    this.chat = chattiness(input.settings.chattiness);
+    this.bags.today(input.wall);
     this.retune(input);
-    const weather = this.weatherReady(input, true) && this.rand() < 0.35;
-    return this.said(input, weather ? this.weatherRemark(input) : this.factRemark());
+    const weather = this.weatherKind(input, true) === "report" && this.rand() < 0.35;
+    return this.said(input, weather ? this.weatherRemark(input, "report") : this.factRemark());
   }
 
   /** She said something else (the time, an alarm, a phrase, a game line): remarks keep their distance. */
   spoke(now: number): void {
-    this.quietUntil = Math.max(this.quietUntil, now + AFTER_BUBBLE);
+    this.quietUntil = Math.max(this.quietUntil, now + slide(this.chat, AFTER_QUIET, AFTER_CHATTY));
   }
 
   // ---------------------------------------------------------------- schedule
@@ -859,26 +1987,63 @@ export class Chatter {
   private open(input: ChatterInput): boolean {
     const app = input.context?.app ?? null;
     return (
-      input.settings.talk && input.canSpeak && !input.typing && input.idle <= MAX_IDLE && !(app !== null && SILENT.has(app))
+      input.settings.talk &&
+      input.canSpeak &&
+      !input.typing &&
+      input.now - this.typedAt >= AFTER_TYPING &&
+      input.idle <= MAX_IDLE &&
+      !(app !== null && SILENT.has(app))
     );
   }
 
-  /** Follows app switches and the charger, whether she may talk or not. */
+  /** Follows app switches, the charger, the user coming and going, and the windows, whether she may talk or not. */
   private watch(input: ChatterInput): void {
+    const now = input.now;
     const app = input.context?.app ?? null;
     if (app !== this.app) {
       this.app = app;
-      this.appSince = input.now;
+      this.appSince = now;
       this.appAt = null;
-      if (this.appToTalkAbout(input) && this.rand() < APP_EARLY) this.appAt = input.now + 20 + this.rand() * 80;
+      if (this.appToTalkAbout(input) && this.rand() < APP_EARLY) this.appAt = now + 20 + this.rand() * 80;
     }
     if (input.context?.battery?.charging) this.batterySaid = 0;
+    if (input.typing) this.typedAt = now;
+
+    const idle = Number.isFinite(input.idle) ? input.idle : 0;
+    if (idle >= BACK_AWAY) {
+      this.away = true;
+      this.backAt = null;
+    } else if (this.away && idle <= MAX_IDLE) {
+      this.away = false;
+      if (now - this.backSaid >= slide(this.chat, BACK_QUIET, BACK_CHATTY) && this.rand() < 0.25 + 0.7 * this.chat) {
+        // After the brain's own "welcome back", a little later.
+        this.backFrom = now;
+        this.backAt = now + 8 + this.rand() * 17;
+      }
+    }
+
+    const opened = typeof input.windowsOpened === "number" && Number.isFinite(input.windowsOpened) ? input.windowsOpened : null;
+    if (opened !== null && this.opened !== null && opened > this.opened) this.noteWindow(now, "open");
+    this.opened = opened;
+    const moved = typeof input.windowMoved === "number" && Number.isFinite(input.windowMoved) ? input.windowMoved : null;
+    if (moved !== null && this.moved !== null && moved > this.moved) this.noteWindow(now, "moved");
+    this.moved = moved;
+  }
+
+  /** A window opened or moved: maybe a word about it soon (each one weighed once; a drag is one). */
+  private noteWindow(now: number, what: "open" | "moved"): void {
+    if (this.windowAt !== null || now - this.windowSaid < slide(this.chat, WINDOW_QUIET, WINDOW_CHATTY)) return;
+    // Whether she says something or not, the next window waits its turn.
+    this.windowSaid = now;
+    if (this.rand() >= 0.15 + 0.75 * this.chat) return;
+    this.windowWhat = what;
+    this.windowAt = now + (what === "moved" ? 0.5 + this.rand() * 1.5 : 1.5 + this.rand() * 4);
+    this.windowUntil = now + WINDOW_WITHIN;
   }
 
   private meanGap(input: ChatterInput): number {
-    const c = Number.isFinite(input.settings.chattiness) ? clamp(input.settings.chattiness, 0, 1) : 0.35;
     const company = Number.isFinite(input.company) ? Math.max(1, Math.round(input.company)) : 1;
-    return (GAP_QUIET + (GAP_CHATTY - GAP_QUIET) * c) * company;
+    return slide(this.chat, GAP_QUIET, GAP_CHATTY) * company;
   }
 
   /** Keeps the wait in step with the slider and the company: the share already waited stays. */
@@ -902,49 +2067,64 @@ export class Chatter {
 
   /** Bookkeeping after any remark: the next one waits a fresh gap and keeps clear of this bubble. */
   private said(input: ChatterInput, remark: Remark): Remark {
-    this.quietUntil = Math.max(this.quietUntil, input.now + remark.seconds + AFTER_BUBBLE);
+    this.quietUntil = Math.max(this.quietUntil, input.now + remark.seconds + slide(this.chat, AFTER_QUIET, AFTER_CHATTY));
     this.elapsed = 0;
     this.gap = this.draw();
     this.lastTopic = remark.topic;
     return remark;
   }
 
-  /** The topic for a remark that is due: facts most, the others when they have something to say. */
+  /** The topic for a remark that is due: facts and little thoughts most, the others when they have something to say. */
   private pick(input: ChatterInput): Remark {
-    const topics: RemarkTopic[] = ["fact"];
-    const weights: number[] = [1.5];
+    const c = this.chat;
+    const now = input.now;
+    const choices: Choice[] = ["fact", "comment"];
+    const weights: number[] = [1.5, 0.5 + 1.3 * c];
     const period = this.pendingPeriod(input.wall);
     if (period) {
-      const topic: RemarkTopic = period === "morning" || period === "afternoon" || period === "evening" ? "greeting" : "time";
       // The greeting (or lunch, or late-night line) not said yet comes first in its part of the day.
-      if (period !== "weekend" && topic !== this.lastTopic) return this.periodRemark(input, period);
-      topics.push(topic);
+      if (period !== "weekend" && periodTopic(period) !== this.lastTopic) return this.periodRemark(input, period);
+      choices.push("period");
       weights.push(4);
     }
-    const app = this.appToTalkAbout(input);
-    const fresh = input.now - this.appSince <= APP_FRESH;
-    if (app && (fresh || this.rand() < APP_STALE)) {
-      topics.push("app");
-      weights.push(fresh ? 3 : 1);
+    if (now - this.hourAt >= slide(c, HOUR_QUIET, HOUR_CHATTY)) {
+      choices.push("hour");
+      weights.push(0.2 + 0.5 * c);
     }
-    if (this.weatherReady(input, false)) {
-      topics.push("weather");
-      weights.push(0.6);
+    const app = this.appToTalkAbout(input);
+    const fresh = now - this.appSince <= APP_FRESH;
+    if (app && (fresh || this.rand() < lerp(APP_STALE, APP_STALE_CHATTY, c))) {
+      choices.push("app");
+      weights.push(fresh ? 3 : 1 + c);
+    }
+    const weather = this.weatherKind(input, false);
+    // New weather is news: it takes the turn (unless she just talked about the sky).
+    const sky = input.context?.weather;
+    if (weather === "report" && usable(sky) && weatherKey(sky) !== this.weatherSaid && this.lastTopic !== "weather") return this.weatherRemark(input, "report");
+    if (weather) {
+      choices.push("weather");
+      weights.push(0.6 + 0.4 * c);
     }
     // Not the same topic twice in a row when there is another.
-    const last = this.lastTopic === null ? -1 : topics.indexOf(this.lastTopic);
-    if (topics.length > 1 && last >= 0) {
-      topics.splice(last, 1);
-      weights.splice(last, 1);
+    if (this.lastTopic !== null) {
+      for (let i = choices.length - 1; i >= 0 && choices.length > 1; i--) {
+        if (choiceTopic(choices[i], period) === this.lastTopic) {
+          choices.splice(i, 1);
+          weights.splice(i, 1);
+        }
+      }
     }
-    switch (topics[weighted(weights, this.rand)]) {
-      case "greeting":
-      case "time":
-        return this.periodRemark(input, period ?? "morning");
+    switch (choices[weighted(weights, this.rand)]) {
+      case "period":
+        return this.periodRemark(input, period ?? "weekend");
+      case "hour":
+        return this.hourRemark(input);
       case "app":
         return this.appRemark(input, app ?? "code");
       case "weather":
-        return this.weatherRemark(input);
+        return this.weatherRemark(input, weather ?? "sky");
+      case "comment":
+        return this.commentRemark(input);
       default:
         return this.factRemark();
     }
@@ -962,27 +2142,111 @@ export class Chatter {
     return this.remark("fact", lead, fact, gesture, mood);
   }
 
-  /** At most every 45 minutes; the same weather as last time only after a good while. */
-  private weatherReady(input: ChatterInput, asked: boolean): boolean {
-    const w = input.context?.weather;
-    if (!usable(w)) return false;
-    let wait = WEATHER_EVERY;
-    if (!asked && weatherKey(w) === this.weatherSaid) wait = Math.max(WEATHER_SAME, WEATHER_GAPS * this.mean);
-    return input.now - this.weatherAt >= wait;
+  /** A little thought, or now and then a word about a housemate. */
+  private commentRemark(input: ChatterInput): Remark {
+    const cat = this.kind === "cat";
+    const others = input.others;
+    let line: Line;
+    let vars: Record<string, string> = { name: this.name };
+    let n = 0;
+    if (others) for (const o of others) if (o && typeof o.name === "string" && o.name.trim()) n++;
+    if (n > 0 && this.rand() < HOUSEMATE) {
+      let k = int(this.rand, n);
+      let other: Speaker | null = null;
+      for (const o of others ?? []) {
+        if (!(o && typeof o.name === "string" && o.name.trim())) continue;
+        if (k-- === 0) {
+          other = o;
+          break;
+        }
+      }
+      const about = other?.kind === "cat" ? "cat" : "vrm";
+      line = this.bags.pick(`house-${this.kind}-${about}`, HOUSEMATES[cat ? "cat" : "vrm"][about]);
+      vars = { name: this.name, o: other?.name.trim() ?? "" };
+    } else if (!cat && this.rand() < WONDERING) {
+      line = [this.bags.pick("wonder", WONDERS), null];
+    } else {
+      line = this.bags.pick(`comment-${this.kind}`, cat ? CAT_COMMENTS : COMMENTS);
+    }
+    const r = this.rand();
+    const gesture: Gesture = cat
+      ? r < 0.45
+        ? "talk"
+        : r < 0.7
+          ? "tilt"
+          : r < 0.85
+            ? "sway"
+            : "bounce"
+      : r < 0.4
+        ? "talk"
+        : r < 0.55
+          ? "tilt"
+          : r < 0.68
+            ? "chin"
+            : r < 0.8
+              ? "sway"
+              : r < 0.9
+                ? "fingerHeart"
+                : "peace";
+    const mood: Mood = this.rand() < 0.75 ? "happy" : "relaxed";
+    return this.remark("comment", fill(line[0], vars), line[1] === null ? null : fill(line[1], vars), gesture, mood);
   }
 
-  private weatherRemark(input: ChatterInput): Remark {
+  /** A word about the time of day (besides the greetings): breakfast, lunch, the cozy evening, the quiet night. */
+  private hourRemark(input: ChatterInput): Remark {
+    this.hourAt = input.now;
+    const cat = this.kind === "cat";
+    const part = partOfDay(input.wall);
+    const [text, detail] = this.bags.pick(`hour-${this.kind}-${part}`, (cat ? CAT_HOUR_LINES : HOUR_LINES)[part]);
+    const late = part === "late";
+    const gesture: Gesture = late && this.rand() < 0.4 ? "yawn" : this.rand() < 0.6 ? "talk" : cat ? "tilt" : "sway";
+    return this.remark("time", fill(text, { name: this.name }), detail, gesture, late ? "sleepy" : "happy");
+  }
+
+  /** The user is back after a while away (the brain has already said welcome back). */
+  private backRemark(input: ChatterInput): Remark {
+    this.backSaid = input.now;
+    const cat = this.kind === "cat";
+    const [text, detail] = this.bags.pick(`back-${this.kind}`, cat ? CAT_BACK_LINES : BACK_LINES);
+    return this.remark("back", fill(text, { name: this.name }), detail, cat ? "bounce" : this.rand() < 0.5 ? "waveBoth" : "talk", "happy");
+  }
+
+  /** A window opened, or the one under her moved. */
+  private windowRemark(input: ChatterInput): Remark {
+    this.windowSaid = input.now;
+    const cat = this.kind === "cat";
+    const what = this.windowWhat;
+    const table = what === "moved" ? (cat ? CAT_WINDOW_MOVED : WINDOW_MOVED) : cat ? CAT_WINDOW_OPENED : WINDOW_OPENED;
+    const [text, detail] = this.bags.pick(`window-${this.kind}-${what}`, table);
+    const gesture: Gesture = what === "moved" ? (cat ? "bounce" : "cheer") : "tilt";
+    return this.remark("window", text, detail, gesture, what === "moved" ? "surprised" : "happy");
+  }
+
+  /**
+   * Whether the weather is a topic now: "report" (with numbers) at most every
+   * 45 minutes (20 at the chattiest) when it changed, the same weather only
+   * after a good while; else "sky" (a little word, no numbers) at most every
+   * 45 minutes (5 at the chattiest); else null. `asked` ("Tell me something")
+   * only checks the report's own wait.
+   */
+  private weatherKind(input: ChatterInput, asked: boolean): "report" | "sky" | null {
+    const w = input.context?.weather;
+    if (!usable(w)) return null;
+    const c = this.chat;
+    const now = input.now;
+    if (!asked && now - this.weatherAt < slide(c, SKY_QUIET, SKY_CHATTY)) return null;
+    let wait = slide(c, REPORT_QUIET, REPORT_CHATTY);
+    if (!asked && weatherKey(w) === this.weatherSaid) wait = Math.max(slide(c, SAME_QUIET, SAME_CHATTY), WEATHER_GAPS * this.mean);
+    if (now - this.reportAt >= wait) return "report";
+    return asked ? null : "sky";
+  }
+
+  private weatherRemark(input: ChatterInput, kind: "report" | "sky"): Remark {
     const w = input.context?.weather;
     if (!usable(w)) return this.factRemark();
     const cat = this.kind === "cat";
     const b = band(w);
     const tip = tipFor(w, b);
-    const t = degrees(w.temperature, w.unit);
-    const open = (cat ? CAT_WEATHER_OPEN : WEATHER_OPEN)[w.condition][w.day ? 0 : 1];
-    const text = fill(this.bags.pick(`weather-${this.kind}-${w.condition}-${w.day}`, open), { t });
-    const advice = this.bags.pick(`tip-${this.kind}-${tip}`, (cat ? CAT_TIPS : TIPS)[tip]);
-    const hl = highLow(w);
-    const detail = hl ? `${hl} ${advice}` : advice;
     let gesture: Gesture = "talk";
     let mood: Mood = "happy";
     if (tip === "storm") [gesture, mood] = ["hug", "relaxed"];
@@ -991,6 +2255,18 @@ export class Chatter {
     else if (tip === "wet" || tip === "fog") mood = "relaxed";
     else if (tip === "cold") gesture = cat ? "talk" : "hug";
     this.weatherAt = input.now;
+    if (kind === "sky") {
+      const sky = (cat ? CAT_SKY_LINES : SKY_LINES)[w.condition][w.day ? 0 : 1];
+      const [text, detail] = this.bags.pick(`sky-${this.kind}-${w.condition}-${w.day}`, sky);
+      return this.remark("weather", text, detail, gesture, mood);
+    }
+    const t = degrees(w.temperature, w.unit);
+    const open = (cat ? CAT_WEATHER_OPEN : WEATHER_OPEN)[w.condition][w.day ? 0 : 1];
+    const text = fill(this.bags.pick(`weather-${this.kind}-${w.condition}-${w.day}`, open), { t });
+    const advice = this.bags.pick(`tip-${this.kind}-${tip}`, (cat ? CAT_TIPS : TIPS)[tip]);
+    const hl = highLow(w);
+    const detail = hl ? `${hl} ${advice}` : advice;
+    this.reportAt = input.now;
     this.weatherSaid = weatherKey(w);
     return this.remark("weather", text, detail, gesture, mood);
   }
@@ -1017,8 +2293,7 @@ export class Chatter {
     const [text, detail] = this.bags.pick(`period-${this.kind}-${period}`, (cat ? CAT_PERIOD_LINES : PERIOD_LINES)[period]);
     const vars = { name: this.name, day: WEEKDAYS[dayOf(input.wall).getDay()] ?? "the weekend" };
     const [vrmGesture, catGesture, mood] = PERIOD_ACT[period];
-    const topic: RemarkTopic = period === "morning" || period === "afternoon" || period === "evening" ? "greeting" : "time";
-    return this.remark(topic, fill(text, vars), detail === null ? null : fill(detail, vars), cat ? catGesture : vrmGesture, mood);
+    return this.remark(periodTopic(period), fill(text, vars), detail === null ? null : fill(detail, vars), cat ? catGesture : vrmGesture, mood);
   }
 
   private breakDue(input: ChatterInput): boolean {
@@ -1050,13 +2325,13 @@ export class Chatter {
     return this.remark("battery", fill(text, vars), detail === null ? null : fill(detail, vars), "talk", level >= 2 ? "surprised" : "neutral");
   }
 
-  /** The app in front, if she may talk about it now (aware, not a quiet kind, not mentioned in the last 30 minutes). */
+  /** The app in front, if she may talk about it now (aware, not a quiet kind, not mentioned lately). */
   private appToTalkAbout(input: ChatterInput): Talky | null {
     if (!input.settings.appAware) return null;
     const app = input.context?.app ?? null;
     if (app === null || SILENT.has(app)) return null;
     const said = this.appSaid.get(app);
-    if (said !== undefined && input.now - said < APP_AGAIN) return null;
+    if (said !== undefined && input.now - said < slide(this.chat, APP_QUIET, APP_CHATTY)) return null;
     return app as Talky;
   }
 
@@ -1071,6 +2346,21 @@ export class Chatter {
 
   private remark(topic: RemarkTopic, text: string, detail: string | null, gesture: Gesture, mood: Mood): Remark {
     return { text, detail, seconds: remarkSeconds(text, detail), gesture, mood, topic };
+  }
+}
+
+function periodTopic(period: Period): RemarkTopic {
+  return period === "morning" || period === "afternoon" || period === "evening" ? "greeting" : "time";
+}
+
+function choiceTopic(choice: Choice, period: Period | null): RemarkTopic {
+  switch (choice) {
+    case "period":
+      return periodTopic(period ?? "weekend");
+    case "hour":
+      return "time";
+    default:
+      return choice;
   }
 }
 
@@ -1120,8 +2410,8 @@ const hours =
   (s: Scene): boolean =>
     from <= to ? s.hour >= from && s.hour <= to : s.hour >= from || s.hour <= to;
 
-/** Every chat (exported for the tests). */
-export const CHATS: readonly ChatTemplate[] = [
+/** The first chats (0.1.60). */
+const FIRST_CHATS: readonly ChatTemplate[] = [
   // Two women.
   { id: "dance-plan", pair: "vv", lines: [
     ["Ne ne, {b}~ wanna dance later?", "talk", "happy"],
@@ -1130,10 +2420,10 @@ export const CHATS: readonly ChatTemplate[] = [
     ["It's a promise~ ♪", "fingerHeart", "happy"],
   ] },
   { id: "hair", pair: "vv", lines: [
-    ["{b}, your hair looks so pretty today~", "talk", "happy"],
+    ["{b}, your outfit looks so pretty today~", "talk", "happy"],
     ["Ehehe~ really? Thank you!", "shy", "happy"],
     ["Meccha kawaii~!", "fingerHeart", "happy"],
-    ["You're the cutest, {a}~ ♡", "heart", "happy"],
+    ["You have the best taste, {a}~ ♡", "heart", "happy"],
   ] },
   { id: "snacks", pair: "vv", lines: [
     ["I'm a tiny bit hungry~", "chin", "neutral"],
@@ -1237,7 +2527,7 @@ export const CHATS: readonly ChatTemplate[] = [
     ["The best~ ♪", "heart", "happy"],
   ] },
   { id: "late", pair: "vv", when: hours(23, 4), lines: [
-    ["It's so late~ *yawn*", "yawn", "sleepy"],
+    ["It's so late~ fuwaa~", "yawn", "sleepy"],
     ["The stars must be out~", "tilt", "relaxed"],
     ["Sweet dreams soon~", "sway", "relaxed"],
   ] },
@@ -1316,14 +2606,14 @@ export const CHATS: readonly ChatTemplate[] = [
     ["Nya~!", "bounce", "happy"],
   ] },
   { id: "cat-yawn", pair: "vc", lines: [
-    ["*yawn* Sleepy, {b}?", "yawn", "sleepy"],
-    ["Mrrrow... *yawn*", "yawn", "sleepy"],
+    ["Fuwaa~ sleepy, {b}?", "yawn", "sleepy"],
+    ["Mrrrow... sleepy too~", "yawn", "sleepy"],
     ["Me too~ nap buddies!", "hug", "relaxed"],
   ] },
   { id: "cat-love", pair: "vc", lines: [
     ["You're my favorite kitty, {b}~", "heart", "happy"],
     ["Purr~ purr~", "sway", "happy"],
-    ["Ehehe, I love you too~", "hug", "happy"],
+    ["Ehehe, best kitty ever~", "hug", "happy"],
   ] },
   { id: "cat-rain", pair: "vc", when: wet, lines: [
     ["It's raining, {b}~", "talk", "neutral"],
@@ -1338,7 +2628,7 @@ export const CHATS: readonly ChatTemplate[] = [
   ] },
   { id: "cat-bedtime", pair: "vc", when: hours(22, 3), lines: [
     ["Bedtime soon, {b}~?", "yawn", "sleepy"],
-    ["Mrrrow~ *yawn*", "yawn", "sleepy"],
+    ["Mrrrow~ nyaaawn~", "yawn", "sleepy"],
     ["Sweet dreams, little one~", "heart", "relaxed"],
   ] },
   // The cat starts.
@@ -1366,7 +2656,7 @@ export const CHATS: readonly ChatTemplate[] = [
     ["So exciting, {a}~!", "clap", "happy"],
   ] },
   { id: "kuro-sleepy", pair: "cv", lines: [
-    ["*yawn* Mrrp...", "yawn", "sleepy"],
+    ["Mrrp... nyaaawn~", "yawn", "sleepy"],
     ["Sleepy, {a}? Come nap by me~", "hug", "relaxed"],
     ["Purrrr~", "sway", "relaxed"],
   ] },
@@ -1387,7 +2677,7 @@ export const CHATS: readonly ChatTemplate[] = [
     ["Purr~", "talk", "happy"],
   ] },
   { id: "kuro-cold", pair: "cv", when: (s) => s.band === "cold", lines: [
-    ["Mrrrow~ *shiver*", "hug", "neutral"],
+    ["Mrrrow~ brrr…", "hug", "neutral"],
     ["It's {t} out there... come here, I'll warm you up~", "hug", "happy"],
     ["Purrrr~ ♡", "heart", "relaxed"],
   ] },
@@ -1405,9 +2695,162 @@ export const CHATS: readonly ChatTemplate[] = [
   ] },
 ];
 
+/** A chat line written as "text|gesture|mood" (gesture "talk" and mood "happy" when left out). */
+function line(spec: string): readonly [text: string, gesture: Gesture, mood: Mood] {
+  const [text, gesture, mood] = spec.split("|");
+  return [text, (gesture || "talk") as Gesture, (mood || "happy") as Mood];
+}
+
+function chat(id: string, pair: Pair, lines: readonly string[], when?: (scene: Scene) => boolean): ChatTemplate {
+  return when ? { id, pair, when, lines: lines.map(line) } : { id, pair, lines: lines.map(line) };
+}
+
+const day = (s: Scene): boolean => s.weather?.day === true;
+const band_ = (b: Band) => (s: Scene): boolean => s.band === b;
+
+/** Living together (0.1.61): what to eat, who's tired, teasing, plans, memories, little arguments that end in giggles. */
+const HOUSE_CHATS: readonly ChatTemplate[] = [
+  // Two women.
+  chat("dinner-what", "vv", ["{b}~ what should we have for dinner?|chin|neutral", "Hmm… curry?|tilt", "Curry again? Ehehe~", "Okay, okay… omurice then!|cheer", "With a ketchup heart~ ♡|heart"], hours(16, 20)),
+  chat("so-tired", "vv", ["Fuwaa~ I'm so tired today…|yawn|sleepy", "Me too, {a}~ we danced a lot!|talk|relaxed", "Worth it, though~|peace", "Totally worth it~ ♪|fingerHeart"]),
+  chat("crumb", "vv", ["{b}, you've got a crumb on your cheek~|talk|surprised", "Eh?! Where, where?|shy|surprised", "Right there~ Saving it for later?|fingerHeart", "Mou~ {a}!|shy"]),
+  chat("stepped-foot", "vv", ["{b}, you stepped on my foot when we danced~|talk|neutral", "Ehh? No way~|tilt|surprised", "Twice~!|peace", "Okay… maybe once~ Ehehe!|shy", "Ehehe~ forgiven!|heart"]),
+  chat("bright-smile", "vv", ["Your smile is so bright today, {b}~", "Ehehe~ you're so sweet!|shy", "It's true though~!|cheer"]),
+  chat("plan-tomorrow", "vv", ["Ne, {b}~ what should we do tomorrow?|chin|neutral", "Dance practice~?|tilt", "And then pudding?", "Dance, then pudding! Perfect plan~|cheer"]),
+  chat("working-hard", "vv", ["{b}, look~ they're working so hard.", "So focused… sugoi~|chin", "Let's be extra quiet~|fingerHeart|relaxed", "Shh~ ♪|peace|relaxed"]),
+  chat("proud-of-them", "vv", ["I'm kind of proud of them, you know?", "Me too, {a}~ they're doing great.|heart", "They're the best~!|cheer"]),
+  chat("day-we-met", "vv", ["{b}, remember the day we met?|chin|relaxed", "You waved so hard you almost fell~", "Ehh?! I did not~!|shy|surprised", "Ehehe~ you did. It was cute!|fingerHeart"]),
+  chat("pretend-picnic", "vv", ["Remember our pretend picnic?", "The invisible sandwiches~!|cheer", "Best sandwiches ever, {b}~|peace", "Let's do it again soon~ ♪|heart"]),
+  chat("last-pudding", "vv", ["Last pudding is mine~!|cheer", "Ehh? I saw it first, {a}!|tilt|surprised", "Rock, paper, scissors for it?", "…Or we share it~?|chin", "Sharing! Even better~|heart"]),
+  chat("fav-animal", "vv", ["{b}, what's your favorite animal?|tilt|neutral", "Hmm~ red pandas!|chin", "Ooh, so fluffy~", "And yours, {a}?|tilt", "Otters! They hold hands~|heart"]),
+  chat("superpower", "vv", ["If you had a superpower, what would it be?|chin|neutral", "Teleporting to the snack shelf~|cheer", "Ehehe~ so practical, {b}!|peace", "What about you?|tilt", "Making everyone smile~|fingerHeart"]),
+  chat("who-sleepier", "vv", ["Who's sleepier, me or you?|yawn|sleepy", "Definitely you, {a}~ fuwaa~|yawn|sleepy", "You just yawned too~!", "…It's contagious~ Ehehe|shy"]),
+  chat("hum-thinking", "vv", ["{b}, you hum when you think~", "I do~?|tilt|surprised", "Mm-hm~ it's adorable.|fingerHeart", "Then I'll hum more~ ♪|sway"]),
+  chat("dance-better", "vv", ["Your dancing is getting so good, {b}~|clap", "Really? I've been practicing~|shy", "Let's do a duet soon~!|cheer", "Promise~ ♪|peace"]),
+  chat("movie-night", "vv", ["Movie night later, {b}?|tilt", "Yes~! Something cute!|cheer", "With popcorn~", "And blankets~ ♡|hug|relaxed"]),
+  chat("tidy-turn", "vv", ["Whose turn is it to tidy up?|chin|neutral", "Hmm~ yours, {a}?|tilt", "Ehh~ I did it last time!|talk|surprised", "Then let's do it together~|cheer", "Teamwork~! ♪|peace"]),
+  chat("duet", "vv", ["Ne, {b}~ sing with me? ♪|sway", "La la la~ ♪|sway", "Lu lu lu~ ♪|sway", "We sound great together~!|cheer"]),
+  chat("thanks-housemate", "vv", ["{b}~ thanks for always cheering me up.|talk|relaxed", "Aww, you do the same for me, {a}~|heart", "Best housemates~!|cheer"]),
+  chat("marshmallow-dream", "vv", ["I had a dream last night~|chin|relaxed", "Ooh, what about?|tilt", "We were floating on a giant marshmallow~", "Ehehe~ that sounds amazing, {a}!|cheer"]),
+  chat("one-wish", "vv", ["If you could have one wish, {b}?|chin|neutral", "Unlimited strawberry milk~!|cheer", "Ehehe~ I'd wish for that too!|peace"]),
+  chat("asleep-standing", "vv", ["{b}, you fell asleep standing up earlier~", "Ehh?! I was just resting my eyes~|shy|surprised", "For ten minutes~?|peace", "…Very thorough resting~ Ehehe|shy"]),
+  chat("ribbon-tomorrow", "vv", ["Should I wear a ribbon tomorrow?|tilt", "A pink one, {a}~!", "Or lavender?|chin", "Both! Double ribbons~|cheer"]),
+  chat("just-happy", "vv", ["Ehehe~|shy", "What's so funny, {a}?|tilt", "Nothing~ I'm just happy~|fingerHeart", "Then I'm happy too~ ♪|heart"]),
+  chat("bake-cookies", "vv", ["Let's bake cookies someday, {b}~", "Heart-shaped ones~!|heart", "With sprinkles!|cheer", "So many sprinkles~ ♪|peace"]),
+  chat("pillow-fort", "vv", ["Pillow fort tonight?|tilt", "Only if it has a tower, {a}~|chin", "Two towers~!|cheer", "Deal~! ♪|peace"]),
+  chat("fav-season", "vv", ["Which season do you like best, {b}?|tilt|neutral", "Autumn~ cozy sweaters!|hug", "Ooh, I like spring~ flowers everywhere!|sway", "Then we'll celebrate both~|cheer"]),
+  chat("secret-practice", "vv", ["Can I tell you a secret, {b}?|talk|neutral", "Of course~|listen", "I practiced your dance move all night~|shy", "Ehehe~ show me later!|cheer"]),
+  chat("outfit-war", "vv", ["Your outfit is so cute, {b}~|fingerHeart", "No, YOURS is cuter~|fingerHeart", "No, yours~!|cheer", "Okay, we both have great taste~ Ehehe|heart"]),
+  chat("mochi-gone", "vv", ["Is there any mochi left?|chin|neutral", "I… might have eaten it, {a}~|shy", "{b}~!|talk|surprised", "I'll get more tomorrow~ promise!|peace", "Ehehe~ okay!|heart"]),
+  chat("tea-or-cocoa", "vv", ["Tea or cocoa, {b}?|tilt", "Cocoa~ with marshmallows!|cheer", "Good choice~ ♪|peace"]),
+  chat("good-vibes-send", "vv", ["They look a bit busy~|chin|neutral", "Let's send good vibes, {a}~|fingerHeart", "Good vibes, good vibes~ ♪|sway"]),
+  chat("zippy-cursor", "vv", ["{b}, the cursor went zooming by~|talk|surprised", "So fast~! Like a shooting star!|cheer", "I wanna ride it~|peace", "Ehehe~ me too!|heart"]),
+  chat("view-up-here", "vv", ["The view from up here is nice~|talk|relaxed", "Is it? Can I come up, {a}?|tilt", "There's room for two~ ♪|waveBoth"]),
+  chat("teach-spin", "vv", ["{b}, teach me the spin?|tilt", "Okay~ first, a big smile!|cheer", "Like this~?|fingerHeart", "Perfect! Now… spin~!|peace"]),
+  chat("cookie-crumbs", "vv", ["{b}, you have such a sweet tooth~", "Says the one who hid the cookies~|peace", "Ehh?! How did you know?|shy|surprised", "Crumbs, {a}~ Ehehe|fingerHeart"]),
+  chat("little-garden", "vv", ["Someday let's grow a little garden~|talk|relaxed", "With strawberries~!|cheer", "And sunflowers, {b}!|sway", "A cute garden for everyone~|heart"]),
+  chat("serious-face", "vv", ["{b}, why the serious face?|tilt|neutral", "I'm thinking about lunch~|chin", "Ehehe~ very serious business!|peace"]),
+  chat("pretend-hug", "vv", ["You look a little tired, {b}.|tilt|neutral", "A little~|yawn|sleepy", "Then here's a big pretend hug~ ♡|hug", "Ehehe~ thank you, {a}~|heart|relaxed"]),
+  chat("so-many-windows", "vv", ["So many windows open today~|chin|neutral", "They're so busy~|tilt", "Busy and amazing~ ♪|cheer"]),
+  chat("stuck-song", "vv", ["What song is stuck in your head, {b}?|tilt", "The one you hummed yesterday~", "Ehehe~ sorry!|shy", "Don't be~ it's catchy! ♪|sway"]),
+  chat("giant-blanket", "vv", ["I want a giant fluffy blanket~|hug|relaxed", "Big enough for both of us?|tilt", "Big enough for everyone~!|cheer"]),
+  chat("lost-cookie", "vv", ["Have you seen my cookie, {b}?|chin|neutral", "It's… in your hand, {a}~", "Oh! Ehehe~|shy|surprised", "Silly~ ♡|fingerHeart"]),
+  chat("fav-time", "vv", ["What's your favorite time of day, {b}?|tilt", "Right now~ hanging out with you!|heart", "Aww~ same!|fingerHeart"]),
+  chat("third-time", "vv", ["I'll win rock-paper-scissors next time~|cheer", "You said that last time, {a}~ And the time before…|peace", "Third time's the charm~!|cheer"]),
+  chat("strike-pose", "vv", ["Strike a pose, {b}~!|cheer", "Like this~?|peace", "Kawaii~! Now me!|fingerHeart", "Picture perfect, {a}~!|clap"]),
+  chat("quiz-color", "vv", ["Quiz time~! What's my favorite color, {b}?|tilt", "Pink~!|cheer", "Correct~! You know me so well|heart"]),
+  chat("fluff-cushion", "vv", ["{b}, can you help me fluff this cushion?|tilt|neutral", "Fluff, fluff~ there!", "Thank you~!|fingerHeart", "So comfy now, {a}~|heart"]),
+  chat("little-bell", "vv", ["Your voice is so nice, {b}~", "Ehh~ you think so?|shy", "Like a little bell~ ♪|sway", "Ehehe~ thank you, {a}!|heart"]),
+  chat("rematch", "vv", ["Rematch later, {b}?|tilt", "You're on, {a}~!|cheer", "I've been practicing my paper~|peace", "Then I'll practice scissors~ Ehehe|peace"]),
+  chat("cake-or-ice", "vv", ["Cake is the best dessert~", "Ehh? Ice cream is, {a}!|tilt|surprised", "Ice cream cake?|chin", "Genius~!|cheer"]),
+  chat("earphones", "vv", ["Wanna share earphones, {b}?|tilt", "Yes~! What are we listening to?|cheer", "Our dance song~ ♪|sway", "Best song~!|peace"]),
+  chat("finger-heart-battle", "vv", ["{b}, your finger hearts are the best~|fingerHeart", "Yours are cuter, {a}~|fingerHeart", "Finger heart battle~!|cheer", "Ehehe~ we both win!|heart"]),
+  chat("lazy-bit", "vv", ["Let's be lazy for a bit~|stretch|relaxed", "Lazy is my specialty, {a}~|yawn|relaxed", "Ehehe~ I know!|peace"]),
+  chat("comfy-spot", "vv", ["Sorry I took the comfy spot, {b}~|shy|neutral", "Hmm… I'll forgive you~|chin", "For a hug?|tilt", "For a hug~ ♡|heart"]),
+  chat("always-pudding", "vv", ["Guess what I'm thinking, {b}~|chin", "Pudding?|tilt", "How did you know~?!|cheer|surprised", "It's always pudding, {a}~|peace"]),
+  chat("cheer-routine", "vv", ["Let's make up a cheer for them, {b}~|cheer", "Ganbare, ganbare~!|waveBoth", "Fight-o~!|cheer", "Perfect cheer, {a}~ ♪|clap"]),
+  chat("who-snores", "vv", ["{b}, you snored a tiny bit during your nap~", "I did not~!|shy|surprised", "Just a teeny one~|peace", "…It was a cute snore, right?|shy", "The cutest~|heart"]),
+  chat("borrow-cushion", "vv", ["Can I borrow your comfy cushion, {b}?|tilt", "Only if I get a bite of your snack~|chin", "Trade~!|cheer", "Snack swap~ ♪|peace"]),
+  chat("what-thinking", "vv", ["What are you thinking about, {b}?|tilt|neutral", "How lucky we are to be housemates~|heart|relaxed", "Ehh~ you're so sweet, {b}!|shy", "Ehehe~ it's true!|fingerHeart"]),
+  chat("they-smile", "vv", ["I hope they're smiling today~|talk|relaxed", "Maybe a little dance would help~|tilt", "Then let's dance more~!|cheer"]),
+  // Two women, by the time of day and the weather.
+  chat("breakfast-plan", "vv", ["Good morning, {b}~! Breakfast?|waveBoth", "Toast and jam~!|cheer", "And a little fruit~", "Perfect morning~ ♪|peace"], hours(6, 10)),
+  chat("lunch-noodles", "vv", ["Lunch time, {b}~!|cheer", "Bento or noodles?|tilt", "Noodles~! Slurp~", "Ehehe~ noodles it is!|peace"], hours(11, 13)),
+  chat("afternoon-crackers", "vv", ["Afternoon snack time~?|tilt", "Rice crackers~!|cheer", "Crunch crunch~ ♪"], hours(14, 17)),
+  chat("day-almost-over", "vv", ["The day's almost over~|stretch|relaxed", "We did good today, {a}~|peace", "We always do~ ♪|heart"], hours(18, 22)),
+  chat("late-company", "vv", ["It's so late, {b}~|yawn|sleepy", "Mm… they're still up~|chin|sleepy", "Let's keep them company quietly~|fingerHeart|relaxed", "Mm-hm~ ♡|heart|relaxed"], hours(23, 3)),
+  chat("rain-tea", "vv", ["The rain makes me want tea~|talk|relaxed", "Me too, {a}~ and a blanket|hug|relaxed", "Rainy day cozy club~|cheer", "Members: us two~ ♪|peace"], wet),
+  chat("snow-angels", "vv", ["{b}~! Snow! Let's make snow angels!|cheer|surprised", "Only if we have cocoa after~|tilt", "Deal~ ♪|peace"], isCondition("snow")),
+  chat("melting", "vv", ["It's {t}… I'm melting, {b}~|sway|sleepy", "Ice cream break?|tilt", "Yes please~!|cheer"], band_("hot")),
+  chat("scarf-buddies", "vv", ["Brr~ {t} today!|hug|neutral", "Scarf buddies, {a}?|hug", "Scarf buddies~ ♡|heart"], band_("cold")),
+  chat("cloud-princesses", "vv", ["So foggy out, {b}~|chin|relaxed", "Like we're on a cloud~|sway", "Cloud princesses~!|cheer"], isCondition("fog")),
+  chat("nap-weather", "vv", ["Gray skies… nap weather~|yawn|sleepy", "Cozy nap weather, {a}~|hug|relaxed", "Nap buddies~|heart|relaxed"], isCondition("cloudy")),
+  chat("thunder-brave", "vv", ["Eep~! Was that thunder?|hug|surprised", "It's okay, {a}~ I'm here.|hug|relaxed", "Thank you, {b}~ ♡|heart"], isCondition("storm")),
+  chat("parasol", "vv", ["It's so bright outside today~", "Let's pretend we're on a picnic, {a}~|cheer", "With a pretty parasol~|sway", "So elegant~ Ehehe!|peace"], (s) => isCondition("clear")(s) && day(s)),
+  chat("cloud-bunny", "vv", ["That cloud looks like a bunny~", "Where, {a}? Oh~ I found it!|tilt", "And that one's a teacup~|chin", "Tea party in the sky~ ♪|cheer"], (s) => (isCondition("partly")(s) || isCondition("cloudy")(s)) && day(s)),
+  chat("mild-walk", "vv", ["It's {t} out~ so nice!", "Perfect walking weather, {a}~|sway", "Let's stroll around the screen~!|cheer"], band_("mild")),
+
+  // A woman, then the cat.
+  chat("kitty-breakfast", "vc", ["Good morning, {b}~! Hungry?|waveBoth", "Nya nya!|bounce", "Fishy breakfast coming up~", "Purrrr~ ♡|heart"], hours(5, 10)),
+  chat("tail-touch", "vc", ["{b}, your tail is so fluffy today~", "Mrrp~?|tilt", "Can I touch it? Just once~?|shy", "Nya!|bounce|neutral", "Ehehe~ okay, okay, no touching!|peace"]),
+  chat("best-cushion", "vc", ["{b}, can you keep a secret?|talk|neutral", "Mrrp?|tilt", "I saved you the best cushion~|fingerHeart", "Purrrr~ ♪|sway"]),
+  chat("cheer-with-kitty", "vc", ["{b}, let's cheer for them~", "Nya nya~!|bounce", "Ganbare~! ♪|waveBoth", "Mrrp! ♪|bounce"]),
+  chat("salmon-tuna", "vc", ["Do you like salmon or tuna, {b}?|tilt|neutral", "Mrrrow~!|bounce", "Both? Ehehe, greedy kitty~|peace", "Nya~ ♡|heart"]),
+  chat("scarf-fur", "vc", ["{b}, were you sleeping on my scarf?|tilt|neutral", "…Mrrp?|tilt|neutral", "There's black fur all over it~", "Nyaa~|shy", "Ehehe~ it's okay, keep it warm!|fingerHeart"]),
+  chat("paw-dance", "vc", ["Dance with me, {b}? Left paw, right paw~|sway", "Nya~ ♪|sway", "Now spin~!|cheer", "Mrrrow~!|bounce", "So cute~!|clap"]),
+  chat("little-box", "vc", ["{b}, I found a little box for you~", "Mrrp?! Nya nya!|bounce|surprised", "Ehehe~ I knew you'd love it.|fingerHeart"]),
+  chat("cutest-kitty", "vc", ["Who's the cutest kitty? {b} is~!|fingerHeart", "Purrrr~|sway|relaxed", "Yes you are~ ♡|heart"]),
+  chat("staring", "vc", ["{b}, what are you staring at?|tilt|neutral", "Mrrp…|tilt|neutral", "The cursor again~? Ehehe|peace", "Nya!|bounce"]),
+  chat("bow-advice", "vc", ["{b}, the pink bow or the blue one?|chin|neutral", "Mrrrow~", "Pink? Pink it is~!|cheer", "Nya~ ♪|bounce"]),
+  chat("lap-plan", "vc", ["Want to nap on my lap later, {b}?|tilt", "Purrrr~ ♡|heart|relaxed", "Ehehe~ it's a plan!|fingerHeart"]),
+  chat("kitty-dinner", "vc", ["Dinner time, {b}~", "Nya nya nya!|bounce|surprised", "Ehehe~ so excited!|cheer", "Mrrp~ ♡|heart"], hours(17, 21)),
+  chat("kitty-late", "vc", ["Still awake, {b}?|yawn|sleepy", "Mrrr…|yawn|sleepy", "Let's be quiet so they can focus~|fingerHeart|relaxed", "Purr…|sway|relaxed"], hours(23, 3)),
+  chat("kitty-cold", "vc", ["It's {t}, {b}~ come snuggle!|hug", "Purrrr~ ♡|hug|relaxed", "Warm kitty~|heart|relaxed"], band_("cold")),
+  chat("kitty-storm", "vc", ["Don't worry, {b}~ it's just thunder.|hug|relaxed", "Mrrow…|hug|neutral", "I've got you~ ♡|heart|relaxed"], isCondition("storm")),
+  chat("kitty-thanks", "vc", ["Thanks for keeping me company, {b}~|talk|relaxed", "Mrrp~ ♡|heart", "Best kitty ever~|fingerHeart"]),
+  chat("kitty-sing", "vc", ["La la la~ ♪ sing with me, {b}?|sway", "Nyaa~ ♪|sway", "Ehehe~ beautiful!|clap", "Mrrrow~ ♪|sway"]),
+  chat("whiskers", "vc", ["{b}, your whiskers are twitching~|talk|surprised", "Mrrp?|tilt", "Did you smell a snack?|chin", "Nya!|bounce", "Ehehe~ thought so!|peace"]),
+  chat("guard-kitty", "vc", ["Are you guarding the desktop, {b}?|tilt", "Mrrp!|bounce", "Such a brave kitty~|cheer"]),
+  chat("innocent-face", "vc", ["{b}… did you knock something over?|tilt|neutral", "…Nya?|tilt|neutral", "Ehehe~ that innocent face~|fingerHeart", "Purrrr~|sway"]),
+  chat("kitty-hot", "vc", ["It's {t}, {b}~ let's find some shade|talk", "Nya…|sway|sleepy", "Cool floor nap~?|tilt", "Mrrp~ ♡|heart"], band_("hot")),
+  chat("kitty-brush", "vc", ["Brushing time, {b}~!", "Mrrrow?|tilt|surprised", "So shiny and soft now~|fingerHeart", "Purrrr~|sway|relaxed"]),
+  chat("kitty-their-turn", "vc", ["Look, {b}~ they're working hard.", "Mrrp?|tilt", "Let's sit quietly and cheer~|fingerHeart|relaxed", "Purr~|sway|relaxed"]),
+
+  // The cat, then a woman.
+  chat("kuro-good-morning", "cv", ["Mrrp! Mrrp!|bounce", "Good morning to you too, {a}~!|waveBoth", "Nya~ ♪|bounce", "Breakfast? Coming right up~"], hours(5, 10)),
+  chat("kuro-lap", "cv", ["Mrrrow~?|tilt", "You want to sit with me, {a}?|tilt", "Purrrr~|heart", "Come here, fluffy~ ♡|hug"]),
+  chat("kuro-chase", "cv", ["Nya nya nya!|bounce|surprised", "What is it, {a}? The cursor again?|tilt", "Mrrp!|bounce", "Ehehe~ go get it!|cheer"]),
+  chat("kuro-no-treats", "cv", ["Mrrrooow…|talk|neutral", "Aww, what's wrong, {a}?|tilt|neutral", "Nya…|talk|sad", "No treats left? I'll find some~|cheer", "Purrrr~ ♡|heart"]),
+  chat("kuro-proud", "cv", ["Mrrp! ♪|bounce", "You look proud, {a}~ did you catch something?|tilt", "Nya!|bounce", "A pixel? Ehehe, so brave~|clap"]),
+  chat("kuro-boop", "cv", ["Mrrp~ boop!|tilt", "Ehehe~ did you just boop me, {a}?|shy", "Nya~|bounce", "Boop back~!|fingerHeart"]),
+  chat("kuro-song", "cv", ["Nyaa~ ♪ nyaa~ ♪|sway", "Ooh, a song, {a}~?|tilt", "Mrrrow~ ♪|sway", "So pretty~! Encore!|clap"]),
+  chat("kuro-busy-human", "cv", ["Mrrp?|tilt", "They're busy right now, {a}~", "Nya…|tilt|neutral", "Let's cheer quietly~ ♪|fingerHeart"]),
+  chat("kuro-yawn", "cv", ["Mrrr… nyaaawn~|yawn|sleepy", "Sleepy already, {a}?|tilt", "Purr…|sway|sleepy", "Okay~ nap time for kitty~|hug|relaxed"]),
+  chat("kuro-gift", "cv", ["Mrrp! Mrrp!|bounce", "Ooh, did you bring me something, {a}?|tilt|surprised", "Nya~ ♡|heart", "A dust bunny? Ehehe~ thank you!|peace"]),
+  chat("kuro-jealous", "cv", ["Mrrrow…|tilt|neutral", "Aww, are you jealous, {a}?|tilt", "…Nya.|tilt|neutral", "You're my favorite kitty, silly~|hug", "Purrrr~ ♡|heart"]),
+  chat("kuro-party", "cv", ["Nya~ ♪ nya~ ♪|bounce", "Dance party, {a}~?|cheer", "Mrrp!|bounce", "Let's go~! ♪|sway"]),
+  chat("kuro-dinner", "cv", ["Mrrrow~?|tilt", "Yes yes, dinner soon, {a}~", "Nya nya!|bounce", "So impatient~ Ehehe|peace"], hours(17, 21)),
+  chat("kuro-late", "cv", ["Mrrr… so sleepy…|yawn|sleepy", "It's late, huh, {a}~|yawn|sleepy", "Purr…|sway|relaxed", "Let's curl up soon~|hug|relaxed"], hours(23, 3)),
+  chat("kuro-rain", "cv", ["Mrrow… rain, rain…|tilt|neutral", "It's just rain, {a}~ we're cozy in here|hug|relaxed", "Purrrr~|heart|relaxed"], wet),
+  chat("kuro-snow", "cv", ["Nya?! Nya nya!|bounce|surprised", "Ehehe~ it's snow, {a}! So pretty, right?|cheer", "Mrrp~ ♪|bounce"], isCondition("snow")),
+  chat("kuro-thanks", "cv", ["Purrrr~ ♡|heart|relaxed", "Aww, you're welcome, {a}~|fingerHeart", "Mrrp~|bounce"]),
+  chat("kuro-window-seat", "cv", ["Mrrp? Up there?|tilt", "Want to sit up there, {a}? Let's go~|cheer", "Nya~! ♪|bounce"]),
+
+  // Two cats.
+  chat("cats-nap", "cc", ["Mrrr… so sleepy…|yawn|sleepy", "Purr… curl up with me…|sway|relaxed", "Purrrr…|sway|relaxed"]),
+  chat("cats-groom", "cc", ["Mrrp~ hold still, ear wash~|tilt", "Purrrr~|heart|relaxed", "Nya~ ♡|bounce"]),
+  chat("cats-chase", "cc", ["Nya nya nya!|bounce|surprised", "Mrrrow!|bounce", "Nya~! ♪|bounce", "Purr~|sway|relaxed"]),
+  chat("cats-snack", "cc", ["Mrrp? Sniff, sniff…|tilt|neutral", "Nya! Snack!|bounce|surprised", "Mrrrow~ ♪|bounce", "Purrrr~|heart"]),
+  chat("cats-sing", "cc", ["Nyaa~ ♪|sway", "Nyaa~ ♪ ♪|sway", "Mrrrow~ ♪|sway"]),
+  chat("cats-cursor", "cc", ["Mrrp! The cursor!|bounce|surprised", "Nya?!|tilt|surprised", "Nya nya nya!|bounce"]),
+];
+
+/** Every chat (exported for the tests). */
+export const CHATS: readonly ChatTemplate[] = [...FIRST_CHATS, ...HOUSE_CHATS];
+
 /** The last few chats started from this window, so the same one doesn't come right back. */
 const recentChats: string[] = [];
-const RECENT_CHATS = 6;
+const RECENT_CHATS = 40;
 
 /** A short chat (3 to 6 lines) between companion `a` (who starts) and `b`. */
 export function chatScript(a: Speaker, b: Speaker, context: Context | null, rand: () => number = Math.random): ScriptLine[] {
@@ -1421,19 +2864,22 @@ export function chatScriptAt(a: Speaker, b: Speaker, context: Context | null, ra
   const weather = usable(sky) ? sky : null;
   const scene: Scene = { weather, band: weather ? band(weather) : null, hour: wall.getHours() };
   const fits = CHATS.filter((c) => c.pair === pair && (!c.when || c.when(scene)));
-  const fresh = fits.filter((c) => !recentChats.includes(c.id));
+  // Not one of the last few (up to 40, and never more than 60 % of the chats that fit, so some always remain).
+  const keep = Math.min(RECENT_CHATS, Math.floor(fits.length * 0.6));
+  const recent = keep > 0 ? recentChats.slice(-keep) : [];
+  const fresh = fits.filter((c) => !recent.includes(c.id));
   const pool = fresh.length > 0 ? fresh : fits;
   // Chats about the weather or the time of day are a bit more likely when they apply.
-  const chat = pool[weighted(pool.map((c) => (c.when ? 1.6 : 1)), rand)];
-  recentChats.push(chat.id);
+  const picked = pool[weighted(pool.map((c) => (c.when ? 1.6 : 1)), rand)];
+  recentChats.push(picked.id);
   if (recentChats.length > RECENT_CHATS) recentChats.shift();
   const vars = {
     a: a.name.trim() || (a.kind === "cat" ? "Kitty" : "friend"),
     b: b.name.trim() || (b.kind === "cat" ? "Kitty" : "friend"),
     t: weather ? degrees(weather.temperature, weather.unit) : "",
   };
-  return chat.lines.map(([line, gesture, mood], i) => {
-    const text = fill(line, vars);
+  return picked.lines.map(([spoken, gesture, mood], i) => {
+    const text = fill(spoken, vars);
     return { who: (i % 2) as 0 | 1, text, seconds: lineSeconds(text), gesture, mood };
   });
 }
@@ -1452,7 +2898,16 @@ export type GameMoment =
   | "dance" // starting a dance (alone or together)
   | "applause" // watching another one dance
   | "highFive"
-  | "thanks"; // after playing together
+  | "thanks" // after playing together
+  | "hug" // going for a hug (a woman, or Kuro asking for a cuddle)
+  | "hugged" // answering a hug
+  | "kiss" // giving a friendly peck on the cheek
+  | "kissed" // getting one: a little blush
+  | "pet" // a woman petting Kuro
+  | "petted" // Kuro being petted
+  | "busy" // a picked partner who can't play now (tucked away, held, busy) declining
+  | "sleepy" // the same, asleep from a nap the user asked for: a mumbled no
+  | "coming"; // a picked partner on another monitor heading over
 
 const GAME_LINES: Record<Kind, Record<GameMoment, readonly string[]>> = {
   vrm: {
@@ -1468,11 +2923,20 @@ const GAME_LINES: Record<Kind, Record<GameMoment, readonly string[]>> = {
     applause: ["So good~!", "Kawaii~! ♪", "Bravo~!"],
     highFive: ["High five~!", "Yay, high five!", "Up top~!"],
     thanks: ["That was fun~!", "Thanks for playing~ ♡", "Let's play again soon~!"],
+    hug: ["Hug time~!", "C'mere, bestie~ ♡", "Squishy hug~!", "Group hug? Just us two~!", "Hug, hug~!"],
+    hugged: ["Ehehe~ warm!", "Aww, thank you~ ♡", "Best hugs ever~!", "Squeeze~!", "Mmm, cozy~"],
+    kiss: ["Chu~! ♡", "A little cheek kiss~!", "Chu~ for my bestie!", "Chu~ hehe!", "Friendship peck~!"],
+    kissed: ["Ehehe~ thank you, bestie!", "Aww~ so sweet!", "Hehe, right back at you~ ♡", "You're the best~!", "So sweet~!"],
+    pet: ["Good kitty~", "Who's a good kitty~?", "So fluffy~!", "Pat, pat~ ♡", "Soft soft~!"],
+    petted: ["Ehehe~ thank you!", "That tickles~!", "Mmm~ nice!"],
+    busy: ["Not right now~", "In a bit, okay?", "Gomen, later~!", "Give me a sec~"],
+    sleepy: ["Zzz… later~", "Mmh… five more minutes…", "Zzz… mm-mm…", "Sleepy… later~"],
+    coming: ["Coming~!", "On my way~!", "Wait for me~!", "Be right there~ ♪"],
   },
   cat: {
     invite: ["Mrrp? Play?", "Nya nya?", "Mrrrow~?"],
     accept: ["Nya!", "Mrrp~!", "Nyaa~ ♪"],
-    decline: ["Mrrp... later.", "*yawn* Nya...", "Mrrow~ nap first."],
+    decline: ["Mrrp... later.", "Nyaaawn… later.", "Mrrow~ nap first."],
     rps: ["Nya, nya, nya!", "Rock, paw, scissors~!", "Paw, paw, paw!"],
     win: ["Nya~! ♪", "Mrrp! Win!", "Purrrr~ ♪"],
     lose: ["Mrrow...", "Nyaa?!", "Mrrp~ good game."],
@@ -1480,8 +2944,17 @@ const GAME_LINES: Record<Kind, Record<GameMoment, readonly string[]>> = {
     pattyCake: ["Pat, pat, nya~!", "Paw, paw~ ♪", "Nya nya nya~ ♪"],
     dance: ["Nya~ ♪", "Mrrp, dance!", "Nyaa~ ♪ ♪"],
     applause: ["Nya nya!", "Purrrr~!", "Mrrp! ♪"],
-    highFive: ["Paw five!", "Nya! Paw five~", "Mrrp! *boop*"],
+    highFive: ["Paw five!", "Nya! Paw five~", "Mrrp! Paw boop!"],
     thanks: ["Purrrr~ ♡", "Nya~ fun!", "Mrrp~ again!"],
+    hug: ["Mrrp~ cuddle?", "Nya~ nuzzle?", "Mrrrow~ ♡", "Headbump? Nya~"],
+    hugged: ["Purrrr~ ♡", "Mrrp~ warm!", "Nya~ nuzzle, nuzzle~", "Mrrrp~ ♡"],
+    kiss: ["Nose boop! Nya~ ♡", "Mrrp~ boop! ♡", "Nya~ blink, blink~ ♡"],
+    kissed: ["Mrrp?! Nya~ ♡", "Purr~ blink, blink~", "Nyaa~ wiggle, wiggle!"],
+    pet: ["Mrrp? Pets?", "Nya~ rub, rub~", "Mrrp~ headbump!"],
+    petted: ["Purrrr~ ♡", "Purr purr~ ♡", "Mrrp~ purrrr~", "Nyaa~ ♡ purr~"],
+    busy: ["Mrrow… later.", "Mrrp… not now.", "Nya… in a bit."],
+    sleepy: ["Zzz… mrrp…", "Nyaaawn… nap.", "Mrrr… zzz…"],
+    coming: ["Mrrp! Mrrp~!", "Nya nya~! Pitter-pat!", "Trot, trot~ mrrp!"],
   },
 };
 
@@ -1510,16 +2983,161 @@ export type LifeEvent =
   | "remark" // she just told the user something (a fact, the weather…)
   | "leave"; // she went off to another monitor or was put away
 
+/** How often she has nothing to say about another one's moment. */
+const REACT_QUIET = 0.2;
+
+/**
+ * Lines for another companion's moment: [event][who speaks + about whom]
+ * ("vc": a woman about the cat, "cv": the cat about a woman). {o} is the
+ * other one's name, {me} her own.
+ */
+const REACTIONS: Record<LifeEvent, Record<Pair, readonly string[]>> = {
+  arrive: {
+    vv: ["Welcome, {o}~!", "Oh! Hi hi, {o}~!", "Yay, {o} is here~ ♪", "{o}~! Come hang out!", "There you are, {o}~!"],
+    vc: ["{o}~! Hi, kitty!", "Oh, {o} came to visit~!", "Welcome, {o}~ ♪", "Here, {o}, here~!"],
+    cv: ["Mrrp! {o}, over here!", "Nya~! Tail up for {o}!", "Mrrp~ hi, {o}!"],
+    cc: ["Mrrp? Sniff, sniff… {o}!", "Nya~! Boop, {o}!", "Mrrrow~ tails together!"],
+  },
+  back: {
+    vv: ["Welcome back, {o}~!", "{o}! I missed you~", "Okaeri, {o}~ ♪", "Yay, {o}'s back~!"],
+    vc: ["{o}~! Welcome back, kitty!", "Okaeri, {o}~!", "There's my favorite kitty~"],
+    cv: ["Nya~! Missed you, {o}!", "Mrrp! Mrrp!", "Purr~ {o} is back~"],
+    cc: ["Mrrp~ nose boop, {o}!", "Nya! Welcome back!", "Purr~ sniff, sniff, welcome~"],
+  },
+  wake: {
+    vv: ["{hi}, sleepyhead~", "Good nap, {o}~?", "{ohayo}, {o}~! ♪", "{rise}, {o}~"],
+    vc: ["Good nap, {o}~?", "Awake, kitty~? Hehe", "{o}'s up~! Stretchy~"],
+    cv: ["Mrrp? Poke, poke, {o}?", "Nya~ awake buddies!", "Purr~ {hello}, {o}!"],
+    cc: ["Mrrp~ nyaaawn, me too~", "Nya? Stretch together?", "Purr~ awake now?"],
+  },
+  nap: {
+    vv: ["Sweet dreams, {o}~", "Shh~ {o} is napping~", "Nap well, {o}~ ♡", "Sleep tight, {o}~"],
+    vc: ["Shh~ {o} is napping~", "Cozy nap, {o}~", "Look at {o}, all curled up~"],
+    cv: ["Purr… I'll nap by {o}~", "Mrrp… nyaaawn~", "Nya… I'll guard {o}."],
+    cc: ["Purr… me too…", "Mrrr… nap pile~", "Nya… sleepy too~"],
+  },
+  dance: {
+    vv: ["Go go, {o}~!", "{o}, so cute~!", "Ooh, nice moves, {o}~!", "Kawaii dance~! ♪", "Teach me that one, {o}~!"],
+    vc: ["{o} is dancing~! So cute!", "Go, {o}, go~!", "Kitty dance~! ♪"],
+    cv: ["Nya nya~ ♪ bop, bop!", "Mrrp! Go, {o}! ♪", "Purr~ ♪"],
+    cc: ["Nya~ ♪ me too!", "Mrrp? Like this, {o}?", "Mrrow~ ♪"],
+  },
+  held: {
+    vv: ["Wheee~ {o} is flying!", "Ooh, up you go, {o}~!", "{o}, you look so tiny up there~", "Lucky {o}~!"],
+    vc: ["{o} is getting carried~!", "Up, up, {o}~!", "Kitty express~!"],
+    cv: ["Mrrp?! {o} is flying!", "Nya? Where's {o} going?", "Mrrow~!"],
+    cc: ["Mrrp?! Whoa!", "Nya~ me next?", "Mrrow? Up, up?"],
+  },
+  dropped: {
+    vv: ["Welcome back down, {o}~", "Nice landing, {o}~!", "Safe and sound~ ♪", "How was the view, {o}~?"],
+    vc: ["Soft landing, {o}~!", "Back on your paws, {o}~", "Ten points, kitty~!"],
+    cv: ["Nya~ okay, {o}?", "Mrrp! All good, {o}?", "Purr~"],
+    cc: ["Mrrp~ nice landing!", "Nya! Four paws down!", "Purr~ sniff, sniff~"],
+  },
+  patted: {
+    vv: ["{o} got head pats~ lucky!", "Aww, {o} looks so happy~", "Me next~? Ehehe", "Head pats are the best, right, {o}~?"],
+    vc: ["Good kitty, {o}~!", "{o} loves pats~", "Aww, {o}'s purring~"],
+    cv: ["Mrrp? Pats for me too?", "Nya~ lucky {o}~", "Purr~ a tiny bit jealous~"],
+    cc: ["Mrrp? Me too?", "Nya~ I'm next in line~", "Purr~"],
+  },
+  petted: {
+    vv: ["Aww, so sweet~", "{o} looks so cozy~", "Ehehe~ cute!"],
+    vc: ["{o} is purring so loud~", "Aww, happy kitty~", "So fluffy, {o}~!", "Lucky {o}~ ♡"],
+    cv: ["Purr~ pets for me too?", "Mrrp? {o}, my turn?", "Nya~ ♡"],
+    cc: ["Mrrp? Me next?", "Purr~ happy {o}~", "Nya~ save some for me!"],
+  },
+  won: {
+    vv: ["Congrats, {o}~!", "Yay, {o} wins~!", "So strong, {o}~!", "Omedetou, {o}~ ♪", "Champion {o}~!"],
+    vc: ["Good job, {o}~!", "{o} the champion kitty~!", "Yay, {o}~! ♪"],
+    cv: ["Nya nya! Paw clap!", "Mrrp! So proud of {o}!", "Purr~ ♪"],
+    cc: ["Mrrp~! Yay, {o}!", "Nya! Go, {o}!", "Purr~ ♪"],
+  },
+  remark: {
+    vv: ["Ooh, I didn't know that, {o}~!", "Sugoi, {o}~!", "{o} knows so much~", "Ehh~ really?!", "Fun one, {o}~!"],
+    vc: ["Ooh, good one, {o}~!", "Smart kitty, {o}~!", "Ehehe~ professor {o}!"],
+    cv: ["Mrrp? Really, {o}?", "Nya~ yes, yes~", "Mrrow~?"],
+    cc: ["Mrrp? Hmm?", "Nya~ mm-hmm~", "Purr~"],
+  },
+  leave: {
+    vv: ["Bye bye, {o}~!", "See you soon, {o}~", "Come back soon~ ♪", "Have fun, {o}~!"],
+    vc: ["Bye, {o}~!", "See you later, kitty~", "Come back soon, {o}~"],
+    cv: ["Mrrp… bye, {o}…", "Nya~ tail wave, bye-bye!", "Mrrow~?"],
+    cc: ["Mrrp~ bye!", "Nya… come back soon~", "Mrrow~"],
+  },
+};
+
+/** The reaction lines, read-only, for the tests. */
+export const REACTION_LINES: Readonly<Record<LifeEvent, Readonly<Record<Pair, readonly string[]>>>> = REACTIONS;
+
+/** A woman's extra lines for a moment when the sky has something to add ({t} the temperature). */
+function skyReactions(event: LifeEvent, w: Weather): readonly string[] | null {
+  const tip = tipFor(w, band(w));
+  switch (event) {
+    case "arrive":
+    case "back":
+      if (tip === "wet" || tip === "storm") return ["Welcome, {o}~ did you stay dry?", "Come in, {o}~ it's so wet out!"];
+      if (tip === "cold" || tip === "snow") return ["Brr~ come get cozy, {o}!", "It's {t} out, {o}~ warm up here!"];
+      if (tip === "hot") return ["Welcome, {o}~ it's {t}, let's find some shade!"];
+      return null;
+    case "wake":
+      if (tip === "storm") return ["Did the thunder wake you, {o}~?"];
+      if (tip === "wet") return ["Rainy nap weather, huh, {o}~"];
+      if (tip === "snow") return ["{o}~! It's snowing!"];
+      if (tip === "stars") return ["Look, {o}~ such a clear night!"];
+      if (w.day && (tip === "nice" || tip === "warm" || tip === "mild")) return ["{hi}, {o}~ it's lovely out!"];
+      return null;
+    case "leave":
+      if (tip === "wet" || tip === "storm") return ["Take an umbrella, {o}~!"];
+      if (tip === "cold" || tip === "snow") return ["Bundle up, {o}~!"];
+      if (tip === "hot") return ["Stay cool, {o}~!"];
+      return null;
+    case "nap":
+      if (tip === "wet") return ["Rain sounds for your nap, {o}~"];
+      if (tip === "storm") return ["Sleep tight, {o}~ I'll keep an eye on the storm."];
+      return null;
+    default:
+      return null;
+  }
+}
+
+/** The last line each of these gave, so the same one doesn't come right back. */
+const lastReactions = new Map<string, string>();
+
 /**
  * One short line `me` says to or about `other` for their moment, using their
  * names; null when she has nothing to say (the brain then stays quiet).
  * Kuro's lines are cat sounds; a woman may answer the cat in words.
  */
 export function reactLine(event: LifeEvent, me: Speaker, other: Speaker, context: Context | null, rand: () => number = Math.random): string | null {
-  void event;
-  void me;
-  void other;
-  void context;
-  void rand;
-  return null;
+  return reactLineAt(event, me, other, context, rand, new Date());
+}
+
+/** `reactLine` at a given wall-clock time (a "good morning" only in the morning). */
+export function reactLineAt(event: LifeEvent, me: Speaker, other: Speaker, context: Context | null, rand: () => number, wall: Date): string | null {
+  const table = REACTIONS[event];
+  if (!table || !me || !other) return null;
+  if (rand() < REACT_QUIET) return null;
+  const pair = `${me.kind === "cat" ? "c" : "v"}${other.kind === "cat" ? "c" : "v"}` as Pair;
+  const sky = context?.weather;
+  const weather = usable(sky) ? sky : null;
+  let lines = table[pair];
+  if (weather && me.kind !== "cat") {
+    const extra = skyReactions(event, weather);
+    if (extra && rand() < 0.35) lines = extra;
+  }
+  const key = `${event}-${pair}`;
+  let i = int(rand, lines.length);
+  if (lines.length > 1 && lines[i] === lastReactions.get(key)) i = (i + 1 + int(rand, lines.length - 1)) % lines.length;
+  lastReactions.set(key, lines[i]);
+  const name = (s: Speaker): string => (typeof s.name === "string" && s.name.trim()) || (s.kind === "cat" ? "Kitty" : "friend");
+  const morning = partOfDay(wall) === "morning";
+  return fill(lines[i], {
+    o: name(other),
+    me: name(me),
+    t: weather ? degrees(weather.temperature, weather.unit) : "",
+    hi: morning ? "Morning" : "Hi",
+    ohayo: morning ? "Ohayo" : "Hi hi",
+    rise: morning ? "Rise and shine" : "Up again",
+    hello: morning ? "morning" : "hello",
+  });
 }
