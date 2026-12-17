@@ -36,7 +36,45 @@ export type Gesture =
   | "chin" // chin resting in her hands (seated: elbows on knees); standing: hand to chin, thinking
   | "tilt" // curious head tilt toward `look`, leaning in a little
   | "search" // hand above the eyes, looking into the distance toward `look`
-  | "yawn"; // a small sleepy yawn, hand over the mouth
+  | "yawn" // a small sleepy yawn, hand over the mouth
+  // Dances (0.1.60): see DANCES. Each loops whole phrases of
+  // DANCE_PHRASE_BEATS beats at DANCE_BPM, counted from gestureTime 0, so two
+  // companions who start the same dance at the same moment stay in step.
+  // Soft start (ease in over ~0.3 s); the body's usual blending covers the
+  // stop. Full body on "stand"; on "sit" and "floorSit" an upper-body version
+  // (arms, shoulders, head; legs stay put). Bodies may ignore them elsewhere.
+  | "danceStep" // side-to-side two-step, arms swinging, a clap on beats 4 and 8
+  | "danceSpin" // sways, then a full twirl on the spot (one turn per phrase), arms out
+  | "danceWave" // arm wave rippling shoulder to shoulder, hips grooving
+  | "danceHop" // bunny hops: hands up as ears, little hops forward and back
+  | "danceIdol" // idol pop: point up, heart hands, wink and sway, a cute pose on beat 8
+  | "danceRobot" // robot: stiff arm angles snapping on each beat, head ticks
+  // Games and moments with another companion (0.1.60), on "stand". `look` is
+  // the partner's head and `facing` turns her toward them. They loop or hold
+  // until the brain stops them.
+  | "pattyCake" // pat-a-cake at DANCE_BPM: beat 1 own clap, beat 2 both palms forward toward the partner,
+  //              beat 3 own clap, beat 4 right palm across, beat 5 own clap, beat 6 left palm across,
+  //              beat 7 own clap, beat 8 both palms; loops
+  | "rps" // rock-paper-scissors: fist pumps at 0, 0.45, 0.9 s, the hand in `variant` shown at RPS_REVEAL and held
+  | "highFive" // one hand up toward `look`, the slap at HIGH_FIVE_SLAP s, a happy bounce back, done by 1.4 s
+  | "clap" // applauding, small and quick in front of the chest, big smile; loops
+  | "listen"; // attentive while the other one talks: hands together, small nods now and then; loops
+
+/** The dances, in menu order. Every body draws all of them. */
+export const DANCES = ["danceStep", "danceSpin", "danceWave", "danceHop", "danceIdol", "danceRobot"] as const;
+export type Dance = (typeof DANCES)[number];
+/** The tempo every dance and pat-a-cake keeps, in beats a minute. */
+export const DANCE_BPM = 116;
+/** Dances loop phrases of this many beats. */
+export const DANCE_PHRASE_BEATS = 8;
+/** Seconds into "rps" when the hand (`variant`) is shown. */
+export const RPS_REVEAL = 1.35;
+/** Seconds into "highFive" when the hands meet. */
+export const HIGH_FIVE_SLAP = 0.6;
+/** Rock-paper-scissors hands, for `Motion.variant` while the gesture is "rps". */
+export const RPS_ROCK = 0;
+export const RPS_PAPER = 1;
+export const RPS_SCISSORS = 2;
 
 export type Mood = "neutral" | "happy" | "surprised" | "angry" | "sleepy" | "relaxed" | "sad";
 
@@ -62,6 +100,8 @@ export interface Motion {
   gesture: Gesture;
   /** Seconds since the gesture started, for its own timing. */
   gestureTime: number;
+  /** The gesture's variant: the hand for "rps" (RPS_ROCK, RPS_PAPER, RPS_SCISSORS); 0 otherwise. */
+  variant: number;
   mood: Mood;
   /** Eyes closed regardless of mood (sleeping). */
   eyesClosed: boolean;
@@ -80,6 +120,7 @@ export function restingMotion(): Motion {
     look: null,
     gesture: "none",
     gestureTime: 0,
+    variant: 0,
     mood: "neutral",
     eyesClosed: false,
     time: 0,

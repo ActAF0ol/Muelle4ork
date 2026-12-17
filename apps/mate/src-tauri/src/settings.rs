@@ -20,6 +20,12 @@ pub struct CompanionSettings {
     activity: f64,
     /// 0 stays put … 1 roams every monitor.
     travel: f64,
+    talk: bool,
+    /// 0 now and then … 1 chatty.
+    chattiness: f64,
+    app_aware: bool,
+    social: bool,
+    avoid_typing: bool,
 }
 
 pub fn frame_rate(config: &Config) -> u32 {
@@ -43,6 +49,11 @@ pub fn settings_of(config: &Config) -> CompanionSettings {
         opacity: share(config.companion_opacity),
         activity: share(config.companion_activity),
         travel: share(config.companion_travel),
+        talk: config.companion_talk,
+        chattiness: share(config.companion_chattiness),
+        app_aware: config.companion_app_aware,
+        social: config.companion_social,
+        avoid_typing: config.companion_avoid_typing,
     }
 }
 
@@ -66,6 +77,11 @@ mod tests {
                 "opacity": 0.6,
                 "activity": 0.5,
                 "travel": 0.3,
+                "talk": true,
+                "chattiness": 0.35,
+                "appAware": true,
+                "social": true,
+                "avoidTyping": true,
             })
         );
     }

@@ -137,6 +137,12 @@ export class Effects {
     this.moveBubble(at);
   }
 
+  /** The bubble's size in CSS pixels while one shows (so the window can make room), else null. */
+  bubbleSize(): { width: number; height: number } | null {
+    if (!this.bubbleEl) return null;
+    return { width: this.bubbleEl.offsetWidth, height: this.bubbleEl.offsetHeight };
+  }
+
   moveBubble(at: Point): void {
     if (!this.bubbleEl) return;
     this.bubbleEl.style.left = `${at.x}px`;

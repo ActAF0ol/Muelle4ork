@@ -30,6 +30,7 @@ m.crouch = Number(q.get("crouch") ?? 0);
 m.airLift = Number(q.get("lift") ?? 0);
 m.swing = Number(q.get("swing") ?? 0);
 m.eyesClosed = q.get("closed") === "1";
+m.variant = Number(q.get("variant") ?? 0);
 const lx = q.get("lx");
 if (lx) m.look = { x: Number(lx), y: Number(q.get("ly") ?? 200) };
 const settle = Number(q.get("t") ?? 3);

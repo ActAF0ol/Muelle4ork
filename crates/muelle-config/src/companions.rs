@@ -22,6 +22,10 @@ pub const COMPANION_ACTIVITY_DEFAULT: u8 = 50;
 /// roams.
 pub const COMPANION_TRAVEL_RANGE: (u8, u8) = (0, 100);
 pub const COMPANION_TRAVEL_DEFAULT: u8 = 30;
+/// How often they talk to the user while `companion_talk` is on, in percent:
+/// 0 now and then … 100 chatty.
+pub const COMPANION_CHATTINESS_RANGE: (u8, u8) = (0, 100);
+pub const COMPANION_CHATTINESS_DEFAULT: u8 = 35;
 /// How many companions can be out at once.
 pub const COMPANIONS_AT_ONCE: usize = 4;
 /// How many alarms can be kept.

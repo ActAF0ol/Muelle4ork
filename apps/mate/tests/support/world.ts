@@ -253,6 +253,8 @@ export class FakeDesktop implements Desktop {
   save(place: SavedPlace): void {
     this.saves.push(place);
   }
+  status(): void {}
+  social(): void {}
   on<K extends keyof DesktopEvents>(event: K, handler: DesktopEvents[K]): void {
     ((this.handlers[event] ??= []) as DesktopEvents[K][]).push(handler);
     const state = this.latest[event];

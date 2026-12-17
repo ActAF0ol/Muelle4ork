@@ -1,7 +1,7 @@
 // What a companion knows about the desktop, and how it moves its window.
 // All coordinates are physical screen pixels.
 
-import type { Point } from "./types";
+import type { Dance, Point } from "./types";
 
 export interface Rect {
   left: number;
@@ -49,6 +49,16 @@ export interface CompanionSettings {
   activity: number;
   /** How often she wanders to another monitor: 0 stays on her own … 1 roams them all. */
   travel: number;
+  /** She talks to the user now and then: facts, the weather, the time, what they are up to (0.1.60). */
+  talk: boolean;
+  /** How often she talks while `talk` is on: 0 now and then (~20 min) … 1 chatty (~3 min). */
+  chattiness: number;
+  /** She may comment on the kind of app in front (from its program name only; nothing leaves the PC). */
+  appAware: boolean;
+  /** Companions out together play, dance and chat with each other. */
+  social: boolean;
+  /** She keeps clear of where the user is typing, and walks away if she is in the way. */
+  avoidTyping: boolean;
 }
 
 export const DEFAULT_SETTINGS: CompanionSettings = {
@@ -62,7 +72,105 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
   opacity: 0.6,
   activity: 0.5,
   travel: 0.3,
+  talk: true,
+  chattiness: 0.35,
+  appAware: true,
+  social: true,
+  avoidTyping: true,
 };
+
+/** A menu command for one companion. */
+export type Command = "tuck" | "return" | "nap" | "wake" | "time" | "chat" | "play" | "dance" | `dance:${Dance}`;
+
+/** What a companion tells the others about herself through `Desktop.status`. */
+export interface PeerStatus {
+  /** Her feet, screen pixels. */
+  x: number;
+  y: number;
+  /** Her height on screen (soles to the top of the head), screen pixels. */
+  height: number;
+  /** The index of the screen she is on (in `Surfaces.screens`). */
+  screen: number;
+  /** What she stands on: the floor of her screen, a window's top edge, or nothing (air, held, tucked, hidden). */
+  on: "floor" | "ledge" | "none";
+  /** The window whose top edge she stands on when `on` is "ledge", else 0. */
+  window: number;
+  /** Free to be asked to play: awake, on screen, on her feet, not held, not busy with anyone or anything. */
+  free: boolean;
+  /** Body turn, as `Motion.facing`. */
+  facing: number;
+}
+
+/** Another companion out, as the mate process relays her status. */
+export interface Peer extends PeerStatus {
+  /** Her window's index (`MateInit.index`): the address for `Desktop.social`. */
+  index: number;
+  kind: "vrm" | "cat";
+  name: string;
+}
+
+/**
+ * A message between two companions. The mate process only relays it (an
+ * object with string `kind` and `id`, at most 4 KiB as JSON); the brain owns
+ * what the kinds mean (see social.ts).
+ */
+export interface SocialMessage {
+  kind: string;
+  id: string;
+  [field: string]: unknown;
+}
+
+/** Keyboard activity, inferred without reading a single key. */
+export interface Typing {
+  /** Typing now: input without the pointer moving within the last ~4 s. */
+  active: boolean;
+  /**
+   * Where the typing happens, screen pixels: a band around the text caret
+   * when the app shows one (clamped to its window), else the focused
+   * window's frame; null when unknown or when `active` is false.
+   */
+  zone: Rect | null;
+}
+
+/** The kind of app in front, from its program's name only (never titles or contents). */
+export type AppKind =
+  | "code"
+  | "terminal"
+  | "browser"
+  | "writing"
+  | "spreadsheet"
+  | "slides"
+  | "email"
+  | "chat"
+  | "meeting"
+  | "music"
+  | "video"
+  | "design"
+  | "game"
+  | "files"
+  | "notes";
+
+/** The weather as the Dock last fetched it (the companions never go online). */
+export interface Weather {
+  temperature: number;
+  unit: "C" | "F";
+  condition: "clear" | "partly" | "cloudy" | "fog" | "drizzle" | "rain" | "snow" | "storm";
+  /** Daytime at the place. */
+  day: boolean;
+  /** Today's high and low in `unit`, when known. */
+  high: number | null;
+  low: number | null;
+}
+
+/** What she may talk about, sent on change. */
+export interface Context {
+  /** The app in front; null for other apps, when unknown or while `appAware` is off. */
+  app: AppKind | null;
+  /** null while the Dock's weather is off, or its last update is over 3 hours old. */
+  weather: Weather | null;
+  /** null on PCs without a battery. */
+  battery: { percent: number; charging: boolean } | null;
+}
 
 export interface Alarm {
   label: string;
@@ -89,7 +197,15 @@ export interface DesktopEvents {
   alarm: (alarm: Alarm) => void;
   settings: (settings: CompanionSettings) => void;
   /** A menu choice for this companion. */
-  command: (name: "tuck" | "return" | "nap" | "wake" | "time") => void;
+  command: (name: Command) => void;
+  /** The other companions out (not this one), on any change of theirs; [] when she is alone. */
+  peers: (peers: Peer[]) => void;
+  /** A message from the companion whose index is `from`. */
+  social: (from: number, message: SocialMessage) => void;
+  /** Typing started, stopped or moved (only while `avoidTyping` is on; otherwise never active). */
+  typing: (typing: Typing) => void;
+  /** The app in front, the weather or the battery changed. */
+  context: (context: Context) => void;
 }
 
 /** One character to show, as the mate process chose it for this window. */
@@ -122,5 +238,9 @@ export interface Desktop {
   /** Opens this companion's menu at a screen point. */
   menu(at: Point): void;
   save(place: SavedPlace): void;
+  /** Tells the other companions where she is and whether she is free (on change, at most ~4 a second). */
+  status(status: PeerStatus): void;
+  /** Sends a message to the companion whose index is `to`. */
+  social(to: number, message: SocialMessage): void;
   on<K extends keyof DesktopEvents>(event: K, handler: DesktopEvents[K]): void;
 }

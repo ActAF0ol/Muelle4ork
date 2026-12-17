@@ -4,11 +4,25 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { DEFAULT_SETTINGS } from "./desktop";
-import type { Alarm, CompanionSettings, Desktop, DesktopEvents, Ledge, MateInit, SavedPlace, Surfaces } from "./desktop";
+import type {
+  Alarm,
+  Command,
+  CompanionSettings,
+  Context,
+  Desktop,
+  DesktopEvents,
+  Ledge,
+  MateInit,
+  Peer,
+  PeerStatus,
+  SavedPlace,
+  SocialMessage,
+  Surfaces,
+  Typing,
+} from "./desktop";
 import type { Point } from "./types";
 
 type EventName = keyof DesktopEvents;
-type Command = Parameters<DesktopEvents["command"]>[0];
 
 /** What each event carries over the wire (`mate://<name>`). */
 interface Payloads {
@@ -21,13 +35,39 @@ interface Payloads {
   /** Read through `settingsFrom`: an older process may leave fields out. */
   settings: Partial<CompanionSettings>;
   command: Command;
+  peers: Peer[];
+  social: { from: number; message: SocialMessage };
+  typing: Typing;
+  context: Context;
 }
 
-const EVENTS: readonly EventName[] = ["cursor", "idle", "ledge", "fullscreen", "maximized", "alarm", "settings", "command"];
+const EVENTS: readonly EventName[] = [
+  "cursor",
+  "idle",
+  "ledge",
+  "fullscreen",
+  "maximized",
+  "alarm",
+  "settings",
+  "command",
+  "peers",
+  "social",
+  "typing",
+  "context",
+];
 /** States: a handler added late gets the latest one at once. */
-const STATES: ReadonlySet<EventName> = new Set<EventName>(["cursor", "idle", "fullscreen", "maximized", "settings"]);
+const STATES: ReadonlySet<EventName> = new Set<EventName>([
+  "cursor",
+  "idle",
+  "fullscreen",
+  "maximized",
+  "settings",
+  "peers",
+  "typing",
+  "context",
+]);
 /** Moments: kept until the first handler for them is added. */
-const MOMENTS: ReadonlySet<EventName> = new Set<EventName>(["alarm", "command"]);
+const MOMENTS: ReadonlySet<EventName> = new Set<EventName>(["alarm", "command", "social"]);
 
 type Handlers = { [K in EventName]: DesktopEvents[K][] };
 
@@ -35,6 +75,9 @@ function call<K extends EventName>(name: K, handler: DesktopEvents[K], payload: 
   if (name === "cursor") {
     const p = payload as Payloads["cursor"];
     (handler as DesktopEvents["cursor"])({ x: p.x, y: p.y }, p.buttons);
+  } else if (name === "social") {
+    const p = payload as Payloads["social"];
+    (handler as DesktopEvents["social"])(p.from, p.message);
   } else {
     (handler as (value: Payloads[K]) => void)(payload);
   }
@@ -65,6 +108,11 @@ export function settingsFrom(sent: Partial<CompanionSettings> | null | undefined
     opacity: within(s.opacity, d.opacity, 0.2, 0.9),
     activity: within(s.activity, d.activity, 0, 1),
     travel: within(s.travel, d.travel, 0, 1),
+    talk: flag(s.talk, d.talk),
+    chattiness: within(s.chattiness, d.chattiness, 0, 1),
+    appAware: flag(s.appAware, d.appAware),
+    social: flag(s.social, d.social),
+    avoidTyping: flag(s.avoidTyping, d.avoidTyping),
   };
 }
 
@@ -89,6 +137,10 @@ export async function connect(): Promise<{
     alarm: [],
     settings: [],
     command: [],
+    peers: [],
+    social: [],
+    typing: [],
+    context: [],
   };
   const latest = new Map<EventName, unknown>();
   const waiting = new Map<EventName, unknown[]>();
@@ -130,6 +182,12 @@ export async function connect(): Promise<{
     },
     save(place: SavedPlace) {
       send("save", { place });
+    },
+    status(status: PeerStatus) {
+      send("status", { status });
+    },
+    social(to: number, message: SocialMessage) {
+      send("social", { to, message });
     },
     on(name, handler) {
       (handlers[name] as (typeof handler)[]).push(handler);

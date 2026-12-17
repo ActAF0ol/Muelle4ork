@@ -313,6 +313,19 @@ pub struct Config {
     /// 60 frames a second instead of 30, for smoother motion at a little more
     /// GPU.
     pub companion_smooth: bool,
+    /// They talk to the user now and then: facts, the weather, the time, what
+    /// the user is up to. On by default.
+    pub companion_talk: bool,
+    /// How often they talk while `companion_talk` is on, in percent
+    /// (`COMPANION_CHATTINESS_RANGE`): 0 now and then … 100 chatty.
+    pub companion_chattiness: u8,
+    /// They may comment on the kind of app in front, from its program name
+    /// only (never window titles or contents; nothing leaves the PC).
+    pub companion_app_aware: bool,
+    /// Companions out together play, dance and chat with each other.
+    pub companion_social: bool,
+    /// They keep clear of where the user is typing (keys are never read).
+    pub companion_avoid_typing: bool,
     /// Alarms a companion announces (`COMPANION_ALARMS_MAX`).
     pub companion_alarms: Vec<CompanionAlarm>,
     /// Settings asks GitHub Releases for a newer version when it opens. The
@@ -799,6 +812,9 @@ impl Config {
         self.companion_travel = self
             .companion_travel
             .clamp(COMPANION_TRAVEL_RANGE.0, COMPANION_TRAVEL_RANGE.1);
+        self.companion_chattiness = self
+            .companion_chattiness
+            .clamp(COMPANION_CHATTINESS_RANGE.0, COMPANION_CHATTINESS_RANGE.1);
         self.companion_alarms = companion_alarms(self.companion_alarms);
         self.camera_console = self.camera_console.as_deref().and_then(camera_console);
         self.camera_certificate = self
@@ -945,6 +961,11 @@ impl Default for Config {
             companion_activity: COMPANION_ACTIVITY_DEFAULT,
             companion_travel: COMPANION_TRAVEL_DEFAULT,
             companion_smooth: false,
+            companion_talk: true,
+            companion_chattiness: COMPANION_CHATTINESS_DEFAULT,
+            companion_app_aware: true,
+            companion_social: true,
+            companion_avoid_typing: true,
             companion_alarms: Vec::new(),
             check_updates: false,
             auto_update: false,

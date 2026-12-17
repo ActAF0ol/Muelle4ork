@@ -284,6 +284,8 @@ class FakeDesktop implements Desktop {
   }
   menu(): void {}
   save(): void {}
+  status(): void {}
+  social(): void {}
   on<K extends keyof DesktopEvents>(event: K, handler: DesktopEvents[K]): void {
     ((this.handlers[event] ??= []) as DesktopEvents[K][]).push(handler);
   }

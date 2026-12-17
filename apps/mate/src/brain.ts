@@ -3,7 +3,7 @@
 // grip while held), and the window is placed around it every frame.
 
 import { restingMotion, type Body, type Gesture, type Motion, type Mood, type Point } from "./types";
-import type { CompanionSettings, Desktop, Ledge, Screen, Surfaces } from "./desktop";
+import type { Command, CompanionSettings, Desktop, Ledge, Screen, Surfaces } from "./desktop";
 import type { Effects } from "./fx";
 
 /** The part of a window's top edge she can use (visible, on a screen, not at its very top). */
@@ -982,13 +982,13 @@ export class Brain {
     else if (s.tuckWhenMaximized && !before.tuckWhenMaximized && this.maximized && this.mode !== "hidden") this.tuckAway("maximized");
   }
 
-  private onCommand(name: "tuck" | "return" | "nap" | "wake" | "time"): void {
+  private onCommand(name: Command): void {
     if (this.mode === "hidden") return;
     if (name === "tuck") this.tuckAway("asked");
     else if (name === "return") this.comeBack();
     else if (name === "nap") this.napNow(true);
     else if (name === "wake") this.wake();
-    else this.tellTime();
+    else if (name === "time") this.tellTime();
   }
 
   private onAlarm(label: string): void {
