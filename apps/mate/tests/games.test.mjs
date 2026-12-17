@@ -608,3 +608,23 @@ test("an idle stroll never ends on top of another one standing there", async () 
   assert.ok(ends >= 3, `only ${ends} strolls`);
   g.assertClean();
 });
+
+test("a third one standing in the dancers' space never strolls across them: out on her own side", async () => {
+  const g = await group(["vrm", "vrm", "vrm"], { places: [{ screen: 0, across: 0.38 }, { screen: 0, across: 0.5 }, { screen: 0, across: 0.6 }], settings: { activity: 0.2 } });
+  const { a, b, c } = g;
+  assert.ok(a.brain.inviteTo(a.brain.peer(1), "dance", true));
+  // Told of their dance while she stands in their space, she means to stroll off to the far side.
+  await g.until(() => c.in.keepOut.until > 0, 10, "told of their dance");
+  const hi = c.in.keepOut.x1;
+  assert.ok(c.pos.x > hi && c.mode === "idle", "in their space, on the right");
+  c.in.plan = [{ kind: "walk", x: 200 }];
+  c.in.ideaIn = 0;
+  await g.until(
+    () => !a.in.social.session,
+    30,
+    "the dance's end",
+    () => assert.ok(c.pos.x > hi, `walked across them at ${c.pos.x.toFixed(0)}`),
+  );
+  assert.ok(c.pos.x > hi + 0.6 * c.H, `out of their way on her own side (${c.pos.x.toFixed(0)})`);
+  g.assertClean();
+});

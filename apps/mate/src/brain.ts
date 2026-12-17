@@ -3458,12 +3458,12 @@ export class Brain {
     if (!s || (m !== "idle" && m !== "sit" && m !== "rest") || this.plan.length || !this.inTheirWay(this.pos.x, s.top)) return;
     const k = this.keepOut;
     const pad = (BODY_HALF + 0.45) * this.H;
-    const left = k.x0 - pad;
-    const right = k.x1 + pad;
-    const okL = left >= s.left;
-    const okR = right <= s.right;
-    if (!okL && !okR) return;
-    const x = okL && (!okR || this.pos.x - left <= right - this.pos.x) ? left : right;
+    const mid = (k.x0 + k.x1) / 2;
+    // Out on her own side of them, never across them; right in the middle, to the side with more room.
+    const side = Math.abs(this.pos.x - mid) > this.H * 0.05 ? Math.sign(this.pos.x - mid) : s.right - k.x1 >= k.x0 - s.left ? 1 : -1;
+    const x = side < 0 ? Math.max(k.x0 - pad, s.left) : Math.min(k.x1 + pad, s.right);
+    // No room to speak of on her side: she stays put.
+    if (Math.abs(x - this.pos.x) < this.H * 0.2) return;
     this.plan = [{ kind: "walk", x }];
     this.enter("idle");
     this.ideaIn = 0;
@@ -3780,11 +3780,12 @@ export class Brain {
     if (this.wall >= this.keepOut.until || this.engaged()) return false;
     if (step.kind === "walk") {
       const s = this.support;
-      // Stepping out of their way is always fine.
-      if (step.free || !s || this.inTheirWay(this.pos.x, s.top)) return false;
-      if (this.inTheirWay(step.x, s.top)) return true;
+      if (step.free || !s) return false;
       const k = this.keepOut;
-      return Math.abs(s.top - k.y) <= 2 && Math.min(this.pos.x, step.x) < k.x0 && Math.max(this.pos.x, step.x) > k.x1;
+      // Right across the two of them: never, even from where she stands in their way.
+      if (Math.abs(s.top - k.y) <= 2 && Math.min(this.pos.x, step.x) < k.x0 && Math.max(this.pos.x, step.x) > k.x1) return true;
+      // Into their space from outside it (stepping about in it, or out of it, is fine).
+      return this.inTheirWay(step.x, s.top) && !this.inTheirWay(this.pos.x, s.top);
     }
     if (step.kind === "jump") return !step.free && this.inTheirWay(step.to.x, step.to.y);
     return false;
