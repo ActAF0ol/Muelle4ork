@@ -1490,3 +1490,36 @@ export function gameLine(moment: GameMoment, kind: Kind, rand: () => number = Ma
   const lines = GAME_LINES[kind === "cat" ? "cat" : "vrm"][moment] ?? GAME_LINES.vrm.thanks;
   return lines[int(rand, lines.length)];
 }
+
+// ------------------------------------------------------------------ life together (0.1.61)
+// STUB signatures are FIXED (the brain and life.ts code against them); the
+// Talk agent fills in the lines.
+
+/** Another companion's moment that one nearby may say something about. */
+export type LifeEvent =
+  | "arrive" // she came out, or over from another monitor
+  | "back" // she came back from being tucked away
+  | "wake" // she woke up
+  | "nap" // she lay down for a nap
+  | "dance" // she started dancing on her own
+  | "held" // the user picked her up
+  | "dropped" // the user put her down
+  | "patted" // the user patted her head
+  | "petted" // (the cat) was petted by a woman
+  | "won" // she won a game
+  | "remark" // she just told the user something (a fact, the weather…)
+  | "leave"; // she went off to another monitor or was put away
+
+/**
+ * One short line `me` says to or about `other` for their moment, using their
+ * names; null when she has nothing to say (the brain then stays quiet).
+ * Kuro's lines are cat sounds; a woman may answer the cat in words.
+ */
+export function reactLine(event: LifeEvent, me: Speaker, other: Speaker, context: Context | null, rand: () => number = Math.random): string | null {
+  void event;
+  void me;
+  void other;
+  void context;
+  void rand;
+  return null;
+}

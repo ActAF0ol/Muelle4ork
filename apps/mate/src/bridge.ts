@@ -112,6 +112,7 @@ export function settingsFrom(sent: Partial<CompanionSettings> | null | undefined
     chattiness: within(s.chattiness, d.chattiness, 0, 1),
     appAware: flag(s.appAware, d.appAware),
     social: flag(s.social, d.social),
+    playAmount: within(s.playAmount, d.playAmount, 0, 1),
     avoidTyping: flag(s.avoidTyping, d.avoidTyping),
   };
 }
@@ -185,6 +186,9 @@ export async function connect(): Promise<{
     },
     status(status: PeerStatus) {
       send("status", { status });
+    },
+    raise() {
+      send("raise", {});
     },
     social(to: number, message: SocialMessage) {
       send("social", { to, message });

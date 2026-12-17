@@ -1,7 +1,7 @@
 // What a companion knows about the desktop, and how it moves its window.
 // All coordinates are physical screen pixels.
 
-import type { Dance, Point } from "./types";
+import type { Dance, Game, Point } from "./types";
 
 export interface Rect {
   left: number;
@@ -51,12 +51,14 @@ export interface CompanionSettings {
   travel: number;
   /** She talks to the user now and then: facts, the weather, the time, what they are up to (0.1.60). */
   talk: boolean;
-  /** How often she talks while `talk` is on: 0 now and then (~20 min) … 1 chatty (~3 min). */
+  /** How often she talks while `talk` is on: 0 now and then (~20 min) … 1 chatty (almost non-stop, from 0.1.61). */
   chattiness: number;
   /** She may comment on the kind of app in front (from its program name only; nothing leaves the PC). */
   appAware: boolean;
   /** Companions out together play, dance and chat with each other. */
   social: boolean;
+  /** How often they play together while `social` is on: 0 once in a while … 1 all the time (0.1.61). */
+  playAmount: number;
   /** She keeps clear of where the user is typing, and walks away if she is in the way. */
   avoidTyping: boolean;
 }
@@ -76,11 +78,29 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
   chattiness: 0.35,
   appAware: true,
   social: true,
+  playAmount: 0.5,
   avoidTyping: true,
 };
 
 /** A menu command for one companion. */
-export type Command = "tuck" | "return" | "nap" | "wake" | "time" | "chat" | "play" | "dance" | `dance:${Dance}`;
+/**
+ * A menu choice. "play" plays with anyone free; `play:<index>` with that
+ * companion (her init index), any game they can; `play:<index>:<game>` that
+ * game (one of PAIR_GAMES for the pair). The partner may be on another
+ * monitor: one of them goes over.
+ */
+export type Command =
+  | "tuck"
+  | "return"
+  | "nap"
+  | "wake"
+  | "time"
+  | "chat"
+  | "play"
+  | `play:${number}`
+  | `play:${number}:${Game}`
+  | "dance"
+  | `dance:${Dance}`;
 
 /** What a companion tells the others about herself through `Desktop.status`. */
 export interface PeerStatus {
@@ -240,6 +260,12 @@ export interface Desktop {
   save(place: SavedPlace): void;
   /** Tells the other companions where she is and whether she is free (on change, at most ~4 a second). */
   status(status: PeerStatus): void;
+  /**
+   * Puts her window in front of the other companions' (still behind the
+   * user's windows' rules as before; never takes the focus). For a hug, a
+   * kiss or petting the cat: whoever must be drawn in front asks (0.1.61).
+   */
+  raise(): void;
   /** Sends a message to the companion whose index is `to`. */
   social(to: number, message: SocialMessage): void;
   on<K extends keyof DesktopEvents>(event: K, handler: DesktopEvents[K]): void;

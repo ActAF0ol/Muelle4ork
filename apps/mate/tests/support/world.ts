@@ -348,6 +348,11 @@ export class FakeDesktop implements Desktop {
     this.outbox.push({ to, message });
     this.sentMessages.push({ to, message });
   }
+  /** When she last asked to be drawn in front (clock seconds), -1 never. */
+  raisedAt = -1;
+  raise(): void {
+    this.raisedAt = this.clock();
+  }
   get lastStatus(): (PeerStatus & { t: number }) | undefined {
     return this.statuses[this.statuses.length - 1];
   }

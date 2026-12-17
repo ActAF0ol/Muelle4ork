@@ -293,6 +293,7 @@ type Handlers = { [K in keyof DesktopEvents]?: DesktopEvents[K][] };
 
 /** Messages sent this frame, delivered after every companion has thought (as the mate process relays them). */
 const outbox: { from: number; to: number; message: SocialMessage }[] = [];
+let raiseCount = 0;
 let statusNews = false;
 
 class FakeDesktop implements Desktop {
@@ -330,6 +331,11 @@ class FakeDesktop implements Desktop {
   }
   social(to: number, message: SocialMessage): void {
     outbox.push({ from: this.index, to, message });
+  }
+  /** Who is drawn in front: the last to ask (the harness stacks its stages by this). */
+  raised = 0;
+  raise(): void {
+    this.raised = ++raiseCount;
   }
   on<K extends keyof DesktopEvents>(event: K, handler: DesktopEvents[K]): void {
     ((this.handlers[event] ??= []) as DesktopEvents[K][]).push(handler);

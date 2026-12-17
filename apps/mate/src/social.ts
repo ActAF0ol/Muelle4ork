@@ -20,11 +20,13 @@ import {
   DANCE_PHRASE_BEATS,
   RPS_REVEAL,
   type Dance,
+  type Game,
   type Gesture,
   type Mood,
 } from "./types";
 
-export type GameKind = "pattyCake" | "rps" | "dance" | "chat" | "highFive";
+/** The games (types.ts GAMES); hug, kiss and pet from 0.1.61. */
+export type GameKind = Game;
 
 /** Seconds of one dance (or pat-a-cake) phrase. */
 export const PHRASE_SECONDS = (DANCE_PHRASE_BEATS * 60) / DANCE_BPM;
@@ -157,6 +159,10 @@ const GESTURES: Record<Gesture, true> = {
   highFive: true,
   clap: true,
   listen: true,
+  embrace: true,
+  cheekKiss: true,
+  petCat: true,
+  purr: true,
 };
 const MOODS: Record<Mood, true> = { neutral: true, happy: true, surprised: true, angry: true, sleepy: true, relaxed: true, sad: true };
 const MOMENTS: Record<GameMoment, true> = {
@@ -173,7 +179,7 @@ const MOMENTS: Record<GameMoment, true> = {
   highFive: true,
   thanks: true,
 };
-const GAMES: Record<GameKind, true> = { pattyCake: true, rps: true, dance: true, chat: true, highFive: true };
+const GAMES: Record<GameKind, true> = { pattyCake: true, rps: true, dance: true, chat: true, highFive: true, hug: true, kiss: true, pet: true };
 
 const own = (table: object, key: unknown): boolean => typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key);
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);

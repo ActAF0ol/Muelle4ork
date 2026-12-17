@@ -324,6 +324,10 @@ pub struct Config {
     pub companion_app_aware: bool,
     /// Companions out together play, dance and chat with each other.
     pub companion_social: bool,
+    /// How often they play together while `companion_social` is on, in
+    /// percent (`COMPANION_PLAY_AMOUNT_RANGE`): 0 once in a while … 100 all
+    /// the time.
+    pub companion_play_amount: u8,
     /// They keep clear of where the user is typing (keys are never read).
     pub companion_avoid_typing: bool,
     /// Alarms a companion announces (`COMPANION_ALARMS_MAX`).
@@ -815,6 +819,9 @@ impl Config {
         self.companion_chattiness = self
             .companion_chattiness
             .clamp(COMPANION_CHATTINESS_RANGE.0, COMPANION_CHATTINESS_RANGE.1);
+        self.companion_play_amount = self
+            .companion_play_amount
+            .clamp(COMPANION_PLAY_AMOUNT_RANGE.0, COMPANION_PLAY_AMOUNT_RANGE.1);
         self.companion_alarms = companion_alarms(self.companion_alarms);
         self.camera_console = self.camera_console.as_deref().and_then(camera_console);
         self.camera_certificate = self
@@ -965,6 +972,7 @@ impl Default for Config {
             companion_chattiness: COMPANION_CHATTINESS_DEFAULT,
             companion_app_aware: true,
             companion_social: true,
+            companion_play_amount: COMPANION_PLAY_AMOUNT_DEFAULT,
             companion_avoid_typing: true,
             companion_alarms: Vec::new(),
             check_updates: false,

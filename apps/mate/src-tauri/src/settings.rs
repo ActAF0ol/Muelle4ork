@@ -25,6 +25,8 @@ pub struct CompanionSettings {
     chattiness: f64,
     app_aware: bool,
     social: bool,
+    /// 0 once in a while … 1 all the time.
+    play_amount: f64,
     avoid_typing: bool,
 }
 
@@ -53,6 +55,7 @@ pub fn settings_of(config: &Config) -> CompanionSettings {
         chattiness: share(config.companion_chattiness),
         app_aware: config.companion_app_aware,
         social: config.companion_social,
+        play_amount: share(config.companion_play_amount),
         avoid_typing: config.companion_avoid_typing,
     }
 }
@@ -81,6 +84,7 @@ mod tests {
                 "chattiness": 0.35,
                 "appAware": true,
                 "social": true,
+                "playAmount": 0.5,
                 "avoidTyping": true,
             })
         );
