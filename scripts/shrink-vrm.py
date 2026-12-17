@@ -1,6 +1,6 @@
 """Rebuild a .vrm (GLB) with its textures scaled down to at most MAX px.
 Geometry, materials, bones, expressions and physics are copied byte for byte;
-only image data changes. Usage: shrinkvrm.py in.vrm out.vrm MAX THUMB_MAX"""
+only image data changes. Usage: scripts/shrink-vrm.py in.vrm out.vrm MAX THUMB_MAX"""
 import io, json, struct, sys
 from PIL import Image
 
@@ -40,7 +40,13 @@ for bv, i in image_views.items():
     s = limit / max(im.size); size = (max(1, round(im.size[0] * s)), max(1, round(im.size[1] * s)))
     fmt = im.format
     if im.mode == 'P': im = im.convert('RGBA')
-    im = im.resize(size, Image.LANCZOS)
+    if im.mode in ('RGBA', 'LA'):
+        # Each channel on its own (straight alpha), as the app's loader does
+        # with premultiplyAlpha "none". Pillow would premultiply and turn the
+        # colour under transparent texels black, which darkens cut-out edges.
+        im = Image.merge(im.mode, [c.resize(size, Image.LANCZOS) for c in im.split()])
+    else:
+        im = im.resize(size, Image.LANCZOS)
     out = io.BytesIO()
     if fmt == 'JPEG': im.convert('RGB').save(out, 'JPEG', quality=92)
     else: im.save(out, 'PNG', optimize=True)
