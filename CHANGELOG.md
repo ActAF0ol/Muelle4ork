@@ -6,6 +6,27 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.58]
+
+### English
+
+- The installer is about half the size: about 25 MB instead of 45 MB, so it
+  downloads quicker.
+- The three 3D characters now store their large textures at 1024 pixels, the
+  size Muelle already showed them at, so they look exactly the same. Their
+  shapes, materials, bones, expressions and hair physics are unchanged. Plu's
+  textures are resized with the creator's permission.
+
+### Español
+
+- El instalador pesa la mitad: unos 25 MB en vez de 45 MB, así que se
+  descarga más rápido.
+- Los tres personajes en 3D ahora guardan sus texturas grandes a 1024
+  píxeles, el tamaño al que Muelle ya los mostraba, así que se ven
+  exactamente igual. Sus formas, materiales, huesos, expresiones y la física
+  del pelo no cambian. Las texturas de Plu se redimensionan con permiso de su
+  creador.
+
 ## [0.1.57]
 
 ### English

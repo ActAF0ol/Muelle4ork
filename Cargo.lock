@@ -2292,7 +2292,7 @@ dependencies = [
 
 [[package]]
 name = "muelle"
-version = "0.1.57"
+version = "0.1.58"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2317,7 +2317,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-config"
-version = "0.1.57"
+version = "0.1.58"
 dependencies = [
  "serde",
  "serde_json",
@@ -2326,11 +2326,11 @@ dependencies = [
 
 [[package]]
 name = "muelle-core"
-version = "0.1.57"
+version = "0.1.58"
 
 [[package]]
 name = "muelle-mate"
-version = "0.1.57"
+version = "0.1.58"
 dependencies = [
  "muelle-config",
  "muelle-shell",
@@ -2343,7 +2343,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-protect"
-version = "0.1.57"
+version = "0.1.58"
 dependencies = [
  "muelle-config",
  "reqwest",
@@ -2356,7 +2356,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-rtsp"
-version = "0.1.57"
+version = "0.1.58"
 dependencies = [
  "rustls",
  "thiserror 2.0.21",
@@ -2364,7 +2364,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-search"
-version = "0.1.57"
+version = "0.1.58"
 dependencies = [
  "muelle-config",
  "muelle-shell",
@@ -2374,7 +2374,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-settings"
-version = "0.1.57"
+version = "0.1.58"
 dependencies = [
  "base64 0.23.1",
  "muelle-config",
@@ -2397,7 +2397,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-shell"
-version = "0.1.57"
+version = "0.1.58"
 dependencies = [
  "muelle-config",
  "serde",
@@ -2409,7 +2409,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-vrm"
-version = "0.1.57"
+version = "0.1.58"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
@@ -2417,7 +2417,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-weather"
-version = "0.1.57"
+version = "0.1.58"
 dependencies = [
  "chrono",
  "chrono-tz",

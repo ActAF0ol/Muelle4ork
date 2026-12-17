@@ -74,11 +74,13 @@ The characters that come with Muelle, with thanks to their creators:
 |---|---|---|
 | [Cute Girl](https://hub.vroid.com/en/characters/6361440505033342561/models/8330639398849826207) | Mijuuri | Credit required; free to share |
 | [Donny](https://hub.vroid.com/en/characters/5604575714637601129/models/5402433006084271686) | 不沈空母 | Free to share |
-| [Plu](https://hub.vroid.com/en/characters/1416176228034151785/models/4797271034321882642) | Plu | Included with the creator's permission; no changes allowed |
+| [Plu](https://hub.vroid.com/en/characters/1416176228034151785/models/4797271034321882642) | Plu | Included, with its textures resized, by the creator's permission |
 | Kuro, the black cat | Drawn in code by Muelle | MIT, like Muelle |
 
-The three 3D models ship unchanged under their own terms, not Muelle's MIT
-license: see [apps/mate/characters/CREDITS.md](apps/mate/characters/CREDITS.md).
+The three 3D models store their large textures at 1024 pixels, the size Muelle
+shows them at, so they look the same; nothing else about them is changed. They
+are still under their own terms, not Muelle's MIT license: see
+[apps/mate/characters/CREDITS.md](apps/mate/characters/CREDITS.md).
 
 <img width="1500" height="436" alt="Frame 1116606780" src="https://github.com/user-attachments/assets/3c91b488-214d-453d-a8c2-a9e0dc7f245e" />
 
