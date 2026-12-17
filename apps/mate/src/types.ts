@@ -20,7 +20,23 @@ export type Gesture =
   | "shy" // hands to face after many clicks
   | "stretch" // waking up
   | "cheer"
-  | "talk"; // telling the time or an alarm
+  | "talk" // telling the time or an alarm
+  // Idle affection and curiosity (0.1.59). Each must read well on "stand",
+  // "sit" (on a window edge) and "floorSit"; bodies may ignore them elsewhere.
+  // They loop for as long as the brain keeps them on (gestureTime keeps
+  // counting), so they need a soft start and no hard end.
+  | "heart" // hands make a heart in front of the chest, beaming
+  | "fingerHeart" // small finger heart held up by the cheek, wink or bright smile
+  | "peace" // peace sign by the face, head tilted, big smile
+  | "waveBoth" // waving with both hands, small and quick, up by the shoulders
+  | "hug" // hugs herself, happy squeeze, eyes closed in a smile
+  | "sway" // hands behind the back, gentle side-to-side sway and heel rock (humming); seated: rocks softly
+  | "bounce" // small happy bounces on her toes; seated: little shoulder wiggle
+  | "kick" // seated: legs swing and kick in turn, hands on the edge; standing: rocks heel to toe
+  | "chin" // chin resting in her hands (seated: elbows on knees); standing: hand to chin, thinking
+  | "tilt" // curious head tilt toward `look`, leaning in a little
+  | "search" // hand above the eyes, looking into the distance toward `look`
+  | "yawn"; // a small sleepy yawn, hand over the mouth
 
 export type Mood = "neutral" | "happy" | "surprised" | "angry" | "sleepy" | "relaxed" | "sad";
 

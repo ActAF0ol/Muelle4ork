@@ -38,8 +38,13 @@ export interface CompanionSettings {
   play: boolean;
   /** Minutes without input before napping; 0 never naps. */
   napMinutes: number;
+  /** Tuck away at a screen edge while a window is maximized (off by default from 0.1.59). */
   tuckWhenMaximized: boolean;
   frameRate: 30 | 60;
+  /** Draw the characters see-through so what is behind them shows. */
+  seeThrough: boolean;
+  /** How solid they are while `seeThrough` is on: 0.2 (faint) … 0.9 (nearly solid). */
+  opacity: number;
 }
 
 export const DEFAULT_SETTINGS: CompanionSettings = {
@@ -47,8 +52,10 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
   hop: true,
   play: true,
   napMinutes: 5,
-  tuckWhenMaximized: true,
+  tuckWhenMaximized: false,
   frameRate: 30,
+  seeThrough: false,
+  opacity: 0.6,
 };
 
 export interface Alarm {
