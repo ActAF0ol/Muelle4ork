@@ -1,7 +1,9 @@
 // Development page: companions on a fake 1600×900 desktop, driven by a script
 // and stepped in fixed time, so a preview can be recorded frame by frame.
 // Query: models=cutegirl,plu,kuro  seed=7
-// scene=preview059 plays the 0.1.59 showcase instead (see the end of this file's set-up).
+// scene=preview059 plays the 0.1.59 showcase instead (see the end of this file's set-up);
+// scene=preview060 the 0.1.60 one (games together, dances, chat, remarks, typing).
+// The companions hear of each other as in the app: statuses and messages are relayed.
 
 import { Brain } from "../brain";
 import { Effects } from "../fx";
@@ -9,16 +11,27 @@ import { loadVrm, VrmBody } from "../vrm/body";
 import {
   DEFAULT_SETTINGS,
   type CompanionSettings,
+  type Context,
   type Desktop,
   type DesktopEvents,
   type Ledge,
+  type Peer,
+  type PeerStatus,
+  type Rect,
   type Screen,
+  type SocialMessage,
   type Surfaces,
 } from "../desktop";
-import type { Body, Point } from "../types";
+import type { Remark } from "../chatter";
+import { buildPlan, type GameKind, type Plan } from "../social";
+import type { Body, Dance, Point } from "../types";
 
 const q = new URLSearchParams(location.search);
 const preview = q.get("scene") === "preview059";
+const preview060 = q.get("scene") === "preview060";
+/** The wall clock the brains see: simulated, so a recording plays the same every time. */
+const EPOCH = Date.UTC(2026, 11, 16, 16, 41);
+const NAMES: Record<string, string> = { cutegirl: "Cute Girl", chloe: "Chloe", plu: "Plu", kuro: "Kuro" };
 
 // Repeatable "random" choices.
 let seed = Number(q.get("seed") ?? 7) || 7;
@@ -79,6 +92,24 @@ const SCREEN_B: Screen = {
   work: { left: 1600, top: 0, right: 2800, bottom: 900 },
   scale: 1,
 };
+// ------------------------------------------------------------------ scene=preview060 set-up
+// About 66 s on one monitor: pat-a-cake, rock-paper-scissors (a tie, then a win),
+// a dance together, Kuro's chat, remarks to the user, and the typing demo. The brains
+// play the games themselves; the script only says who asks whom, and when.
+
+/** Where each one starts (share of the monitor's width) and how she is set up. */
+const CAST060: Record<string, { across: number; settings: Partial<CompanionSettings> }> = {
+  cutegirl: { across: 0.38, settings: { activity: 0.2, travel: 0, hop: false, play: false } },
+  chloe: { across: 0.56, settings: { activity: 0.2, travel: 0, hop: false, play: false } },
+  kuro: { across: 0.86, settings: { activity: 0.2, travel: 0, hop: false, play: false } },
+};
+/** What the remarks talk about: a sunny afternoon, an editor in front. */
+const CONTEXT060: Context = {
+  app: "code",
+  weather: { temperature: 21, unit: "C", condition: "clear", day: true, high: 24, low: 14 },
+  battery: null,
+};
+
 // ------------------------------------------------------------------ scene=preview059 set-up
 // The 0.1.59 showcase is framed like a product video: the desktop a little smaller,
 // captions in a strip below it, and a camera that pulls back to show both monitors.
@@ -180,8 +211,8 @@ function previewCompanion(index: number, name: string, body: Body, desktop: Fake
   look.style.transition = "opacity .2s ease";
   desktop.container.append(look, fx.element);
   const cast = PREVIEW_CAST[name];
-  const settings: CompanionSettings = { ...DEFAULT_SETTINGS, activity: cast?.activity ?? 0.5, travel: 0 };
-  const brain = new Brain(body, desktop, fx, settings, index);
+  const settings: CompanionSettings = { ...DEFAULT_SETTINGS, activity: cast?.activity ?? 0.5, travel: 0, social: false };
+  const brain = new Brain(body, desktop, fx, settings, index, brainOptions(index, name));
   const c: Companion = { brain, body, desktop, name, look };
   companions.push(c);
   body.element.style.filter = "drop-shadow(-16px 6px 7px rgb(0 0 0 / .3))";
@@ -210,6 +241,7 @@ function previewCompanion(index: number, name: string, body: Body, desktop: Fake
 }
 
 if (preview) previewStage();
+if (preview060) stage060();
 
 interface FakeWindow {
   id: number;
@@ -259,10 +291,18 @@ function ledges(): Ledge[] {
 
 type Handlers = { [K in keyof DesktopEvents]?: DesktopEvents[K][] };
 
+/** Messages sent this frame, delivered after every companion has thought (as the mate process relays them). */
+const outbox: { from: number; to: number; message: SocialMessage }[] = [];
+let statusNews = false;
+
 class FakeDesktop implements Desktop {
   readonly container = document.createElement("div");
   private readonly handlers: Handlers = {};
   following: number | null = null;
+  index = 0;
+  kind: "vrm" | "cat" = "vrm";
+  name = "";
+  lastStatus: PeerStatus | null = null;
 
   constructor() {
     this.container.className = "companion";
@@ -284,8 +324,13 @@ class FakeDesktop implements Desktop {
   }
   menu(): void {}
   save(): void {}
-  status(): void {}
-  social(): void {}
+  status(status: PeerStatus): void {
+    this.lastStatus = { ...status };
+    statusNews = true;
+  }
+  social(to: number, message: SocialMessage): void {
+    outbox.push({ from: this.index, to, message });
+  }
   on<K extends keyof DesktopEvents>(event: K, handler: DesktopEvents[K]): void {
     ((this.handlers[event] ??= []) as DesktopEvents[K][]).push(handler);
   }
@@ -300,10 +345,58 @@ interface Companion {
   desktop: FakeDesktop;
   /** scene=preview059 only. */
   name?: string;
+  /** Holds her body, moved by the brain's stage offset (as main.ts does). */
   look?: HTMLElement;
+  stageAt?: Point;
 }
 
 const companions: Companion[] = [];
+
+/** After everyone thought: messages delivered (in JSON, as the mate process does), and statuses told round. */
+function relay(): void {
+  const box = outbox.splice(0);
+  for (const { from, to, message } of box) {
+    const target = companions[to];
+    const json = JSON.stringify(message);
+    if (!target || target.brain.hidden || json.length > 4096) continue;
+    target.desktop.emit("social", from, JSON.parse(json));
+  }
+  if (!statusNews) return;
+  statusNews = false;
+  for (const c of companions) {
+    const peers: Peer[] = [];
+    for (const o of companions) {
+      const st = o.desktop.lastStatus;
+      if (o === c || !st || o.brain.hidden) continue;
+      peers.push({ ...st, index: o.desktop.index, kind: o.desktop.kind, name: o.desktop.name });
+    }
+    c.desktop.emit("peers", peers);
+  }
+}
+
+/** Her body moved within her window while it grows for a bubble (as main.ts does). */
+function stage(c: Companion): void {
+  const at = c.brain.stage;
+  const was = (c.stageAt ??= { x: 0, y: 0 });
+  if (!c.look || (at.x === was.x && at.y === was.y)) return;
+  was.x = at.x;
+  was.y = at.y;
+  c.look.style.transform = at.x || at.y ? `translate(${at.x}px, ${at.y}px)` : "";
+}
+
+/** A new desktop for the companion at `index`, named for the relay. */
+function desktopFor(index: number, name: string, body: Body): FakeDesktop {
+  const d = new FakeDesktop();
+  d.index = index;
+  d.kind = body.kind === "cat" ? "cat" : "vrm";
+  d.name = NAMES[name] ?? name;
+  return d;
+}
+
+/** The options every brain gets here: her name, the simulated clock, her own random stream. */
+function brainOptions(index: number, name: string): { name: string; clock: () => number; seed: number } {
+  return { name: NAMES[name] ?? name, clock: () => EPOCH + simMs, seed: 1 + ((seed * 7919 + index * 104729) % 2147483000) };
+}
 
 // Kuro is bundled when her body exists.
 const catModules = import.meta.glob("../cat/body.ts");
@@ -318,26 +411,44 @@ async function makeBody(name: string): Promise<Body> {
   return new VrmBody(await loadVrm(`/dev-models/${name}.vrm`));
 }
 
-const winA = preview ? addWindow(1, 90, 390, 620, 410, "Browser — muelle.app") : addWindow(1, 150, 330, 700, 470, "Browser — muelle.app");
-if (preview) {
+const winA = preview
+  ? addWindow(1, 90, 390, 620, 410, "Browser — muelle.app")
+  : preview060
+    ? addWindow(1, 40, 110, 440, 320, "Browser — muelle.app")
+    : addWindow(1, 150, 330, 700, 470, "Browser — muelle.app");
+if (preview060) addWindow(2, 920, 90, 320, 240, "Notes", true);
+else if (preview) {
   addWindow(2, 1000, 560, 400, 240, "Notes", true);
   addWindow(4, 2250, 440, 480, 360, "Music");
 } else addWindow(2, 980, 470, 460, 330, "Notes", true);
 
-const names = (q.get("models") ?? "cutegirl").split(",").filter(Boolean);
+const names = (q.get("models") ?? (preview060 ? "cutegirl,chloe,kuro" : "cutegirl")).split(",").filter(Boolean);
+const startSeed = seed;
 for (const [index, name] of names.entries()) {
   const body = await makeBody(name);
-  const desktop = new FakeDesktop();
+  const desktop = desktopFor(index, name, body);
   const fx = new Effects();
   if (preview) {
     previewCompanion(index, name, body, desktop, fx);
     continue;
   }
-  desktop.container.append(body.element, fx.element);
-  const brain = new Brain(body, desktop, fx, { ...DEFAULT_SETTINGS }, index);
-  companions.push({ brain, body, desktop });
+  const look = document.createElement("div");
+  look.append(body.element);
+  desktop.container.append(look, fx.element);
+  const settings: CompanionSettings = preview060 ? { ...DEFAULT_SETTINGS, ...CAST060[name]?.settings } : { ...DEFAULT_SETTINGS };
+  if (preview060) {
+    // What she says, for the dry-run log.
+    const bubble = fx.bubble.bind(fx);
+    fx.bubble = (text, detail, at, style) => {
+      if (text) pvSay(`${name} says "${text}"`);
+      bubble(text, detail, at, style);
+    };
+  }
+  const brain = new Brain(body, desktop, fx, settings, index, brainOptions(index, name));
+  companions.push({ brain, body, desktop, name, look });
   body.element.style.filter = "drop-shadow(-16px 6px 7px rgb(0 0 0 / .3))";
 }
+void startSeed;
 const across = [0.66, 0.3, 0.86, 0.48];
 if (preview) {
   // One after another, each in its own random stream.
@@ -347,6 +458,8 @@ if (preview) {
     await c.brain.start({ screen: 0, across: PREVIEW_CAST[c.name ?? ""]?.across ?? across[i] ?? 0.5 });
     stream = 0;
   }
+} else if (preview060) {
+  for (const c of companions) await c.brain.start({ screen: 0, across: CAST060[c.name ?? ""]?.across ?? 0.5 });
 } else await Promise.all(companions.map((c, i) => c.brain.start({ screen: 0, across: across[i] ?? 0.5 })));
 
 // ------------------------------------------------------------------ script
@@ -764,7 +877,225 @@ function previewWatch(): void {
 }
 Object.assign(window, { previewLog: pvLog });
 
-const script: Task[] = preview ? previewScript() : [
+// ------------------------------------------------------------------ scene=preview060 script
+
+/** The brain's own state and helpers the 0.1.60 showcase uses (a dev page only). */
+interface Inside060 {
+  mode: string;
+  plan: unknown[];
+  enter(mode: string): void;
+  pos: Point;
+  H: number;
+  ideaIn: number;
+  gameNextAt: number;
+  greetNextAt: number;
+  danceNextAt: number;
+  social: { session: { phase: string } | null };
+  chatter: { factRemark(): Remark; weatherRemark(input: unknown): Remark };
+  chatterFacts(): unknown;
+  remark(r: Remark, asked: boolean): void;
+  available(): boolean;
+  peer(index: number): Peer | null;
+  inviteTo(p: Peer, game: GameKind, forced: boolean): boolean;
+  makePlan(game: GameKind, partner: number): Plan | null;
+}
+const in060 = (c: Companion) => c.brain as unknown as Inside060;
+const cast = (name: string) => companions.find((c) => c.name === name) ?? companions[0];
+
+function stage060(): void {
+  const style = document.createElement("style");
+  style.textContent = `
+    html, body { background: radial-gradient(90% 120% at 50% 0%, #1b2246 0%, #0b0e1f 70%); }
+    #desk { transform-origin: 0 0; transform: translate(75px, 10px) scale(0.9067); border-radius: 14px;
+      box-shadow: 0 20px 60px rgb(0 0 0 / .55), 0 0 0 1px rgb(255 255 255 / .08); }
+    #caption { position: absolute; left: 50%; bottom: 16px; top: auto; font: 600 21px "Segoe UI", system-ui, sans-serif; padding: 9px 22px; border-radius: 20px;
+      background: rgb(255 255 255 / .1); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .16); white-space: nowrap; }
+    .pv-tag { position: absolute; left: 75px; bottom: 25px; color: rgb(255 255 255 / .55); font: 600 14px "Segoe UI", system-ui, sans-serif; letter-spacing: .3px; }
+    .pv-tag b { color: #fff; }
+    .win .content .typed { font: 15px/1.6 "Segoe UI", system-ui, sans-serif; color: #2b3048; white-space: pre-wrap; }
+    .win .content .caret { display: inline-block; width: 2px; height: 18px; margin-left: 1px; vertical-align: -3px; background: #3a6cf0;
+      animation: pv-blink 1s steps(1) infinite; }
+    @keyframes pv-blink { 50% { opacity: 0; } }
+  `;
+  document.head.append(style);
+  document.body.append(caption);
+  const tag = document.createElement("div");
+  tag.className = "pv-tag";
+  tag.innerHTML = "<b>Muelle 0.1.60</b> · desktop companions";
+  document.body.append(tag);
+}
+
+/** Nothing of their own that would get in the scene's way: no games, dances or greetings unasked. */
+function hush060(): void {
+  for (const c of companions) {
+    const b = in060(c);
+    b.gameNextAt = b.greetNextAt = b.danceNextAt = 1e9;
+  }
+}
+
+/** Which of the chats Kuro has (the seed of its stream). */
+const CHAT060 = Number(q.get("chat") ?? 2) || 2;
+function seeded(start: number): () => number {
+  let s = start;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
+/** A repeatable stream for the scene's plans. */
+function fixed(values: number[], then = 0.2): () => number {
+  let i = 0;
+  return () => (i < values.length ? values[i++] : then);
+}
+
+/**
+ * `from` asks `to` to play `game` with the plan the scene picks (the brains
+ * play it out themselves). False while either is busy, to try again.
+ */
+function invite060(from: string, to: string, game: GameKind, rand: () => number, dance?: Dance): boolean {
+  const a = cast(from);
+  const b = cast(to);
+  const ia = in060(a);
+  const ib = in060(b);
+  const p = ia.peer(b.desktop.index);
+  if (!p?.free || !ia.available() || !ib.available() || ia.social.session || ib.social.session) return false;
+  const me = { kind: a.desktop.kind, name: a.desktop.name };
+  const them = { kind: b.desktop.kind, name: b.desktop.name };
+  const plan = buildPlan(game, me, them, CONTEXT060, rand, dance);
+  ia.makePlan = () => {
+    delete (ia as Partial<Inside060>).makePlan;
+    return plan;
+  };
+  hush060();
+  if (ia.inviteTo(p, game, false)) return true;
+  delete (ia as Partial<Inside060>).makePlan;
+  return false;
+}
+
+const ended060 = (...who: string[]) => who.every((n) => !in060(cast(n)).social.session);
+
+/** Tries `fn` every frame until it works (or `patience` seconds pass). */
+function attempt(fn: () => boolean, patience = 6): Task {
+  return { update: (_dt, t) => fn() || t >= patience };
+}
+const waitFor = (cond: () => boolean, patience: number): Task => ({ update: (_dt, t) => cond() || t >= patience });
+
+/** A remark to the user, of the kind the scene wants. */
+function remark060(name: string, topic: "fact" | "weather"): void {
+  const b = in060(cast(name));
+  const r = topic === "fact" ? b.chatter.factRemark() : b.chatter.weatherRemark(b.chatterFacts());
+  b.remark(r, true);
+  pvSay(`${name} remarks: ${r.text}`);
+}
+
+// The typing demo: a notes window opens at the bottom where she stands, and the user types.
+const DIARY = "Dear diary~ today my desktop friends played pat-a-cake, rock-paper-scissors and danced together. ";
+let editor: FakeWindow | null = null;
+let typedEl: HTMLElement | null = null;
+let caretEl: HTMLElement | null = null;
+let typing060 = false;
+let typed = 0;
+let zoneIn = 0;
+const zone060: Rect = { left: 0, top: 0, right: 0, bottom: 0 };
+
+/** She strolls a little away from the others first, so the typing is about her alone. */
+function stroll(name: string, x: number): void {
+  const b = in060(cast(name));
+  if (b.mode !== "idle" && b.mode !== "sit" && b.mode !== "rest") return;
+  b.enter("idle");
+  b.plan = [{ kind: "walk", x }];
+  b.ideaIn = 0;
+}
+
+function openEditor(near: string): void {
+  // A small notes window at the bottom, starting just left of her: the text grows past her, and she steps out to the left.
+  const b = in060(cast(near));
+  b.ideaIn = 30;
+  const x = Math.round(Math.min(Math.max(b.pos.x - 70, 30), 1600 - 330));
+  editor = openWindow(5, x, 600, 300, 300, "Notes — diary.txt");
+  const content = editor.el.querySelector<HTMLElement>(".content")!;
+  content.innerHTML = '<span class="typed"></span><i class="caret"></i>';
+  typedEl = content.querySelector<HTMLElement>(".typed");
+  caretEl = content.querySelector<HTMLElement>(".caret");
+  pvSay("notes open");
+}
+
+/** Typing starts or stops for everyone (the mate process's `typing` event). */
+function typing(on: boolean): void {
+  typing060 = on;
+  zoneIn = 0;
+  if (!on) for (const c of companions) c.desktop.emit("typing", { active: false, zone: null });
+  pvSay(on ? "typing" : "typing stops");
+}
+
+/** Each frame: the text grows, and the zone (the caret's band, as the mate process finds it) goes out 4 times a second. */
+function frame060(dt: number): void {
+  if (!typing060 || !editor || !typedEl || !caretEl) return;
+  const n = Math.min(DIARY.length, Math.floor((typed += dt * 9)));
+  if (typedEl.textContent?.length !== n) typedEl.textContent = DIARY.slice(0, n);
+  zoneIn -= dt;
+  if (zoneIn > 0) return;
+  zoneIn = 0.25;
+  const cx = editor.x + caretEl.offsetLeft;
+  const cy = editor.y + caretEl.offsetTop;
+  zone060.left = Math.max(editor.x, Math.round(cx - 640));
+  zone060.top = Math.max(editor.y, Math.round(cy - 160));
+  zone060.right = Math.min(editor.x + editor.w, Math.round(cx + 2 + 240));
+  zone060.bottom = Math.min(editor.y + editor.h, Math.round(cy + 18 + 100));
+  for (const c of companions) c.desktop.emit("typing", { active: true, zone: { ...zone060 } });
+}
+
+function script060(): Task[] {
+  for (const c of companions) c.desktop.emit("context", { ...CONTEXT060 });
+  hush060();
+  return [
+    jump({ x: 1700, y: 640 }),
+    wait(0.6),
+    say("New in 0.1.60: companions play together"),
+    attempt(() => invite060("cutegirl", "chloe", "pattyCake", fixed([0.2]))),
+    waitFor(() => ended060("cutegirl", "chloe"), 25),
+    wait(0.4),
+    say("Rock, paper, scissors: a tie\u2026 then a winner"),
+    // Rock and rock, then paper beats rock.
+    attempt(() => invite060("chloe", "cutegirl", "rps", fixed([0.1, 0.1, 0.5, 0.1]))),
+    waitFor(() => ended060("cutegirl", "chloe"), 25),
+    wait(0.4),
+    say("Dancing together, in step (six dances, also from the menu)"),
+    attempt(() => invite060("cutegirl", "chloe", "dance", fixed([0.2]), "danceIdol")),
+    waitFor(() => ended060("cutegirl", "chloe"), 25),
+    wait(0.4),
+    say("Kuro joins in for a chat"),
+    attempt(() => invite060("kuro", "chloe", "chat", seeded(CHAT060))),
+    waitFor(() => ended060("kuro", "chloe"), 25),
+    wait(0.3),
+    say("They talk to you too: fun facts, the weather"),
+    run(() => remark060("cutegirl", "fact")),
+    wait(2.0),
+    run(() => remark060("chloe", "weather")),
+    wait(4.8),
+    run(() => stroll("cutegirl", Math.max(300, Math.min(in060(cast("cutegirl")).pos.x, in060(cast("chloe")).pos.x - 460)))),
+    waitFor(() => in060(cast("cutegirl")).mode === "walk", 1),
+    waitFor(() => in060(cast("cutegirl")).mode !== "walk", 4),
+    say("Typing? They step out of your way"),
+    run(() => openEditor("cutegirl")),
+    wait(1.2),
+    run(() => typing(true)),
+    // The text grows toward her; she steps out of its way.
+    waitFor(() => in060(cast("cutegirl")).mode === "walk", 6),
+    waitFor(() => {
+      const b = in060(cast("cutegirl"));
+      const z = zone060;
+      return b.mode !== "walk" && (b.pos.x + b.H * 0.3 < z.left || b.pos.x - b.H * 0.3 > z.right);
+    }, 6),
+    wait(2.2),
+    run(() => typing(false)),
+    say(""),
+    wait(0.4),
+  ];
+}
+
+const script: Task[] = preview ? previewScript() : preview060 ? script060() : [
   say("Your desktop companion drops in"),
   wait(1.6),
   moveTo(() => ({ x: headOf().x + H() * 0.75, y: headOf().y + H() * 0.2 }), 1.4),
@@ -851,9 +1182,15 @@ function step(dt: number): boolean {
   const due = timers.filter((t) => t.at <= simMs);
   timers = timers.filter((t) => t.at > simMs);
   for (const t of due) t.fn();
+  if (preview060) frame060(dt);
   stepScript(dt);
   sendCursor();
-  for (const c of companions) c.brain.tick(dt);
+  for (const c of companions) {
+    c.brain.tick(dt);
+    stage(c);
+  }
+  relay();
+  if (preview060) previewWatch();
   for (const a of document.getAnimations()) {
     a.pause();
     a.currentTime = (Number(a.currentTime) || 0) + dt * 1000;
@@ -875,10 +1212,12 @@ async function stepPreview(dt: number): Promise<boolean> {
     stream = 1 + 2 * i;
     streams[stream] ??= streamSeed(stream);
     c.brain.tick(dt);
+    stage(c);
     // The refresh she may have started finishes in a microtask or two.
     for (let k = 0; k < 8; k++) await Promise.resolve();
     stream = 0;
   }
+  relay();
   previewWatch();
   for (const a of document.getAnimations()) {
     a.pause();

@@ -54,8 +54,12 @@ its head for a pat (with hearts), click to poke it, double-click for the time
 and right-click for options. Wiggle the pointer and they play with it. Left
 alone they sway, tilt their head, make finger hearts and peace signs, look
 around your screen, check out windows that open and sometimes say something
-cute. They travel between your monitors, nap when you're away, hide while an
-app is full screen, and can show your alarms in a speech bubble.
+cute. With two or more out they play together: pat-a-cake, rock, paper,
+scissors, dancing side by side and little chats. They know six dances, step
+out of the way while you type, and now and then tell you a fun fact, the
+weather or something about the kind of app you're using. They travel between
+your monitors, nap when you're away, hide while an app is full screen, and
+can show your alarms in a speech bubble.
 
 - **Optional:** the installer shows them and asks whether to install them
   (about 40 MB). Leave them out and run the installer again any time to add
@@ -65,14 +69,17 @@ app is full screen, and can show your alarms in a speech bubble.
   their size, how see-through they are, how lively they are (Lazy to Wild),
   how much they travel between monitors, what they do (hop between windows,
   play with the pointer, nap, tuck away while a window is maximized, smooth
-  motion) and the alarms.
+  motion), whether and how much they talk, whether they play with each other
+  and stay clear while you type, and the alarms.
 - **Add your own characters** with *Add character (.vrm)…*: any VRM model up
   to 128 MB, such as the ones on [VRoid Hub](https://hub.vroid.com/). Muelle
   keeps its copy in `%APPDATA%\Muelle\companions`. Use only models whose
   license allows it, and respect each author's terms.
 - **Light on your PC:** they run in a small program of their own,
   `muelle-mate.exe`, that the Dock starts only while they are turned on. They
-  draw nothing while hidden and never go online.
+  draw nothing while hidden and never go online. They notice that you're
+  typing without reading which keys you press, and comment on an app only by
+  the kind of program it is, never its window titles or contents.
 
 The characters that come with Muelle, with thanks to their creators:
 

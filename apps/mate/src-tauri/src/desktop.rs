@@ -8,15 +8,16 @@ use std::collections::HashMap;
 use muelle_shell::tracker;
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, RECT},
+        Foundation::{HWND, LPARAM, POINT, RECT},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Gdi::{
-                EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
-                MONITORINFO, MonitorFromWindow,
+                ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+                MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
             },
         },
         System::{
+            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
             SystemInformation::{GetLocalTime, GetTickCount},
             Threading::GetCurrentProcessId,
         },
@@ -26,10 +27,11 @@ use windows::{
                 GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_RBUTTON,
             },
             WindowsAndMessaging::{
-                EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetSystemMetrics,
-                GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
-                IsWindowVisible, IsZoomed, SM_SWAPBUTTON, WS_CAPTION, WS_EX_NOACTIVATE,
-                WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+                EnumWindows, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos,
+                GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowLongW,
+                GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+                IsZoomed, SM_SWAPBUTTON, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                WS_EX_TRANSPARENT,
             },
         },
     },
@@ -38,6 +40,7 @@ use windows::{
 
 use crate::{
     alarms,
+    context::{self, AppKind, Battery},
     geometry::{self, Ledge, Rect, Screen, Stacked, Surfaces},
 };
 
@@ -60,6 +63,12 @@ const SHELL_CLASSES: [&str; 9] = [
 
 /// Muelle's programs, whose windows are not furniture for the companions.
 const MUELLE_PROGRAMS: [&str; 3] = ["muelle.exe", "muelle-settings.exe", "muelle-mate.exe"];
+
+/// The Dock's search window (`search_link::SEARCH_WINDOW_CLASS`): the one
+/// Muelle window the user types in.
+const SEARCH_CLASS: &str = "MuelleSearchWindow";
+/// File Explorer's folder windows.
+const FOLDER_CLASS: &str = "CabinetWClass";
 
 fn rect(r: RECT) -> Rect {
     Rect {
@@ -399,5 +408,148 @@ pub fn local_minute() -> (u64, u8, u16) {
         alarms::stamp(now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute),
         alarms::monday_based(now.wDayOfWeek),
         now.wHour * 60 + now.wMinute,
+    )
+}
+
+/// The window in front, as a number (0 for none).
+pub fn foreground() -> isize {
+    // SAFETY: Reads the foreground window handle.
+    unsafe { GetForegroundWindow() }.0 as isize
+}
+
+/// What the window in front is, for the typing zone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Front {
+    /// A companion, or the Dock and the menu bar: no zone at all.
+    Ignored,
+    /// The desktop, the taskbar and the shell's own surfaces: the band
+    /// around a caret, but never the whole window.
+    Shell,
+    App,
+}
+
+pub fn front_kind(window: isize) -> Front {
+    let handle = hwnd(window);
+    if is_own(handle) {
+        return Front::Ignored;
+    }
+    let class = class_name(handle);
+    if class.starts_with("Muelle") && class != SEARCH_CLASS {
+        Front::Ignored
+    } else if SHELL_CLASSES.contains(&class.as_str()) {
+        Front::Shell
+    } else {
+        Front::App
+    }
+}
+
+/// A window's frame as drawn (screen pixels).
+pub fn frame_of(window: isize) -> Option<Rect> {
+    frame(hwnd(window))
+}
+
+/// The text caret of the window's thread in screen pixels, when its app
+/// shows the system caret. Reads the thread's state: nothing is sent to the
+/// app, and nothing of the text is read.
+pub fn system_caret(window: isize) -> Option<Rect> {
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Read-only queries into correctly sized stack structures; a
+    // closed window fails them harmlessly.
+    unsafe {
+        let thread = GetWindowThreadProcessId(hwnd(window), None);
+        if thread == 0 {
+            return None;
+        }
+        GetGUIThreadInfo(thread, &mut info).ok()?;
+        if info.hwndCaret.is_invalid() {
+            return None;
+        }
+        let caret = info.rcCaret;
+        let mut corners = [
+            POINT {
+                x: caret.left,
+                y: caret.top,
+            },
+            POINT {
+                x: caret.right,
+                y: caret.bottom,
+            },
+        ];
+        for corner in &mut corners {
+            if !ClientToScreen(info.hwndCaret, corner).as_bool() {
+                return None;
+            }
+        }
+        Some(Rect {
+            left: corners[0].x,
+            top: corners[0].y,
+            right: corners[1].x,
+            bottom: corners[1].y,
+        })
+    }
+}
+
+/// Physical pixels per logical one on the screen with most of `rect`.
+pub fn scale_at(rect: Rect) -> f64 {
+    let rect = RECT {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
+    let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
+    // SAFETY: Read-only queries with stack inputs and outputs.
+    unsafe {
+        let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+        // 96 DPI (100 %) if Windows cannot say.
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+    }
+    f64::from(dpi_x.max(1)) / 96.0
+}
+
+/// The time stamp of the last keyboard or mouse input in this session. It
+/// says when, never which key or button.
+pub fn last_input() -> Option<u32> {
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: Read-only query into a correctly sized stack structure.
+    unsafe { GetLastInputInfo(&mut info) }
+        .as_bool()
+        .then_some(info.dwTime)
+}
+
+/// The kind of app in front, from its program's file name only: never its
+/// title or contents, and the name goes no further than this function.
+/// `Some(None)` for apps of no listed kind; `None` when nothing new can be
+/// said (no window in front, or a companion's own).
+pub fn app_in_front() -> Option<Option<AppKind>> {
+    // SAFETY: Reads the foreground window handle.
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_invalid() || is_own(window) {
+        return None;
+    }
+    let path = tracker::process_image(process_of(window));
+    Some(path.and_then(|path| {
+        context::app_kind(
+            context::file_name(&path),
+            class_name(window) == FOLDER_CLASS,
+        )
+    }))
+}
+
+/// The battery's charge, or `None` on PCs without one.
+pub fn battery() -> Option<Battery> {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: Read-only query into a stack structure.
+    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
+    context::battery(
+        status.BatteryFlag,
+        status.BatteryLifePercent,
+        status.ACLineStatus,
     )
 }

@@ -17,13 +17,18 @@
 
 mod alarms;
 mod characters;
+mod context;
 mod geometry;
 mod menu;
+mod peers;
 mod places;
 mod settings;
+mod typing;
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod caret;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]

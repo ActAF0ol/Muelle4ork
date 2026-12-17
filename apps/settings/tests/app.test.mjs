@@ -2254,6 +2254,123 @@ test("every language names the see-through, activity and travel controls", () =>
   }
 });
 
+const talkPlay = (view) => [...elements(view.body())].find((node) => node.props.title === texts.en.companionsTalkPlay);
+const talkControl = (view, label, prop) => [...elements(talkPlay(view).props.children)].find((node) =>
+  node.props.label === label && prop in node.props);
+
+test("talk & play follows Behavior, starts all on, and folds its talk options away with Talk to me", async () => {
+  const view = fixture("companionCards", {}, undefined, { companions: companionList });
+  await view.mount();
+  const en = texts.en;
+  const html = renderToStaticMarkup(view.body());
+  const at = (text) => html.indexOf(`>${renderToStaticMarkup(React.createElement("span", null, text)).slice(6, -7)}<`);
+  assert.ok(at(en.companionsBehavior) < at(en.companionsTalkPlay) && at(en.companionsTalkPlay) < at(en.companionsAlarms),
+    "after Behavior, before the alarms");
+  const card = renderToStaticMarkup(talkPlay(view));
+  assert.match(card, new RegExp(`<section class="card-group" aria-label="${en.companionsTalkPlay.replace("&", "&amp;")}">`));
+  assert.deepEqual(talkPlay(view).props.children.map((row) => [row.type.name, row.props.label]), [
+    ["Row", en.companionsTalk], ["SubRow", en.companionsChattiness], ["SubRow", en.companionsAppAware],
+    ["Row", en.companionsSocial], ["Row", en.companionsAvoidTyping],
+  ]);
+  for (const hint of [en.companionsTalkHint, en.companionsAppAwareHint, en.companionsSocialHint, en.companionsAvoidTypingHint]) {
+    assert.ok(card.includes(renderToStaticMarkup(React.createElement("span", null, hint)).slice(6, -7)), hint);
+  }
+  for (const word of [en.companionsNowAndThen, en.companionsChatty]) assert.ok(card.includes(`<span>${word}</span>`), word);
+
+  // As muelle_config starts them: everything on, chattiness 35%.
+  for (const label of [en.companionsTalk, en.companionsAppAware, en.companionsSocial, en.companionsAvoidTyping]) {
+    const toggle = talkControl(view, label, "checked");
+    assert.equal(toggle.props.checked, true, label);
+    assert.equal(toggle.props.disabled, false, label);
+  }
+  const chattiness = talkControl(view, en.companionsChattiness, "min");
+  assert.deepEqual([chattiness.props.value, chattiness.props.min, chattiness.props.max, chattiness.props.unit, chattiness.props.disabled],
+    [35, 0, 100, "%", false]);
+  assert.deepEqual(chattiness.props.ends, [en.companionsNowAndThen, en.companionsChatty]);
+  const folds = () => [en.companionsChattiness, en.companionsAppAware].map((label) => talkControl(view, label, "open").props.open);
+  assert.deepEqual(folds(), [true, true]);
+
+  for (const [label, value, saved] of [
+    [en.companionsChattiness, 80, { companionChattiness: 80 }],
+    [en.companionsChattiness, 0, { companionChattiness: 0 }],
+    [en.companionsAppAware, false, { companionAppAware: false }],
+    [en.companionsSocial, false, { companionSocial: false }],
+    [en.companionsAvoidTyping, false, { companionAvoidTyping: false }],
+    [en.companionsTalk, false, { companionTalk: false }],
+  ]) {
+    view.change(label, value);
+    assert.deepEqual(view.calls.at(-1), saved, label);
+  }
+  // Folded, not gone: they keep their place and choice, out of reach of the keyboard.
+  assert.deepEqual(folds(), [false, false]);
+  for (const label of [en.companionsChattiness, en.companionsAppAware]) {
+    const fold = renderToStaticMarkup(talkControl(view, label, "open"));
+    assert.match(fold, /^<div class="row-sub" data-open="false" inert="">/, label);
+  }
+  assert.equal(talkControl(view, en.companionsChattiness, "min").props.value, 0);
+  assert.equal(talkControl(view, en.companionsAppAware, "checked").props.checked, false);
+  view.change(en.companionsTalk, true);
+  assert.deepEqual(view.calls.at(-1), { companionTalk: true });
+  assert.deepEqual(folds(), [true, true]);
+  assert.match(renderToStaticMarkup(talkControl(view, en.companionsAppAware, "open")), /^<div class="row-sub" data-open="true">/);
+  assert.equal(view.calls.length, 7, "one save per change, nothing else");
+});
+
+test("saved talk & play choices show, with the talk options folded while Talk to me is off", async () => {
+  const view = fixture("companionCards", {
+    companionTalk: false, companionChattiness: 90, companionAppAware: false, companionSocial: false, companionAvoidTyping: false,
+  }, undefined, { companions: companionList });
+  await view.mount();
+  const en = texts.en;
+  for (const label of [en.companionsTalk, en.companionsAppAware, en.companionsSocial, en.companionsAvoidTyping]) {
+    assert.equal(talkControl(view, label, "checked").props.checked, false, label);
+  }
+  assert.equal(talkControl(view, en.companionsChattiness, "min").props.value, 90);
+  for (const label of [en.companionsChattiness, en.companionsAppAware]) {
+    assert.equal(talkControl(view, label, "open").props.open, false, label);
+  }
+  const quiet = fixture("companionCards", { companionTalk: true, companionChattiness: 5 }, undefined, { companions: companionList });
+  await quiet.mount();
+  assert.equal(talkControl(quiet, en.companionsChattiness, "open").props.open, true);
+  assert.equal(talkControl(quiet, en.companionsChattiness, "min").props.value, 5);
+  assert.deepEqual(view.calls, []);
+  assert.deepEqual(quiet.calls, []);
+});
+
+test("Settings starts the companions' limits and switches where muelle_config does", () => {
+  const { COMPANIONS } = fixture("companionCards").module("config.ts");
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const companions = readFileSync(`${root}crates/muelle-config/src/companions.rs`, "utf8");
+  const config = readFileSync(`${root}crates/muelle-config/src/lib.rs`, "utf8");
+  const constant = (name) => companions.match(new RegExp(String.raw`pub const COMPANION_${name}: [^=]+= ([^;]+);`))?.[1];
+  for (const name of ["size", "opacity", "activity", "travel", "chattiness"]) {
+    const NAME = name.toUpperCase();
+    assert.equal(constant(`${NAME}_RANGE`), `(${COMPANIONS[name].min}, ${COMPANIONS[name].max})`, name);
+    assert.equal(constant(`${NAME}_DEFAULT`), String(COMPANIONS[name].default), name);
+  }
+  assert.equal(constant("NAP_DEFAULT"), String(COMPANIONS.nap.default));
+  const defaults = config.match(/impl Default for Config \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  for (const [field, value] of [
+    ["companion_talk", COMPANIONS.talk], ["companion_app_aware", COMPANIONS.appAware],
+    ["companion_social", COMPANIONS.social], ["companion_avoid_typing", COMPANIONS.avoidTyping],
+  ]) assert.match(defaults, new RegExp(String.raw`^\s*${field}: ${value},$`, "m"), field);
+  assert.match(defaults, /^\s*companion_chattiness: COMPANION_CHATTINESS_DEFAULT,$/m);
+});
+
+test("every language names the talk & play controls, each its own", () => {
+  const labels = ["companionsTalk", "companionsChattiness", "companionsAppAware", "companionsSocial", "companionsAvoidTyping"];
+  const hints = ["companionsTalkHint", "companionsAppAwareHint", "companionsSocialHint", "companionsAvoidTypingHint"];
+  for (const [language, t] of Object.entries(texts)) {
+    for (const key of ["companionsTalkPlay", ...labels, ...hints, "companionsNowAndThen", "companionsChatty"]) {
+      assert.ok(typeof t[key] === "string" && t[key].trim(), `${language}.${key}`);
+      if (language !== "en") assert.notEqual(t[key], texts.en[key], `${language}.${key} is translated`);
+    }
+    assert.equal(new Set(labels.map((key) => t[key])).size, labels.length, `${language}: one name per control`);
+    assert.notEqual(t.companionsNowAndThen, t.companionsChatty, language);
+    assert.ok(!labels.includes(t.companionsTalkPlay) && t.companionsTalkPlay !== t.companionsBehavior, language);
+  }
+});
+
 // As Settings lists them without muelle-mate.exe: the installer left the
 // built-in models out too, and no built-in character can come out.
 const notInstalledList = companionList.map((entry) => entry.builtIn ? { ...entry, missing: true, thumbnail: null, license: "" }
@@ -2264,6 +2381,7 @@ test("without the companion program the page says how to add it, and every saved
     companions: true, companionCharacters: ["kuro", "user-mika"], companionSize: 44, companionSeeThrough: true, companionOpacity: 35,
     companionActivity: 80, companionTravel: 10, companionHop: false, companionPlay: true, companionTuckForMaximized: true,
     companionSmooth: true, companionNapMinutes: 15,
+    companionTalk: true, companionChattiness: 70, companionAppAware: false, companionSocial: false, companionAvoidTyping: true,
     companionAlarms: [{ time: "07:30", label: "Stretch", days: 0b001_1111, enabled: true }],
   };
   const view = fixture("companionCards", structuredClone(saved), undefined, { companions: notInstalledList, companionsInstalled: false });
@@ -2301,6 +2419,8 @@ test("without the companion program the page says how to add it, and every saved
     [en.companionsSize, "min", 44], [en.companionsOpacity, "min", 35], [en.companionsActivity, "min", 80], [en.companionsTravel, "min", 10],
     [en.companionsSeeThrough, "checked", true], [en.companionsHop, "checked", false], [en.companionsPlay, "checked", true],
     [en.companionsTuck, "checked", true], [en.companionsSmooth, "checked", true], [en.companionsNap, "options", "15"],
+    [en.companionsTalk, "checked", true], [en.companionsChattiness, "min", 70], [en.companionsAppAware, "checked", false],
+    [en.companionsSocial, "checked", false], [en.companionsAvoidTyping, "checked", true],
     [en.companionsAlarmOn, "checked", true],
   ]) {
     const node = control(label, prop);
@@ -2308,6 +2428,8 @@ test("without the companion program the page says how to add it, and every saved
     assert.equal(node.props.disabled, true, label);
   }
   assert.equal(control(en.companionsOpacity, "open").props.open, true);
+  assert.equal(control(en.companionsChattiness, "open").props.open, true, "Talk to me stays on, so its options show, greyed");
+  assert.equal(control(en.companionsAppAware, "open").props.open, true);
   const field = (label) => body.find((node) => node.type === "input" && node.props["aria-label"] === label);
   assert.deepEqual([field(en.companionsAlarmTime).props.value, field(en.companionsAlarmLabel).props.value], ["07:30", "Stretch"]);
   const chips = body.filter((node) => node.props.className === "day-chip");

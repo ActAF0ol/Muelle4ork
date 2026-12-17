@@ -100,7 +100,7 @@ export interface Motion {
   gesture: Gesture;
   /** Seconds since the gesture started, for its own timing. */
   gestureTime: number;
-  /** The gesture's variant: the hand for "rps" (RPS_ROCK, RPS_PAPER, RPS_SCISSORS); 0 otherwise. */
+  /** The gesture's variant: the hand for "rps" (RPS_ROCK, RPS_PAPER, RPS_SCISSORS), kept after the game so the hand fades out; ignored by other gestures. */
   variant: number;
   mood: Mood;
   /** Eyes closed regardless of mood (sleeping). */

@@ -3,22 +3,30 @@
 // moves in fixed 30 Hz ticks; `surfaces()` is async, so pending calls are let
 // through between ticks like the real bridge.
 
-import { Brain } from "../../src/brain";
+import { Brain, type ChatterLike } from "../../src/brain";
 import type { Effects } from "../../src/fx";
 import {
   DEFAULT_SETTINGS,
   type CompanionSettings,
+  type Context,
   type Desktop,
   type DesktopEvents,
   type Ledge,
+  type Peer,
+  type PeerStatus,
   type Rect,
   type SavedPlace,
   type Screen,
+  type SocialMessage,
   type Surfaces,
+  type Typing,
 } from "../../src/desktop";
-import type { Body, Frame, Motion, Point } from "../../src/types";
+import type { ChatterInput, Remark } from "../../src/chatter";
+import { gameLine, chatScript } from "../../src/chatter";
+import * as social from "../../src/social";
+import { DANCES, DANCE_BPM, DANCE_PHRASE_BEATS, RPS_REVEAL, type Body, type Frame, type Motion, type Point } from "../../src/types";
 
-export { Brain, DEFAULT_SETTINGS };
+export { Brain, DEFAULT_SETTINGS, social, gameLine, chatScript, DANCES, DANCE_BPM, DANCE_PHRASE_BEATS, RPS_REVEAL };
 
 // ------------------------------------------------------------------ random
 
@@ -99,6 +107,8 @@ export class FakeBody implements Body {
 
 // ------------------------------------------------------------------ effects
 
+export type BubbleStyle = "plain" | "cute" | "chat";
+
 export class FakeFx {
   hearts = 0;
   zs = 0;
@@ -106,9 +116,15 @@ export class FakeFx {
   wonders = 0;
   notes = 0;
   bubbles = 0;
-  bubble_: { text: string; detail: string | null; cute: boolean } | null = null;
+  bubble_: { text: string; detail: string | null; cute: boolean; style: BubbleStyle } | null = null;
   /** Every little phrase she said (cute bubbles), in order. */
   phrases: string[] = [];
+  /** Every bubble shown, in order, with its style and when (the brain's clock is read by the world). */
+  lines: { text: string; detail: string | null; style: BubbleStyle; at: number }[] = [];
+  /** Where the bubble points, window CSS pixels. */
+  at: Point = { x: 0, y: 0 };
+  /** Read by `lines` for the time a bubble showed. */
+  clock: () => number = () => 0;
   scale = 0;
   setScale(character: number): void {
     this.scale = character;
@@ -128,16 +144,80 @@ export class FakeFx {
   note(): void {
     this.notes += 1;
   }
-  bubble(text: string | null, detail: string | null, _at?: Point, cute = false): void {
+  bubble(text: string | null, detail: string | null, at?: Point, cute: boolean | "chat" = false): void {
     if (text === null) {
       this.bubble_ = null;
       return;
     }
     if (!this.bubble_) this.bubbles += 1;
-    if (cute) this.phrases.push(text);
-    this.bubble_ = { text, detail, cute };
+    const style: BubbleStyle = cute === "chat" ? "chat" : cute ? "cute" : "plain";
+    if (style === "cute") this.phrases.push(text);
+    this.lines.push({ text, detail, style, at: this.clock() });
+    this.bubble_ = { text, detail, cute: cute === true, style };
+    if (at) this.at = { ...at };
   }
-  moveBubble(): void {}
+  /** A rough size: about 7.5 CSS pixels a character, wrapping at 260 (like the real bubble's two or three lines). */
+  bubbleSize(): { width: number; height: number } | null {
+    const b = this.bubble_;
+    if (!b) return null;
+    const chars = Math.max(b.text.length, (b.detail ?? "").length * 0.8);
+    const lines = Math.min(3, Math.ceil((chars * 7.5) / 260));
+    return { width: Math.min(260, chars * 7.5) + 24, height: lines * 19 + (b.detail ? 15 : 0) + 16 };
+  }
+  /** The sides the bubble keeps within (her screen's, window CSS pixels), as last given. */
+  within: { left: number; right: number } | null = null;
+  moveBubble(at?: Point, within?: { left: number; right: number }): void {
+    if (at) this.at = { ...at };
+    this.within = within ? { ...within } : null;
+  }
+}
+
+/** A stand-in for her chatter: records what it is asked and says what a test queues. */
+export class FakeChatter implements ChatterLike {
+  inputs: ChatterInput[] = [];
+  asked: ChatterInput[] = [];
+  spokeAt: number[] = [];
+  /** Said at the next `next()` call that may speak (canSpeak), then cleared. */
+  queued: Remark | null = null;
+  /** Said at once whatever the input (ignores canSpeak), then cleared. */
+  forced: Remark | null = null;
+  reply: Remark = { text: "Did you know? Otters hold hands while they sleep.", detail: null, seconds: 5, gesture: "talk", mood: "happy", topic: "fact" };
+  next(input: ChatterInput): Remark | null {
+    this.inputs.push({ ...input, settings: { ...input.settings }, wall: new Date(input.wall) });
+    if (this.inputs.length > 4000) this.inputs.splice(0, 2000);
+    if (this.forced) {
+      const r = this.forced;
+      this.forced = null;
+      return r;
+    }
+    if (this.queued && input.canSpeak && !input.typing) {
+      const r = this.queued;
+      this.queued = null;
+      return r;
+    }
+    return null;
+  }
+  now(input: ChatterInput): Remark {
+    this.asked.push({ ...input });
+    return this.reply;
+  }
+  spoke(now: number): void {
+    this.spokeAt.push(now);
+  }
+  get last(): ChatterInput | undefined {
+    return this.inputs[this.inputs.length - 1];
+  }
+}
+
+/** Never says anything on its own: the default in the tests that are not about talking. */
+export class QuietChatter implements ChatterLike {
+  next(): Remark | null {
+    return null;
+  }
+  now(): Remark {
+    return { text: "…", detail: null, seconds: 3, gesture: "none", mood: "neutral", topic: "fact" };
+  }
+  spoke(): void {}
 }
 
 // ------------------------------------------------------------------ desktop
@@ -253,8 +333,24 @@ export class FakeDesktop implements Desktop {
   save(place: SavedPlace): void {
     this.saves.push(place);
   }
-  status(): void {}
-  social(): void {}
+  /** Every status sent, with the brain time it was sent at (`clock` reads it). */
+  statuses: (PeerStatus & { t: number })[] = [];
+  /** Messages sent, waiting for the group to deliver them. */
+  outbox: { to: number; message: SocialMessage }[] = [];
+  /** Every message sent, in order. */
+  sentMessages: { to: number; message: SocialMessage }[] = [];
+  clock: () => number = () => 0;
+  status(status: PeerStatus): void {
+    this.statuses.push({ ...status, t: this.clock() });
+    if (this.statuses.length > 20000) this.statuses.splice(0, 10000);
+  }
+  social(to: number, message: SocialMessage): void {
+    this.outbox.push({ to, message });
+    this.sentMessages.push({ to, message });
+  }
+  get lastStatus(): (PeerStatus & { t: number }) | undefined {
+    return this.statuses[this.statuses.length - 1];
+  }
   on<K extends keyof DesktopEvents>(event: K, handler: DesktopEvents[K]): void {
     ((this.handlers[event] ??= []) as DesktopEvents[K][]).push(handler);
     const state = this.latest[event];
@@ -300,6 +396,19 @@ interface BrainInside {
   time: number;
   /** The window she is on her way to look at, or -1. */
   inspecting: number;
+  ideaIn: number;
+  tuckReason: string;
+  /** 0.1.60: games, dances, typing. */
+  social: { session: (social.Session & { meet: social.Meet }) | null };
+  danceName: string | null;
+  danceWith: number;
+  watchFrom: number;
+  peers: Peer[];
+  typingOn: boolean;
+  gameNextAt: number;
+  bubbleKind: string | null;
+  pad: { l: number; t: number; r: number };
+  faceTarget: number;
 }
 
 export interface WorldOptions {
@@ -312,7 +421,18 @@ export interface WorldOptions {
   kind?: "vrm" | "cat";
   /** State events the bridge already holds when the brain starts listening. */
   replay?: Partial<{ [K in keyof DesktopEvents]: Parameters<DesktopEvents[K]> }>;
+  /** Her name (her chats). */
+  name?: string;
+  /** Her chatter: a quiet one unless a test brings its own, or "real" for the app's. */
+  chatter?: ChatterLike | "real";
+  /** The wall clock in ms; a world keeps its own (moving with its frames) unless given one. */
+  clock?: () => number;
+  /** Seeds the brain's own random stream (0.1.60 behaviors). */
+  brainSeed?: number;
 }
+
+/** Where the wall clock starts in the tests (any fixed time will do). */
+export const EPOCH = 1_765_000_000_000;
 
 const DT = 1 / 30;
 
@@ -328,13 +448,33 @@ export class World {
   problems: string[] = [];
   ticks = 0;
 
+  /** The wall clock (ms) when the world keeps its own. */
+  clockMs = EPOCH;
+  private readonly ownClock: boolean;
+  readonly index: number;
+  readonly kind: "vrm" | "cat";
+  readonly name: string;
+
   constructor(opts: WorldOptions) {
     seedRandom(opts.seed ?? 7);
     this.body = new FakeBody(opts.kind);
+    this.kind = this.body.kind;
+    this.index = opts.index ?? 0;
+    this.name = opts.name ?? (this.kind === "cat" ? "Kuro" : `Mate${this.index}`);
     this.desktop = new FakeDesktop(opts.screens, opts.windows ?? []);
     this.desktop.latest = { ...opts.replay };
     this.settings = { ...DEFAULT_SETTINGS, ...opts.settings };
-    this.brain = new Brain(this.body, this.desktop, this.fx as unknown as Effects, { ...this.settings }, opts.index ?? 0);
+    this.ownClock = !opts.clock;
+    const clock = opts.clock ?? (() => this.clockMs);
+    const chatter = opts.chatter === "real" ? undefined : (opts.chatter ?? new QuietChatter());
+    this.brain = new Brain(this.body, this.desktop, this.fx as unknown as Effects, { ...this.settings }, this.index, {
+      name: this.name,
+      clock,
+      chatter,
+      seed: opts.brainSeed ?? 1000 + 17 * this.index + (opts.seed ?? 7),
+    });
+    this.desktop.clock = () => this.in.time;
+    this.fx.clock = () => this.in.time;
     this.seenScreens = this.desktop.screens;
     this.goodScreens();
   }
@@ -371,10 +511,27 @@ export class World {
 
   /** One 30 Hz frame. */
   async tick(dt = DT): Promise<void> {
+    if (this.ownClock) this.clockMs += dt * 1000;
     this.brain.tick(dt);
     this.ticks += 1;
     this.check();
     await this.flush();
+  }
+
+  /** The user starts, moves or stops typing (the mate process's `typing` event). */
+  typing(zone: Rect | null, active = zone !== null): void {
+    const t: Typing = { active, zone: zone && { ...zone } };
+    this.desktop.emit("typing", t);
+  }
+
+  /** The app in front, the weather or the battery changed. */
+  context(c: Context): void {
+    this.desktop.emit("context", c);
+  }
+
+  /** Her body's box on screen (page coordinates of the body count from here). */
+  get box(): { x: number; y: number; w: number; h: number } {
+    return this.brain.window;
   }
 
   /** Runs for a while; `each` runs before every frame with the elapsed seconds. */
@@ -505,7 +662,7 @@ export class World {
   /** Head center and radius in screen pixels, from the last frame. */
   head(): { x: number; y: number; r: number } {
     const h = this.body.head();
-    const w = this.brain.window;
+    const w = this.box;
     const k = this.in.scale;
     return { x: w.x + h.x * k, y: w.y + h.y * k, r: h.r * k };
   }
@@ -653,4 +810,171 @@ function dist(l: Ledge, x: number): number {
 
 export function fmt(p: Point): string {
   return `(${p.x.toFixed(1)}, ${p.y.toFixed(1)})`;
+}
+
+// ------------------------------------------------------------------ group
+
+export interface MemberOptions {
+  kind?: "vrm" | "cat";
+  name?: string;
+  settings?: Partial<CompanionSettings>;
+  saved?: SavedPlace | null;
+  chatter?: ChatterLike | "real";
+}
+
+export interface GroupOptions {
+  screens: Screen[];
+  windows?: FakeWindow[];
+  members: MemberOptions[];
+  seed?: number;
+  /** Settings every member shares (members may add their own). */
+  settings?: Partial<CompanionSettings>;
+}
+
+/**
+ * Two or three companions on one desktop that see each other, like the
+ * mate process makes it: each status goes to the others as `peers` (with
+ * index, kind and name), messages are relayed (as JSON, at most 4 KiB),
+ * and one wall clock moves with the frames.
+ */
+const utf8 = new TextEncoder();
+
+export class Group {
+  readonly worlds: World[];
+  clockMs = EPOCH;
+  /** Messages that broke the relay's rules. */
+  problems: string[] = [];
+  /** Every message relayed: from, to, the message. */
+  relayed: { from: number; to: number; message: SocialMessage; t: number }[] = [];
+  /** Members the relay no longer hears from or tells about (a window closed). */
+  gone = new Set<number>();
+  private statusSeen: number[] = [];
+
+  constructor(opts: GroupOptions) {
+    const windows = opts.windows ?? [];
+    this.worlds = opts.members.map(
+      (m, index) =>
+        new World({
+          screens: opts.screens,
+          windows,
+          index,
+          seed: (opts.seed ?? 7) + index,
+          kind: m.kind ?? "vrm",
+          name: m.name,
+          chatter: m.chatter,
+          settings: { ...opts.settings, ...m.settings },
+          clock: () => this.clockMs,
+        }),
+    );
+    seedRandom(opts.seed ?? 7);
+    this.statusSeen = this.worlds.map(() => 0);
+  }
+
+  get a(): World {
+    return this.worlds[0];
+  }
+  get b(): World {
+    return this.worlds[1];
+  }
+  get c(): World {
+    return this.worlds[2];
+  }
+
+  async start(places: (SavedPlace | null)[] = []): Promise<void> {
+    for (const [i, w] of this.worlds.entries()) await w.start(places[i] ?? null);
+  }
+
+  /** One frame for everyone: the clock moves, each brain thinks, then statuses and messages go round. */
+  async tick(dt = DT): Promise<void> {
+    this.clockMs += dt * 1000;
+    for (const w of this.worlds) {
+      if (this.gone.has(w.index)) continue;
+      w.brain.tick(dt);
+      w.ticks += 1;
+      w.check();
+    }
+    for (const w of this.worlds) await w.flush();
+    this.relay();
+  }
+
+  /** Delivers the messages sent this frame and tells everyone of new statuses. */
+  relay(): void {
+    for (const w of this.worlds) {
+      const box = w.desktop.outbox;
+      w.desktop.outbox = [];
+      if (this.gone.has(w.index)) continue;
+      for (const { to, message } of box) {
+        const json = JSON.stringify(message);
+        // The mate process counts UTF-8 bytes.
+        if (utf8.encode(json).length > 4096 || typeof message.kind !== "string" || typeof message.id !== "string" || message.id.length > 64) {
+          this.problems.push(`unrelayable ${message.kind} (${json.length} bytes)`);
+          continue;
+        }
+        this.relayed.push({ from: w.index, to, message: JSON.parse(json), t: w.in.time });
+        const target = this.worlds[to];
+        if (!target || this.gone.has(to)) continue;
+        target.desktop.emit("social", w.index, JSON.parse(json));
+      }
+    }
+    let changed = false;
+    for (const [i, w] of this.worlds.entries()) {
+      if (w.desktop.statuses.length !== this.statusSeen[i]) {
+        this.statusSeen[i] = w.desktop.statuses.length;
+        changed = true;
+      }
+    }
+    if (changed) this.tellPeers();
+  }
+
+  /** Sends each member the others' latest statuses (those that have said where they are, on screen). */
+  tellPeers(): void {
+    for (const w of this.worlds) {
+      if (this.gone.has(w.index)) continue;
+      const peers: Peer[] = [];
+      for (const o of this.worlds) {
+        if (o === w || this.gone.has(o.index)) continue;
+        const st = o.desktop.lastStatus;
+        if (!st || o.brain.hidden) continue;
+        const { t: _t, ...status } = st;
+        peers.push({ ...status, index: o.index, kind: o.kind, name: o.name });
+      }
+      w.desktop.emit("peers", peers);
+    }
+  }
+
+  /** A member's window closes: the others stop hearing of her. */
+  remove(index: number): void {
+    this.gone.add(index);
+    this.tellPeers();
+  }
+
+  async run(seconds: number, each?: (t: number) => void | boolean, dt = DT): Promise<number> {
+    const n = Math.round(seconds / dt);
+    for (let i = 0; i < n; i++) {
+      if (each && each(i * dt) === true) return i * dt;
+      await this.tick(dt);
+    }
+    return n * dt;
+  }
+
+  async until(cond: () => boolean, limit: number, what = "condition", each?: (t: number) => void): Promise<number> {
+    const n = Math.round(limit / DT);
+    for (let i = 0; i < n; i++) {
+      each?.(i * DT);
+      await this.tick();
+      if (cond()) return (i + 1) * DT;
+    }
+    const where = this.worlds.map((w) => `${w.name}: ${w.mode} ${fmt(w.pos)} ${w.in.social.session?.phase ?? "-"}`).join("; ");
+    throw new Error(`timed out after ${limit}s waiting for ${what} (${where})`);
+  }
+
+  /** Everyone standing on her feet. */
+  async settle(limit = 8): Promise<void> {
+    await this.until(() => this.worlds.every((w) => w.support !== null && ["idle", "walk", "sit", "rest"].includes(w.mode)), limit, "everyone standing");
+  }
+
+  assertClean(): void {
+    const all = [...this.problems, ...this.worlds.flatMap((w) => w.problems.map((p) => `${w.name}: ${p}`))];
+    if (all.length) throw new Error(`invariants broken:\n  ${all.join("\n  ")}`);
+  }
 }

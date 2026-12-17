@@ -30,7 +30,7 @@ look.append(body.element);
 seeThrough(init.settings);
 look.style.transition = "opacity .2s ease";
 document.body.append(look, fx.element);
-const brain = new Brain(body, desktop, fx, init.settings, init.index);
+const brain = new Brain(body, desktop, fx, init.settings, init.index, { name: init.character.name });
 let frameRate: number = init.settings.frameRate;
 desktop.on("settings", (s) => {
   frameRate = s.frameRate;
@@ -44,7 +44,7 @@ function seeThrough(s: CompanionSettings): void {
 
 /** A soft shadow cast on the desktop behind her, up and to the left of the light. */
 function shadow(): void {
-  const h = brain.window.h / 2.15 / devicePixelRatio;
+  const h = brain.height / devicePixelRatio;
   body.element.style.filter = `drop-shadow(${-0.05 * h}px ${0.018 * h}px ${0.022 * h}px rgb(0 0 0 / .28))`;
 }
 
@@ -73,7 +73,7 @@ desktop.on("cursor", (p) => {
     setCatching(true);
     return;
   }
-  const w = brain.window;
+  const w = brain.frame;
   if (p.x < w.x || p.y < w.y || p.x >= w.x + w.w || p.y >= w.y + w.h) {
     setCatching(false);
     return;
@@ -85,10 +85,23 @@ desktop.on("cursor", (p) => {
   setCatching(brain.hits(p));
 });
 
+// Page coordinates count from the real window, which grows while a bubble needs the room.
 const toScreen = (e: MouseEvent): Point => ({
-  x: brain.window.x + e.clientX * devicePixelRatio,
-  y: brain.window.y + e.clientY * devicePixelRatio,
+  x: brain.frame.x + e.clientX * devicePixelRatio,
+  y: brain.frame.y + e.clientY * devicePixelRatio,
 });
+
+// While the window has grown for a bubble, her body moves into it by as much,
+// so she stays exactly where she was on screen.
+let stageX = 0;
+let stageY = 0;
+function stage(): void {
+  const at = brain.stage;
+  if (at.x === stageX && at.y === stageY) return;
+  stageX = at.x;
+  stageY = at.y;
+  look.style.transform = stageX || stageY ? `translate(${stageX}px, ${stageY}px)` : "";
+}
 
 addEventListener("pointerdown", (e) => {
   // The menu opens on "contextmenu", after the right button comes up, so the
@@ -129,6 +142,7 @@ function frame(now: number): void {
   const rate = brain.dozing ? Math.min(15, frameRate) : frameRate;
   if (owed >= 0.92 / rate) {
     brain.tick(Math.min(owed, 0.1));
+    stage();
     owed = 0;
   }
   requestAnimationFrame(frame);

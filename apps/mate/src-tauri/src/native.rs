@@ -28,22 +28,25 @@ use windows::{
                 AllowSetForegroundWindow, AppendMenuW, ChangeWindowMessageFilterEx,
                 CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
                 GWL_EXSTYLE, GetForegroundWindow, GetMessageW, GetWindowLongW,
-                GetWindowThreadProcessId, HWND_MESSAGE, HWND_TOPMOST, IsWindow, IsWindowVisible,
-                MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW,
-                RegisterClassW, RegisterWindowMessageW, STYLESTRUCT, SWP_FRAMECHANGED,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-                SetForegroundWindow, SetWindowLongW, SetWindowPos, TPM_NONOTIFY, TPM_RETURNCMD,
-                TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_EX_STYLE, WINDOW_STYLE, WINDOWPOS,
-                WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCDESTROY,
-                WM_NULL, WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_APPWINDOW,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+                GetWindowThreadProcessId, HMENU, HWND_MESSAGE, HWND_TOPMOST, IsWindow,
+                IsWindowVisible, MA_NOACTIVATE, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG,
+                MSGFLT_ALLOW, PostMessageW, RegisterClassW, RegisterWindowMessageW, STYLESTRUCT,
+                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+                SWP_NOZORDER, SetForegroundWindow, SetWindowLongW, SetWindowPos, TPM_NONOTIFY,
+                TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_EX_STYLE, WINDOW_STYLE,
+                WINDOWPOS, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_MOUSEACTIVATE,
+                WM_NCDESTROY, WM_NULL, WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WNDCLASSW,
+                WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
     core::{HSTRING, Owned, PCSTR, PCWSTR, w},
 };
 
-use crate::{desktop, menu};
+use crate::{
+    desktop,
+    menu::{self, Step},
+};
 
 /// Named per Windows session, like the Dock's own objects.
 const INSTANCE_MUTEX: PCWSTR = w!("Local\\Muelle.Mate");
@@ -266,27 +269,71 @@ pub fn open_menu(index: usize, x: i32, y: i32) {
     }
 }
 
+/// The popup menu with every entry of `menu::MENU`, its submenus attached
+/// (destroying it destroys them). "Play together" is greyed out unless
+/// `play`.
+fn build_menu(spanish: bool, play: bool) -> Option<HMENU> {
+    // SAFETY: Creates menus owned by the caller; the strings live through
+    // each call, and a submenu that cannot be attached is destroyed.
+    unsafe {
+        let popup = CreatePopupMenu().ok()?;
+        // The menu being filled is the last; a submenu that could not be
+        // made is a null one, which takes nothing.
+        let mut open = vec![popup];
+        menu::walk(&mut |step| {
+            let menu = open.last().copied().unwrap_or(popup);
+            match step {
+                Step::Item(id, item) => {
+                    let flags = if menu::needs_company(item.choice) && !play {
+                        MF_STRING | MF_GRAYED
+                    } else {
+                        MF_STRING
+                    };
+                    let label = if spanish { item.spanish } else { item.english };
+                    let _ = AppendMenuW(menu, flags, id, &HSTRING::from(label));
+                }
+                Step::Separator => {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                }
+                Step::Open(_) => open.push(CreatePopupMenu().unwrap_or_default()),
+                Step::Close(submenu) => {
+                    let Some(sub) = open.pop().filter(|sub| !sub.is_invalid()) else {
+                        return;
+                    };
+                    let parent = open.last().copied().unwrap_or(popup);
+                    let label = if spanish {
+                        submenu.spanish
+                    } else {
+                        submenu.english
+                    };
+                    if AppendMenuW(
+                        parent,
+                        MF_STRING | MF_POPUP,
+                        sub.0 as usize,
+                        &HSTRING::from(label),
+                    )
+                    .is_err()
+                    {
+                        let _ = DestroyMenu(sub);
+                    }
+                }
+            }
+        });
+        Some(popup)
+    }
+}
+
 fn show_menu(app: &AppHandle, owner: HWND, index: usize, at: (i32, i32)) {
     let spanish = crate::app::spanish(app);
+    let play = crate::app::can_play(app, index);
     apply_theme(!muelle_shell::system::uses_light_theme());
-    // SAFETY: The menu is ours and destroyed before returning; the strings
-    // live through each call. As for the Dock's menus, the owner must be in
-    // front for a click outside to close the menu.
+    let Some(popup) = build_menu(spanish, play) else {
+        return;
+    };
+    // SAFETY: The menu is ours and destroyed before returning. As for the
+    // Dock's menus, the owner must be in front for a click outside to close
+    // the menu.
     let chosen = unsafe {
-        let Ok(popup) = CreatePopupMenu() else {
-            return;
-        };
-        for (position, item) in menu::ITEMS.iter().enumerate() {
-            let _ = match item {
-                None => AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null()),
-                Some(choice) => AppendMenuW(
-                    popup,
-                    MF_STRING,
-                    menu::command_id(position),
-                    &HSTRING::from(menu::label(*choice, spanish)),
-                ),
-            };
-        }
         let previous = GetForegroundWindow();
         come_forward(owner);
         let chosen = TrackPopupMenuEx(

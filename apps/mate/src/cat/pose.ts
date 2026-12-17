@@ -5,7 +5,7 @@
 // cat sitting upright is CAT_HEIGHT units from the ground to the ear tips.
 // The body mirrors x by the side the cat faces when it draws.
 
-import type { Gesture, Mood } from "../types";
+import { DANCE_BPM, DANCE_PHRASE_BEATS, HIGH_FIVE_SLAP, RPS_PAPER, RPS_REVEAL, RPS_SCISSORS, type Gesture, type Mood } from "../types";
 
 export const CAT_HEIGHT = 235;
 /** The scruff, where a held cat hangs from, in units above the ground. */
@@ -39,7 +39,19 @@ export const EAR_OUT = TAIL_A + TAIL_SEGMENTS;
 export const EAR_FLAT = EAR_OUT + 1;
 export const LEAN = EAR_OUT + 2;
 export const BOUNCE = EAR_OUT + 3;
-export const POSE_SIZE = EAR_OUT + 4;
+// A turntable turn of the upright cat as cos and sin (1, 0 faces the viewer;
+// 0, 1 shows his side with the front toward +x; -1, 0 his back), for the
+// spin and for turning toward a partner. Families leave it at (1, 0).
+export const SPIN_C = EAR_OUT + 4;
+export const SPIN_S = EAR_OUT + 5;
+/** Claws out on the near front paw (scissors), 0 … 1. */
+export const CLAWS = EAR_OUT + 6;
+/** A front paw up in front of the collar and face (near, far), 0 … 1: its leg is drawn over them. */
+export const OVER_N = EAR_OUT + 7;
+export const OVER_F = EAR_OUT + 8;
+/** How the tail runs in depth as it goes out to the side, for the turntable: + back, - forward round him. */
+export const TAIL_Z = EAR_OUT + 9;
+export const POSE_SIZE = EAR_OUT + 10;
 
 /** Upper and lower segment lengths of front and hind legs. */
 export const LEG_LENGTH = [
@@ -131,6 +143,12 @@ function rest(o: Float64Array, earOut = 0, earFlat = 1): void {
   o[EAR_FLAT] = earFlat;
   o[LEAN] = 0;
   o[BOUNCE] = 0;
+  o[SPIN_C] = 1;
+  o[SPIN_S] = 0;
+  o[CLAWS] = 0;
+  o[OVER_N] = 0;
+  o[OVER_F] = 0;
+  o[TAIL_Z] = 0.7;
 }
 
 // ------------------------------------------------------------- families
@@ -347,6 +365,8 @@ export const SIDE_ON: Record<Family, boolean> = {
 export const GESTURES = [
   "wave", "reach", "shy", "cheer", "talk", "pat",
   "heart", "fingerHeart", "peace", "waveBoth", "hug", "sway", "bounce", "kick", "chin", "tilt", "search", "yawn",
+  "danceStep", "danceSpin", "danceWave", "danceHop", "danceIdol", "danceRobot",
+  "pattyCake", "rps", "highFive", "clap", "listen",
 ] as const satisfies readonly Gesture[];
 export type CatGesture = (typeof GESTURES)[number];
 /** Where each gesture's weight sits in GESTURES. */
@@ -436,6 +456,7 @@ function overEye(o: Float64Array, i: number, ex: number, w: number, bend: number
  */
 export function gestures(
   o: Float64Array, weights: Float64Array, t: number, gt: number, lookX: number, lookY: number, loaf: number, ledge: number,
+  variant = 0,
 ): void {
   const fn = LEGS + FN * LEG_SIZE;
   const ff = LEGS + FF * LEG_SIZE;
@@ -497,6 +518,7 @@ export function gestures(
     o[EAR_FLAT] = lerp(o[EAR_FLAT], 0.86, pat);
   }
   idle(o, weights, t, gt, lookX, loaf, ledge);
+  moves(o, weights, t, gt, lookX, lookY, loaf, ledge, variant);
 }
 
 /** The idle gestures that layer on a resting base. */
@@ -634,6 +656,476 @@ function idle(o: Float64Array, weights: Float64Array, t: number, gt: number, loo
   }
 }
 
+// ------------------------------------------------------------- dances and games
+
+const TAU = Math.PI * 2;
+/** Seconds a beat. */
+export const BEAT = 60 / DANCE_BPM;
+
+/** Signed distance in beats from `b` to the nearest beat `k` (0 … 7) of a phrase. */
+function toBeat(b: number, k: number): number {
+  const n = DANCE_PHRASE_BEATS;
+  return ((((b - k) % n) + 1.5 * n) % n) - n / 2;
+}
+
+/** A soft hit on beat `k` (0 … 7, beat k + 1) of every phrase, `width` beats wide. */
+function onBeat(b: number, k: number, width: number): number {
+  const d = toBeat(b, k) / width;
+  return Math.exp(-d * d);
+}
+
+/** Moves a paw toward (x, y) by weight `w`, with its bend, turn up, beans, size and outline. */
+function paw(o: Float64Array, i: number, x: number, y: number, w: number, bend: number, raise: number, beans: number, size = 1, line = 1): void {
+  const b = LEGS + i * LEG_SIZE;
+  o[b + PX] = lerp(o[b + PX], x, w);
+  o[b + PY] = lerp(o[b + PY], y, w);
+  o[b + BEND] = lerp(o[b + BEND], bend, w);
+  o[b + RAISE] = lerp(o[b + RAISE], raise, w);
+  o[b + BEANS] = lerp(o[b + BEANS], beans, w);
+  o[b + PAW] = lerp(o[b + PAW], size, w);
+  o[b + LINE] = lerp(o[b + LINE], line, w);
+}
+
+/** Moves the whole cat sideways (a step or a hop to the side). */
+function shiftX(o: Float64Array, dx: number): void {
+  o[HX] += dx;
+  o[CX] += dx;
+  o[BX] += dx;
+  o[TAIL_X] += dx;
+  for (let i = 0; i < 4; i++) {
+    const b = LEGS + i * LEG_SIZE;
+    o[b + RX] += dx;
+    o[b + PX] += dx;
+  }
+}
+
+/** Sitting up tall on the haunches: head, chest and shoulders rise. */
+function sitUp(o: Float64Array, w: number): void {
+  o[HY] -= 12 * w;
+  o[CY] -= 8 * w;
+  o[CRY] += 5 * w;
+  o[CRX] -= 2 * w;
+  o[LEGS + FN * LEG_SIZE + RY] -= 8 * w;
+  o[LEGS + FF * LEG_SIZE + RY] -= 8 * w;
+}
+
+/** Marks the front paws as up in front of the collar and face. */
+function over(o: Float64Array, n: number, f: number): void {
+  if (n > o[OVER_N]) o[OVER_N] = n;
+  if (f > o[OVER_F]) o[OVER_F] = f;
+}
+
+/** Swings the whole tail by `a` radians, more toward the tip. */
+function tailSwing(o: Float64Array, a: number): void {
+  for (let i = 0; i < TAIL_SEGMENTS; i++) o[TAIL_A + i] += a * (0.35 + (0.65 * i) / TAIL_SEGMENTS);
+}
+
+// The robot, one key a beat: head turn, head tilt; near paw out and up from
+// its shoulder and how raised (0 rests where the pose has it); far paw the
+// same; the tail's angle; ears out.
+const UP_OUT = 28, UP_Y = -46, SIDE_OUT = 44, SIDE_Y = -4, FWD_OUT = 6, FWD_Y = -16;
+const ROBOT = [
+  [0.6, 0, UP_OUT, UP_Y, 1, 0, 0, 0, -0.5, 0.16],
+  [0, 0, 0, 0, 0, UP_OUT, UP_Y, 1, -0.12, -0.06],
+  [-0.6, 0, SIDE_OUT, SIDE_Y, 1, SIDE_OUT, SIDE_Y, 1, -0.5, 0.16],
+  [0, 0.22, UP_OUT, UP_Y, 1, UP_OUT, UP_Y, 1, -0.12, -0.06],
+  [0.6, 0, SIDE_OUT, SIDE_Y, 1, 0, 0, 0, -0.5, 0.16],
+  [-0.6, 0, 0, 0, 0, SIDE_OUT, SIDE_Y, 1, -0.12, -0.06],
+  [0, 0, FWD_OUT, FWD_Y, 1, FWD_OUT, FWD_Y, 1, -0.32, 0.16],
+  [0, -0.22, UP_OUT, UP_Y, 1, SIDE_OUT, SIDE_Y, 1, -0.32, -0.06],
+] as const;
+const R_TURN = 0, R_TILT = 1, R_NX = 2, R_NY = 3, R_NR = 4, R_FX = 5, R_FY = 6, R_FR = 7, R_TAIL = 8, R_EAR = 9;
+
+/** The robot's value `j` at beat `k` (0 … 7), snapping from the last key with a small servo overshoot. */
+function robot(j: number, k: number, snap: number): number {
+  const a = ROBOT[(k + 7) % 8][j];
+  return a + (ROBOT[k][j] - a) * snap;
+}
+
+/** Where a robot paw goes: from its pose's own paw toward its shoulder plus (out, up). */
+function robotPaw(o: Float64Array, i: number, out: number, y: number, raised: number, w: number): void {
+  const b = LEGS + i * LEG_SIZE;
+  const dir = i === FN ? 1 : -1;
+  const x = lerp(o[b + PX], o[b + RX] + dir * out, raised);
+  const py = lerp(o[b + PY], o[b + RY] + y, raised);
+  // Resting, the leg melts into the chest as the pose has it.
+  paw(o, i, x, py, w, -0.75 * dir * raised, raised, raised, 1, lerp(o[b + LINE], 1, raised));
+}
+
+/**
+ * The dances and the games with another companion. Dances keep DANCE_BPM
+ * from gestureTime 0; "full" is the share sitting up on the floor, where the
+ * whole cat moves; on a ledge or in a loaf only head, paws and tail do.
+ */
+function moves(
+  o: Float64Array, weights: Float64Array, t: number, gt: number, lookX: number, lookY: number, loaf: number, ledge: number,
+  variant: number,
+): void {
+  const step = weights[G.danceStep];
+  const spin = weights[G.danceSpin];
+  const waving = weights[G.danceWave];
+  const hop = weights[G.danceHop];
+  const idol = weights[G.danceIdol];
+  const bot = weights[G.danceRobot];
+  const patty = weights[G.pattyCake];
+  const rps = weights[G.rps];
+  const high = weights[G.highFive];
+  const clap = weights[G.clap];
+  const listen = weights[G.listen];
+  if (step + spin + waving + hop + idol + bot + patty + rps + high + clap + listen < 0.001) return;
+  const fn = LEGS + FN * LEG_SIZE;
+  const ff = LEGS + FF * LEG_SIZE;
+  const hn = LEGS + HN * LEG_SIZE;
+  const hf = LEGS + HF * LEG_SIZE;
+  const up = 1 - loaf;
+  const full = clamp(1 - loaf - ledge, 0, 1);
+  const look = Number.isFinite(lookX);
+  const b = gt / BEAT;
+  const pb = b % DANCE_PHRASE_BEATS;
+  // The turntable turn this frame (radians, front toward +x).
+  let psi = 0;
+
+  if (step > 0.001) {
+    // Side to side with the beat, the leading paw tapping out on it, a bob,
+    // the tail swishing; both paws pat together on beats 4 and 8.
+    const w = step;
+    const c = Math.cos(Math.PI * b);
+    const lr = Math.sign(c) * Math.sqrt(Math.abs(c)); // +1 on beats 1, 3, 5, 7
+    const sn = Math.sin(Math.PI * b);
+    const liftN = Math.max(0, -sn);
+    const liftF = Math.max(0, sn);
+    const dip = 0.5 + 0.5 * Math.cos(TAU * b);
+    const x = 12 * lr * full * w;
+    o[HX] += x * 1.15;
+    o[CX] += x;
+    o[BX] += x * 0.55;
+    o[TAIL_X] += x * 0.5;
+    o[fn + RX] += x;
+    o[ff + RX] += x;
+    o[hn + PX] += x * 0.7;
+    o[hf + PX] += x * 0.7;
+    o[hn + PY] -= 5 * liftN * full * w;
+    o[hf + PY] -= 5 * liftF * full * w;
+    o[fn + PX] += x + 13 * Math.max(0, lr) * w;
+    o[ff + PX] += x - 13 * Math.max(0, -lr) * w;
+    o[fn + PY] -= 17 * liftN * w;
+    o[ff + PY] -= 17 * liftF * w;
+    o[HY] += 3.5 * dip * w;
+    o[CY] += 2 * dip * w;
+    o[CRY] -= 1.2 * dip * w;
+    o[TILT] += 0.15 * lr * w;
+    o[LEAN] += 0.03 * lr * full * w;
+    o[EAR_OUT] += 0.06 * dip * w;
+    tailWave(o, 0.5 * w, Math.PI * b + 1, 0);
+    const pat = (onBeat(b, 3, 0.32) + onBeat(b, 7, 0.32)) * w;
+    if (pat > 0.001) {
+      headPoint(o, o[TURN] * 16, 62);
+      setPaw(o, FN, onHead.x + 9, onHead.y, pat, -0.4, 1);
+      setPaw(o, FF, onHead.x - 9, onHead.y, pat, 0.4, 1);
+      over(o, pat, pat);
+    }
+  }
+
+  if (spin > 0.001) {
+    // Chasing his tail once round (beats 1–6), then two happy bounces. On a
+    // ledge or in a loaf he looks round at his tail and bats at it instead.
+    const w = spin;
+    const turnW = w * full;
+    const seated = w - turnW;
+    const chase = smooth01(pb / 0.5) * (1 - smooth01((pb - 5.5) / 0.5));
+    let a = TAU * smooth01(pb / 6);
+    if (a > Math.PI) a -= TAU;
+    psi += a * turnW;
+    o[TURN] += 0.3 * Math.sin(a * turnW);
+    // Leading with his nose, head low, ears out, the tail up and curled forward.
+    o[TURN] += 0.3 * chase * turnW;
+    o[HY] += 5 * chase * turnW;
+    o[TILT] += 0.1 * chase * turnW;
+    o[EAR_OUT] += 0.12 * chase * w;
+    tailTo(o, chase * turnW, -40, -18, -1.5, 0.14, 0.8, 0.22, gt * 9);
+    o[TAIL_Z] = lerp(o[TAIL_Z], -1.1, chase * turnW);
+    const trot = Math.sin(TAU * b);
+    o[fn + PY] -= 8 * Math.max(0, trot) * chase * turnW;
+    o[ff + PY] -= 8 * Math.max(0, -trot) * chase * turnW;
+    o[hn + PY] -= 5 * Math.max(0, -trot) * chase * turnW;
+    o[hf + PY] -= 5 * Math.max(0, trot) * chase * turnW;
+    if (seated > 0.001) {
+      // Looking round at the tail, the far paw batting at it as it flicks by.
+      const s = chase * seated;
+      o[TURN] -= 0.55 * s;
+      o[TILT] -= 0.1 * s;
+      o[HX] -= 6 * s;
+      const bat = Math.sin(TAU * b);
+      paw(o, FF, o[ff + PX] - 22 - 6 * bat, o[ff + PY] - 24 + 8 * Math.cos(TAU * b), s, 0.5, 1, 1);
+      tailWave(o, 0.45 * s, gt * 7, 0.6 * s);
+    }
+    // Two bounces, landing on beat 8 and on the next phrase's beat 1, paws up.
+    const after = pb - 6;
+    const bounce = after > 0 ? Math.sin(Math.PI * (after % 1)) : 0;
+    const cheer = smooth01((pb - 5.6) / 0.5) * (1 - smooth01((pb - 7.3) / 0.65)) * w;
+    o[BOUNCE] -= 14 * bounce * (0.3 + 0.7 * full) * w;
+    if (cheer > 0.001) {
+      setPaw(o, FN, o[fn + RX] + 30, o[fn + RY] - 52 - 4 * bounce, cheer, -0.6, 1);
+      setPaw(o, FF, o[ff + RX] - 30, o[ff + RY] - 52 - 4 * bounce, cheer, 0.6, 1);
+      over(o, cheer, cheer);
+    }
+  }
+
+  if (waving > 0.001) {
+    // Sitting up, both paws up high swaying side to side together, one sweep
+    // a beat; the tail sweeps the other way.
+    const w = waving;
+    sitUp(o, w * up);
+    const sw = Math.cos(Math.PI * b);
+    o[TILT] += 0.1 * sw * w;
+    o[HX] += 3 * sw * w;
+    o[LEAN] += 0.03 * sw * full * w;
+    // Paws up over his head: the legs go up behind it, the paws peek out
+    // above, the outer one dipping a little at each end of the sway.
+    shoulder(o, FN, 4, -10 * up, w);
+    shoulder(o, FF, -4, -10 * up, w);
+    const arc = Math.sign(sw) * Math.abs(sw) ** 0.6;
+    const outN = Math.max(0, arc);
+    const outF = Math.max(0, -arc);
+    headPoint(o, 40 + 34 * arc, -104 + 20 * outN - 6 * outF);
+    setPaw(o, FN, onHead.x, onHead.y, w, 0, 1);
+    headPoint(o, -40 + 34 * arc, -104 + 20 * outF - 6 * outN);
+    setPaw(o, FF, onHead.x, onHead.y, w, 0, 1);
+    tailSwing(o, -0.45 * sw * w * up);
+    tailWave(o, 0.15 * w, Math.PI * b, 0);
+  }
+
+  if (hop > 0.001) {
+    // Pronking: up on all fours, legs stiff, little hops landing on every
+    // beat, zigzagging, a bigger one every fourth. Seated: a bob on the beat.
+    const w = hop;
+    const fw = w * full;
+    const sw = w - fw;
+    const n = Math.floor(b);
+    const f = b - n;
+    const h = 4 * f * (1 - f) * (n % 4 === 3 ? 1.45 : 1);
+    const land = Math.exp(-((f / 0.1) ** 2)) + Math.exp(-(((1 - f) / 0.1) ** 2));
+    if (fw > 0.001) {
+      o[HY] -= 12 * fw;
+      o[CY] -= 14 * fw;
+      o[CRY] -= 2 * fw;
+      o[BY] -= 12 * fw;
+      o[BRX] -= 14 * fw;
+      o[BRY] -= 6 * fw;
+      legTo(o, FN, 17, -66, 16, -8, fw);
+      legTo(o, FF, -17, -66, -16, -8, fw);
+      legTo(o, HN, 32, -42, 34, -8, fw);
+      legTo(o, HF, -32, -42, -34, -8, fw);
+      o[BOUNCE] -= 22 * h * fw;
+      o[HY] += 5 * land * fw;
+      o[CY] += 3 * land * fw;
+      o[CRY] -= 2 * land * fw;
+      shiftX(o, 6 * Math.cos(Math.PI * b) * fw);
+      o[LEAN] -= 0.06 * Math.sin(Math.PI * b) * fw;
+      tailTo(o, fw, -34, -44, -0.75, 0.05, 0.9, 0.2, TAU * b + 1);
+    }
+    if (sw > 0.001) {
+      o[HY] -= 7 * h * sw;
+      o[CY] -= 3 * h * sw;
+      o[fn + PY] -= 8 * h * sw;
+      o[ff + PY] -= 8 * h * sw;
+      tailWave(o, 0.2 * sw, TAU * b, 0);
+    }
+    o[EAR_OUT] += 0.1 * h * w;
+    o[EAR_FLAT] *= 1 - 0.1 * land * w;
+  }
+
+  if (idol > 0.001) {
+    // Sitting up, paws together under the chin ("please"), swaying and
+    // tilting his head, a wink on beat 4; on beat 8 a paw shoots up: ta-da.
+    const w = idol;
+    sitUp(o, w * up);
+    const sway = Math.cos((Math.PI * b) / 2);
+    const dip = 0.5 + 0.5 * Math.cos(TAU * b);
+    const pose = smooth01((pb - 6.65) / 0.35) * (1 - smooth01((pb - 7.45) / 0.55));
+    const wind = onBeat(b, 6, 0.45) * (1 - pose);
+    o[TILT] += (0.16 * sway * (1 - pose) - 0.2 * pose) * w;
+    o[HX] += (4 * sway * (1 - pose) - 4 * pose) * w;
+    o[LEAN] += 0.03 * sway * full * (1 - pose) * w;
+    o[HY] += (2.5 * dip + 5 * wind) * w;
+    o[BOUNCE] -= 6 * onBeat(b, 7, 0.18) * (0.4 + 0.6 * full) * w;
+    headPoint(o, o[TURN] * 16, 60 - 3 * wind);
+    const bob = 1.5 * dip;
+    setPaw(o, FN, onHead.x + 11, onHead.y + bob, w, -0.4, 1);
+    setPaw(o, FF, onHead.x - 11, onHead.y + bob, w, 0.4, 1);
+    over(o, w, w);
+    if (pose > 0.001) {
+      shoulder(o, FN, 10, -26 * up, w * pose);
+      headPoint(o, 84 - 10 * loaf, -22 + 30 * loaf);
+      setPaw(o, FN, onHead.x, onHead.y, w * pose, -0.7, 1);
+    }
+    tailWave(o, 0.3 * w, (Math.PI * b) / 2, 0.3 * pose * w);
+  }
+
+  if (bot > 0.001) {
+    // Stiff poses snapping on each beat: head ticks, paws at right angles,
+    // ears flicking; the tail a stiff rod that ticks too, then flicks (beats 7–8).
+    const w = bot;
+    const k = Math.floor(pb);
+    const fr = pb - k;
+    const s0 = smooth01(fr / 0.17);
+    const snap = s0 + 0.1 * Math.sin(clamp((fr - 0.1) / 0.25, 0, 1) * Math.PI);
+    o[TURN] += robot(R_TURN, k, snap) * w;
+    o[TILT] += robot(R_TILT, k, snap) * w;
+    o[EAR_OUT] += robot(R_EAR, k, snap) * w;
+    o[HY] += 2.5 * (1 - s0) * w;
+    const nr = robot(R_NR, k, s0);
+    const fr2 = robot(R_FR, k, s0);
+    robotPaw(o, FN, robot(R_NX, k, s0), robot(R_NY, k, s0), nr, w);
+    robotPaw(o, FF, robot(R_FX, k, s0), robot(R_FY, k, s0), fr2, w);
+    over(o, nr * w, fr2 * w);
+    const flick = smooth01((pb - 6) / 0.2);
+    const tip = 0.9 * Math.sin(gt * 22) * flick;
+    tailTo(o, w * full, -40, -16, robot(R_TAIL, k, snap), 0, tip, 0, 0);
+    if (w > full + 0.001) tailWave(o, 0, 0, tip * (w - w * full));
+  }
+
+  if (patty > 0.001) {
+    // Pat-a-cake, sitting up and turned to the partner (+x): both paws tap
+    // his chest on beats 1, 3, 5, 7; a paw pats forward on 2, 4, 6, both on 8.
+    const w = patty;
+    sitUp(o, w * up);
+    psi += 0.42 * w * up;
+    const chest = onBeat(b, 0, 0.28) + onBeat(b, 2, 0.28) + onBeat(b, 4, 0.28) + onBeat(b, 6, 0.28);
+    const n = onBeat(b, 1, 0.3) + onBeat(b, 5, 0.3) + onBeat(b, 7, 0.3);
+    const f = onBeat(b, 3, 0.3) + onBeat(b, 7, 0.3);
+    // Ready: paws up in front of the chest, apart; a tap brings them
+    // together on the chest; a pat reaches out past his cheek to the partner.
+    headPoint(o, o[TURN] * 16, 66);
+    const cx = onHead.x;
+    const cy = onHead.y;
+    const nx = cx + 20 + chest * (8 - 20) + n * (82 - 20);
+    const ny = cy + 8 + chest * 2 + n * (-8 - 8);
+    const fx = cx - 18 + chest * (-8 + 18) + f * (70 + 18);
+    const fy = cy + 8 + chest * 2 + f * (-12 - 8);
+    paw(o, FN, nx, ny, w, 0.1 - 0.5 * n, 1, 0.35 + 0.65 * n);
+    paw(o, FF, fx, fy, w, -0.1, 1, 0.35 + 0.65 * f);
+    over(o, w, w);
+    o[LEAN] += 0.04 * Math.min(1, n + f) * full * w;
+    o[HY] += 2.5 * chest * w;
+    o[TILT] += 0.06 * Math.sin(Math.PI * b * 0.5) * w;
+    tailWave(o, 0.25 * w, Math.PI * b, 0);
+  }
+
+  if (rps > 0.001) {
+    // Rock-paper-scissors: the near paw pumps (down at 0, 0.45, 0.9 s), then
+    // shows the hand at RPS_REVEAL, held toward the partner.
+    const w = rps;
+    sitUp(o, 0.6 * w * up);
+    psi += 0.38 * w * up;
+    const shown = smooth01((gt - RPS_REVEAL + 0.12) / 0.12);
+    const pump = gt < RPS_REVEAL ? Math.sin(Math.PI * ((gt % 0.45) / 0.45)) : 0;
+    const rx = o[fn + RX];
+    const ry = o[fn + RY];
+    const x = rx + lerp(22, 54, shown);
+    const y = ry + lerp(-22 - 20 * pump, -26, shown);
+    let beans = 0;
+    let raise = 0.35;
+    let size = 0.95;
+    if (variant === RPS_PAPER) {
+      beans = shown;
+      raise = lerp(0.35, 1, shown);
+      size = lerp(0.95, 1.18, shown);
+    } else if (variant === RPS_SCISSORS) {
+      raise = lerp(0.35, 0.85, shown);
+      o[CLAWS] = lerp(o[CLAWS], 1, shown * w);
+    }
+    paw(o, FN, x, y, w, -0.6, raise, beans, size);
+    over(o, w, 0);
+    o[HY] += 2 * pump * w;
+    o[EAR_OUT] -= 0.08 * shown * w;
+  }
+
+  if (high > 0.001) {
+    // A paw up toward the partner's head, the slap at HIGH_FIVE_SLAP, a happy
+    // bounce back down, settled by 1.4 s.
+    const w = high;
+    psi += 0.32 * w * up;
+    const raise = smooth01(gt / 0.42) * (1 - smooth01((gt - 0.82) / 0.5)) * w;
+    const slap = Math.exp(-(((gt - HIGH_FIVE_SLAP) / 0.07) ** 2));
+    const bounce = Math.sin(Math.PI * clamp((gt - 0.66) / 0.42, 0, 1));
+    if (raise > 0.001) {
+      sitUp(o, 0.5 * raise * up);
+      shoulder(o, FN, 6, -20 * up, raise);
+      let dx = 0.55;
+      let dy = -0.84;
+      if (look) {
+        dx = lookX - o[fn + RX];
+        dy = Math.min(lookY - o[fn + RY], -Math.abs(dx));
+        const d = Math.hypot(dx, dy) || 1;
+        dx /= d;
+        dy /= d;
+      }
+      const reach = 64 + 8 * slap;
+      setPaw(o, FN, o[fn + RX] + dx * reach, o[fn + RY] + dy * reach, raise, dx > 0 ? -0.5 : 0.5, 1);
+      o[fn + PAW] += 0.12 * slap * raise;
+      over(o, raise, 0);
+    }
+    o[BOUNCE] -= 10 * bounce * (0.4 + 0.6 * full) * w;
+    o[LEAN] += 0.04 * slap * full * w;
+    o[EAR_OUT] += 0.12 * slap * w;
+  }
+
+  if (clap > 0.001) {
+    // Sitting up, paws patting together quickly under the chin.
+    const w = clap;
+    sitUp(o, w * up);
+    const sep = Math.abs(Math.sin((gt * Math.PI) / 0.36)) ** 0.7;
+    headPoint(o, o[TURN] * 16, 66);
+    setPaw(o, FN, onHead.x + 7 + 21 * sep, onHead.y + 3 * sep, w, -0.3, 1);
+    setPaw(o, FF, onHead.x - 7 - 21 * sep, onHead.y + 3 * sep, w, 0.3, 1);
+    over(o, w, w);
+    o[HY] += 1.5 * (1 - sep) * w;
+    o[TILT] += 0.07 * Math.sin(gt * 2.2) * w;
+    o[BOUNCE] -= 2 * (1 - sep) * full * w;
+    tailWave(o, 0.2 * w, gt * 3, 0);
+  }
+
+  if (listen > 0.001) {
+    // Ears perked toward the one talking, little head tilts and a double nod
+    // now and then, paws together, the tail curled round them.
+    const w = listen;
+    const dir = look ? clamp((lookX - o[HX]) / 60, -1, 1) : 0;
+    o[EAR_OUT] -= 0.12 * w;
+    o[EAR_FLAT] *= 1 + 0.1 * w;
+    const cyc = gt % 3.4;
+    const nod = 0.5 - 0.5 * Math.cos(2 * TAU * clamp((cyc - 1.7) / 0.9, 0, 1));
+    o[HY] += 4 * nod * w;
+    o[TILT] += (0.08 * dir + 0.06 * Math.sin(gt * 0.9)) * w;
+    o[HX] += 3 * dir * w;
+    o[fn + PX] -= 5 * w;
+    o[ff + PX] += 5 * w;
+    tailTo(o, w * up, -42, -12, -4.0 - 0.5 * ledge, -0.09 + 0.05 * ledge, -1.4, 0.05, t * 1.2);
+    tailWave(o, 0, 0, 0.3 * Math.sin(gt * 2.6) * w);
+  }
+
+  if (psi !== 0) {
+    o[SPIN_C] = Math.cos(psi);
+    o[SPIN_S] = Math.sin(psi);
+    // The head turns with the body.
+    o[TURN] += 0.6 * Math.sin(psi);
+  }
+}
+
+/** Moves a leg's shoulder (or hip) and paw toward new places, the leg shown straight. */
+function legTo(o: Float64Array, i: number, rx: number, ry: number, px: number, py: number, w: number): void {
+  const b = LEGS + i * LEG_SIZE;
+  o[b + RX] = lerp(o[b + RX], rx, w);
+  o[b + RY] = lerp(o[b + RY], ry, w);
+  o[b + PX] = lerp(o[b + PX], px, w);
+  o[b + PY] = lerp(o[b + PY], py, w);
+  o[b + BEND] = lerp(o[b + BEND], 0, w);
+  o[b + RAISE] = lerp(o[b + RAISE], 0, w);
+  o[b + BEANS] = lerp(o[b + BEANS], 0, w);
+  o[b + PAW] = lerp(o[b + PAW], 1, w);
+  o[b + LINE] = lerp(o[b + LINE], 1, w);
+}
+
 // ------------------------------------------------------------- face
 
 // Eye styles (weights): open, happy ^^, closed (asleep), cross ><.
@@ -765,6 +1257,109 @@ function idleFace(f: Float64Array, gesture: Gesture, gt: number): void {
       f[F_BLUSH] = Math.max(f[F_BLUSH], 0.3);
       break;
     }
+    case "danceStep": {
+      // Smiling eyes, a little "mew" on each beat.
+      const b = gt / BEAT;
+      style(f, F_HAPPY);
+      f[F_OPEN_M] = 0.25 + 0.25 * (0.5 + 0.5 * Math.cos(TAU * b));
+      f[F_BLUSH] = 0.55;
+      break;
+    }
+    case "danceSpin": {
+      // Wide-eyed while chasing, beaming on the bounces.
+      const pb = (gt / BEAT) % DANCE_PHRASE_BEATS;
+      if (pb < 5.8) {
+        style(f, F_OPEN);
+        f[F_ROUND] = 1;
+        f[F_WIDE] = 0.1;
+        f[F_OPEN_M] = 0.3;
+        f[F_WIDE_M] = 0.6;
+        f[F_MOUTH_W] = 0.2;
+      } else {
+        style(f, F_HAPPY);
+        f[F_OPEN_M] = 0.75;
+        f[F_BLUSH] = 0.6;
+      }
+      break;
+    }
+    case "danceWave":
+      // Singing along.
+      style(f, F_HAPPY);
+      f[F_OPEN_M] = 0.35 + 0.25 * Math.max(0, Math.sin((gt / BEAT) * Math.PI));
+      f[F_BLUSH] = 0.5;
+      break;
+    case "danceHop":
+      style(f, F_OPEN);
+      f[F_ROUND] = 0.85;
+      f[F_WIDE] = 0.06;
+      f[F_OPEN_M] = 0.5;
+      f[F_BLUSH] = 0.4;
+      break;
+    case "danceIdol": {
+      // Sparkly "please" eyes, a wink on beat 4 and with the pose on beat 8.
+      const pb = (gt / BEAT) % DANCE_PHRASE_BEATS;
+      style(f, F_OPEN);
+      f[F_ROUND] = 0.7;
+      f[F_BLUSH] = 0.9;
+      f[F_OPEN_M] = 0.2;
+      const wink = smooth01((pb - 2.85) / 0.15) * (1 - smooth01((pb - 3.7) / 0.15)) + smooth01((pb - 6.85) / 0.15) * (1 - smooth01((pb - 7.75) / 0.2));
+      f[F_WINK] = wink;
+      f[F_OPEN_M] = 0.2 + 0.4 * smooth01((pb - 6.85) / 0.15) * (1 - smooth01((pb - 7.75) / 0.2));
+      break;
+    }
+    case "danceRobot":
+      // Round "beep boop" eyes, mouth shut.
+      style(f, F_OPEN);
+      f[F_ROUND] = 1;
+      f[F_WIDE] = 0.04;
+      f[F_MOUTH_W] = 0.5;
+      break;
+    case "pattyCake": {
+      const b = gt / BEAT;
+      style(f, F_HAPPY);
+      f[F_OPEN_M] = 0.3 + 0.3 * (0.5 + 0.5 * Math.cos(TAU * b));
+      f[F_BLUSH] = 0.6;
+      break;
+    }
+    case "rps":
+      // Focused while pumping, eager when the hands are out.
+      style(f, F_OPEN);
+      if (gt < RPS_REVEAL) {
+        f[F_ROUND] = 0.6;
+        f[F_LID] = 0.08;
+        f[F_MOUTH_W] = 1;
+        f[F_BLUSH] = 0.3;
+      } else {
+        f[F_ROUND] = 0.95;
+        f[F_WIDE] = 0.1;
+        f[F_OPEN_M] = 0.35;
+        f[F_WIDE_M] = 0.6;
+        f[F_MOUTH_W] = 0.3;
+      }
+      break;
+    case "highFive":
+      if (gt < HIGH_FIVE_SLAP - 0.02) {
+        style(f, F_OPEN);
+        f[F_ROUND] = 0.8;
+        f[F_OPEN_M] = 0.3;
+      } else {
+        style(f, F_HAPPY);
+        f[F_OPEN_M] = 0.7;
+        f[F_BLUSH] = 0.7;
+      }
+      break;
+    case "clap":
+      style(f, F_HAPPY);
+      f[F_OPEN_M] = 0.7;
+      f[F_BLUSH] = 0.6;
+      break;
+    case "listen":
+      // Soft attentive eyes; the body adds slow blinks.
+      style(f, F_OPEN);
+      f[F_ROUND] = 0.55;
+      f[F_BLUSH] = 0.3;
+      f[F_EAR_OUT] = -0.06;
+      break;
   }
 }
 

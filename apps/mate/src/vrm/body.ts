@@ -82,6 +82,9 @@ interface Measure {
   lowerArm: number;
   /** Head bone to the top of the head, in metres. */
   head: number;
+  /** Hip joints beside and below the hips bone, in metres. */
+  hipWidth: number;
+  hipDrop: number;
 }
 
 export async function loadVrm(data: ArrayBuffer | string): Promise<VRM> {
@@ -184,6 +187,7 @@ const NO_FLOOR = -1e4;
 const UP = new THREE.Vector3(0, 1, 0);
 const AXIS_X = new THREE.Vector3(1, 0, 0);
 const AXIS_Y = new THREE.Vector3(0, 1, 0);
+const TAU = Math.PI * 2;
 
 export class VrmBody implements Body {
   readonly kind = "vrm" as const;
@@ -217,6 +221,11 @@ export class VrmBody implements Body {
   private readonly restHips = new THREE.Vector3();
   private yaw = 0;
   private roll = 0;
+  /** A twirl on top of the yaw (dancing), and how high she is off the ground (hopping), in heights. */
+  private spin = 0;
+  private lift = 0;
+  /** Where the hips would be without the pose's offset (world), for the anchor. */
+  private readonly restAt = new THREE.Vector3();
   /** Seconds since what she rests on changed (standing ⇄ sitting), to start those moves gently. */
   private restingAge = 10;
   private restingOn: Anchor = "feet";
@@ -357,6 +366,8 @@ export class VrmBody implements Body {
       seatDrop: this.measure.seatDrop / h,
       head: this.measure.head / h,
       toe: this.measure.toe / h,
+      hipWidth: this.measure.hipWidth / h,
+      hipDrop: this.measure.hipDrop / h,
     };
   }
 
@@ -377,6 +388,8 @@ export class VrmBody implements Body {
       return p && q ? p.distanceTo(q) : fallback * height;
     };
     const foot = at("leftFoot")?.y ?? ground + height * 0.045;
+    const pelvis = at("hips");
+    const hipAt = at("leftUpperLeg");
     const toes = at("leftToes")?.y ?? foot;
     const grip = (at("upperChest") ?? at("chest") ?? at("neck"))?.y;
     const hipJoint = at("leftUpperLeg")?.y;
@@ -401,6 +414,8 @@ export class VrmBody implements Body {
       upperArm: span("leftUpperArm", "leftLowerArm", 0.15),
       lowerArm: span("leftLowerArm", "leftHand", 0.14),
       head: head !== undefined ? Math.max(0.05 * height, Math.min(box.max.y - head, skull)) : 0.15 * height,
+      hipWidth: pelvis && hipAt ? Math.abs(hipAt.x - pelvis.x) : 0.055 * height,
+      hipDrop: pelvis && hipAt ? Math.max(0, pelvis.y - hipAt.y) : 0.03 * height,
     };
   }
 
@@ -627,7 +642,15 @@ export class VrmBody implements Body {
     this.nodes[I.hips]?.position.copy(this.restHips).add(this.hipsOffset);
     this.yaw += (target.yaw - this.yaw) * (1 - Math.exp(-7 * dt));
     this.roll += (target.roll - this.roll) * (1 - Math.exp(-18 * dt));
-    this.vrm.scene.rotation.set(0, this.yaw + (this.flip ? Math.PI : 0), 0);
+    // A twirl follows the pose closely (it keeps the beat) the short way
+    // round; when it stops, she turns back to the front gently.
+    let turn = target.spin - this.spin;
+    turn -= TAU * Math.round(turn / TAU);
+    this.spin += turn * (1 - Math.exp(-(target.spin === 0 ? 6 : 30) * dt));
+    if (this.spin > Math.PI) this.spin -= TAU;
+    else if (this.spin < -Math.PI) this.spin += TAU;
+    this.lift += (target.lift - this.lift) * k;
+    this.vrm.scene.rotation.set(0, this.yaw + this.spin + (this.flip ? Math.PI : 0), 0);
     this.root.rotation.set(0, 0, this.roll);
     if (freeL || freeR) {
       // Aimed and reaching arms need the body where it is now.
@@ -758,10 +781,13 @@ export class VrmBody implements Body {
     if (hips) hips.updateWorldMatrix(true, true);
     else this.vrm.scene.updateMatrixWorld(true);
     const goal = this.goalFor(kind, S.goal);
+    // Off the ground (a hop) she rises above the anchor; the floor stays.
+    const lift = kind === "grip" ? 0 : this.lift * this.measure.height;
+    goal.y -= lift;
     // The feature (world) is in S.v: on the ground, it is the floor.
     const ground = kind === "feet" || kind === "floor";
-    this.floorY = ground ? S.v.y + 0.004 : NO_FLOOR;
-    this.clip.constant = ground ? -(S.v.y - 0.006) : -NO_FLOOR;
+    this.floorY = ground ? S.v.y - lift + 0.004 : NO_FLOOR;
+    this.clip.constant = ground ? -(S.v.y - lift - 0.006) : -NO_FLOOR;
     if (this.expecting) {
       // The window did not move after a pick-up or drop after all: keep her
       // still and ease onto the anchor.
@@ -825,8 +851,12 @@ export class VrmBody implements Body {
       if (grip) return out.setFromMatrixPosition(grip.matrixWorld);
     }
     const hips = n[I.hips];
-    if (hips) out.setFromMatrixPosition(hips.matrixWorld);
-    else out.set(0, 0, 0);
+    if (hips) {
+      out.setFromMatrixPosition(hips.matrixWorld);
+      // Across, where the hips would be without the pose's offset: a pose
+      // that sways her hips over planted feet keeps the feet in place.
+      if (hips.parent) out.x = this.restAt.copy(this.restHips).applyMatrix4(hips.parent.matrixWorld).x;
+    } else out.set(0, 0, 0);
     const l = n[I.leftUpperLeg];
     const r = n[I.rightUpperLeg];
     let seat = out.y - this.measure.seatDrop;

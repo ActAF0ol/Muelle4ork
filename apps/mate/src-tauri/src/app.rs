@@ -12,6 +12,7 @@ use std::{
 
 use muelle_config::{Config, Language};
 use serde::Serialize;
+use serde_json::Value;
 use tauri::{
     AppHandle, Emitter, EventTarget, Manager, RunEvent, State, Webview, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, ipc::Response,
@@ -19,12 +20,15 @@ use tauri::{
 
 use crate::{
     characters::{self, Character, Kind},
+    context::Context,
     desktop,
     geometry::{Ledge, Surfaces},
     menu::Choice,
     native,
+    peers::{self, Companion, Peer, PeerStatus, SentStatus},
     places::{self, Places, SavedPlace},
     settings::{CompanionSettings, settings_of},
+    typing::Typing,
     watch,
 };
 
@@ -37,6 +41,10 @@ pub const MAXIMIZED: &str = "mate://maximized";
 pub const ALARM: &str = "mate://alarm";
 pub const SETTINGS: &str = "mate://settings";
 pub const COMMAND: &str = "mate://command";
+pub const PEERS: &str = "mate://peers";
+pub const SOCIAL: &str = "mate://social";
+pub const TYPING: &str = "mate://typing";
+pub const CONTEXT: &str = "mate://context";
 
 /// The largest window side `place` accepts: more than any screen.
 const MAX_SIDE: i32 = 8192;
@@ -52,6 +60,10 @@ pub struct Mate {
     inner: Mutex<Inner>,
     /// Wakes the pointer thread when a companion comes on screen.
     pub wake: Condvar,
+    /// Held (before `inner`, never after) while the peers or the context
+    /// are worked out and sent, so they arrive in the order they were
+    /// worked out and a window never keeps an older list.
+    relay: Mutex<()>,
 }
 
 pub struct Inner {
@@ -64,6 +76,9 @@ pub struct Inner {
     pub alarms: Vec<(Instant, String)>,
     /// Characters left out for a missing file, logged once.
     missing: Vec<String>,
+    /// What the companions may talk about, once known, and its version.
+    pub context: Option<Context>,
+    pub context_version: u64,
 }
 
 /// One companion and its window.
@@ -84,6 +99,14 @@ pub struct Slot {
     /// The last values sent, so only changes go out.
     pub fullscreen: Option<bool>,
     pub maximized: Option<bool>,
+    /// Where she said she is (`status`), checked.
+    pub status: Option<PeerStatus>,
+    /// The peers list last sent.
+    pub peers_sent: Option<Vec<Peer>>,
+    /// The typing state last sent (by the pointer thread).
+    pub typing_sent: Option<Typing>,
+    /// The version of the context last sent.
+    pub context_sent: Option<u64>,
 }
 
 impl Slot {
@@ -101,6 +124,10 @@ impl Slot {
             follow: None,
             fullscreen: None,
             maximized: None,
+            status: None,
+            peers_sent: None,
+            typing_sent: None,
+            context_sent: None,
         }
     }
 
@@ -128,6 +155,10 @@ impl Mate {
         self.wake
             .wait(guard)
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn relay(&self) -> MutexGuard<'_, ()> {
+        self.relay.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -159,6 +190,94 @@ struct MateInit {
 /// Sends an event to one companion window.
 pub fn emit<S: Serialize + Clone>(app: &AppHandle, label: &str, event: &str, payload: S) {
     let _ = app.emit_to(EventTarget::webview_window(label), event, payload);
+}
+
+/// Tells each ready companion on screen (and the window `also`, just
+/// started) which others are out, when that changed for her: every other
+/// one on screen that said where she is.
+pub fn share_peers(app: &AppHandle, also: Option<&str>) {
+    let mate = app.state::<Mate>();
+    let _order = mate.relay();
+    let sends: Vec<(String, Vec<Peer>)> = {
+        let mut inner = mate.lock();
+        let lists: Vec<(usize, Vec<Peer>)> = {
+            let out: Vec<Companion<'_>> = inner
+                .slots
+                .iter()
+                .map(|slot| Companion {
+                    index: slot.index,
+                    kind: slot.character.kind,
+                    name: &slot.character.name,
+                    on_screen: slot.ready && slot.on_screen(),
+                    status: slot.status,
+                })
+                .collect();
+            inner
+                .slots
+                .iter()
+                .filter(|slot| {
+                    slot.ready && (slot.on_screen() || also == Some(slot.label.as_str()))
+                })
+                .map(|slot| (slot.index, peers::peers_for(slot.index, &out)))
+                .collect()
+        };
+        let mut sends = Vec::new();
+        for (index, peers) in lists {
+            let Some(slot) = inner.slots.iter_mut().find(|slot| slot.index == index) else {
+                continue;
+            };
+            if slot.peers_sent.as_ref() != Some(&peers) {
+                sends.push((slot.label.clone(), peers.clone()));
+                slot.peers_sent = Some(peers);
+            }
+        }
+        sends
+    };
+    for (label, peers) in sends {
+        emit(app, &label, PEERS, peers);
+    }
+}
+
+/// Keeps what the companions may talk about, if it changed, and tells
+/// those on screen.
+pub fn set_context(app: &AppHandle, context: Context) {
+    {
+        let mate = app.state::<Mate>();
+        let mut inner = mate.lock();
+        if inner.context == Some(context) {
+            return;
+        }
+        inner.context = Some(context);
+        inner.context_version = inner.context_version.wrapping_add(1);
+    }
+    share_context(app, None);
+}
+
+/// Sends the context to each ready companion on screen (and the window
+/// `also`, just started) that has not had this one yet.
+pub fn share_context(app: &AppHandle, also: Option<&str>) {
+    let mate = app.state::<Mate>();
+    let _order = mate.relay();
+    let (context, labels) = {
+        let mut inner = mate.lock();
+        let Some(context) = inner.context else {
+            return;
+        };
+        let version = inner.context_version;
+        let mut labels = Vec::new();
+        for slot in inner.slots.iter_mut().filter(|slot| {
+            slot.ready
+                && (slot.on_screen() || also == Some(slot.label.as_str()))
+                && slot.context_sent != Some(version)
+        }) {
+            slot.context_sent = Some(version);
+            labels.push(slot.label.clone());
+        }
+        (context, labels)
+    };
+    for label in labels {
+        emit(app, &label, CONTEXT, context);
+    }
 }
 
 fn load_config() -> Config {
@@ -209,8 +328,11 @@ pub fn run(dock: Option<native::Dock>) {
             places_saved: None,
             alarms: Vec::new(),
             missing: Vec::new(),
+            context: None,
+            context_version: 0,
         }),
         wake: Condvar::new(),
+        relay: Mutex::new(()),
     };
     let app = tauri::Builder::default()
         .manage(mate)
@@ -223,7 +345,9 @@ pub fn run(dock: Option<native::Dock>) {
             catch_pointer,
             follow,
             menu,
-            save
+            save,
+            status,
+            social
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -327,6 +451,8 @@ fn sync_windows(app: &AppHandle) {
             }
         }
     }
+    // A companion put away leaves the others' lists.
+    share_peers(app, None);
 }
 
 fn open_window(
@@ -459,6 +585,18 @@ pub fn menu_choice(app: &AppHandle, index: usize, choice: Choice, at: (i32, i32)
     }
 }
 
+/// Whether companion `index` may offer to play together: another companion
+/// is on screen, and they are allowed to.
+pub fn can_play(app: &AppHandle, index: usize) -> bool {
+    let mate = app.state::<Mate>();
+    let inner = mate.lock();
+    inner.config.companion_social
+        && inner
+            .slots
+            .iter()
+            .any(|slot| slot.index != index && slot.ready && slot.on_screen())
+}
+
 /// Settings, open at the companions section on her screen, started from
 /// this program's folder as the Dock starts it. `true` once started.
 fn open_settings(at: (i32, i32)) -> bool {
@@ -577,6 +715,10 @@ fn init(webview: WebviewWindow, mate: State<'_, Mate>) -> Result<MateInit, Strin
         slot.fullscreen = None;
         slot.maximized = None;
         slot.follow = None;
+        slot.status = None;
+        slot.peers_sent = None;
+        slot.typing_sent = None;
+        slot.context_sent = None;
         let was_catching = std::mem::replace(&mut slot.catching, false);
         let init = MateInit {
             index: slot.index,
@@ -593,6 +735,11 @@ fn init(webview: WebviewWindow, mate: State<'_, Mate>) -> Result<MateInit, Strin
     if was_catching {
         let _ = webview.set_ignore_cursor_events(true);
     }
+    // It listens already: the others out (a reloaded page also leaves
+    // theirs until it says where it is), and what it may talk about.
+    let app = webview.app_handle();
+    share_peers(app, Some(webview.label()));
+    share_context(app, Some(webview.label()));
     Ok(init)
 }
 
@@ -653,6 +800,7 @@ fn place(webview: WebviewWindow, mate: State<'_, Mate>, x: i32, y: i32, width: i
     if show {
         let _ = webview.show();
         mate.wake.notify_all();
+        share_peers(webview.app_handle(), None);
     }
 }
 
@@ -680,6 +828,7 @@ fn show(webview: WebviewWindow, mate: State<'_, Mate>, visible: bool) {
         let _ = webview.hide();
         let _ = view.hide();
     }
+    share_peers(webview.app_handle(), None);
 }
 
 #[tauri::command]
@@ -733,4 +882,63 @@ fn save(webview: WebviewWindow, mate: State<'_, Mate>, place: SavedPlace) {
         inner.places.places.insert(id, place);
         inner.places_dirty = true;
     }
+}
+
+/// Where she is and whether she is free, for the others: kept and passed on
+/// (`mate://peers`) when it changed. At most ~4 a second per companion.
+#[tauri::command]
+fn status(webview: WebviewWindow, mate: State<'_, Mate>, status: SentStatus) {
+    let Some(status) = status.sanitized() else {
+        return;
+    };
+    {
+        let mut inner = mate.lock();
+        let Some(slot) = inner.slot_mut(webview.label()) else {
+            return;
+        };
+        if !slot.ready || slot.status == Some(status) {
+            return;
+        }
+        slot.status = Some(status);
+    }
+    share_peers(webview.app_handle(), None);
+}
+
+/// A message for companion `to`, relayed as is (`mate://social`) when it is
+/// a small tagged object for another companion out; anything else is
+/// dropped without a word.
+#[tauri::command]
+fn social(webview: WebviewWindow, mate: State<'_, Mate>, to: usize, message: Value) {
+    #[derive(Clone, Serialize)]
+    struct Social {
+        from: usize,
+        message: Value,
+    }
+    if !peers::relayable(&message) {
+        return;
+    }
+    let (from, label) = {
+        let inner = mate.lock();
+        let Some(from) = inner
+            .slot(webview.label())
+            .filter(|slot| slot.ready)
+            .map(|slot| slot.index)
+        else {
+            return;
+        };
+        let Some(target) = inner
+            .slots
+            .iter()
+            .find(|slot| slot.index == to && slot.index != from && slot.ready)
+        else {
+            return;
+        };
+        (from, target.label.clone())
+    };
+    emit(
+        webview.app_handle(),
+        &label,
+        SOCIAL,
+        Social { from, message },
+    );
 }

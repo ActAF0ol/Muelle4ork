@@ -6,6 +6,73 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.60]
+
+### English
+
+- Companions play together when two or more are out on the same screen:
+  pat-a-cake, rock, paper, scissors (a tie means another round), dancing
+  side by side, high fives and little chats in speech bubbles. Kuro joins
+  the pat-a-cake, the dancing and the chats in her own cat way. Pick **Play
+  together** in a companion's menu to start a game yourself; a companion
+  that isn't playing steps out of the way.
+- Six dances: Two-step, Twirl, Wave, Bunny hop, Idol pop and Robot. Pick one
+  from the new **Dance** menu, or **Surprise me**. Now and then they also
+  dance on their own, and the others clap or join in.
+- They stay clear while you type. When you start typing they keep out of
+  the area you're typing in, and one that is already in front of it walks
+  away. If there's no room, she tucks away and comes back a few seconds
+  after you stop. Muelle only notices that typing is happening, never which
+  keys you press.
+- They talk to you now and then: a fun fact, the weather (from the Dock's
+  weather tile), the time, or a friendly word about the kind of app you're
+  using, like code, a browser or a spreadsheet. Pick **Tell me something** in
+  the menu to hear one right away. They stay quiet while you type or are
+  away, and a speech bubble never takes the pointer or the keyboard.
+- New card in Settings, Companions, **Talk & play**:
+  - Talk to me, with a **How chatty** slider (Now and then to Chatty) and
+    Comment on the app I'm using.
+  - Play with each other.
+  - Stay clear while I type.
+- Games and dances only start while you're at the computer, and companions
+  share where they are at most once a second outside a game, so the extras
+  stay light.
+- Privacy: app comments use only the program's file name, sorted into a
+  kind of app inside Muelle. Window titles and contents are never read, and
+  nothing leaves your PC.
+
+### Español
+
+- Los acompañantes juegan entre ellos cuando hay dos o más en la misma
+  pantalla: juegos de palmas, piedra, papel o tijera (si empatan, otra
+  ronda), bailar juntos, chocar los cinco y charlitas en bocadillos. Kuro se
+  une a las palmas, los bailes y las charlas a su manera gatuna. Elige
+  **Jugar juntos** en el menú de un acompañante para empezar una partida tú;
+  el que no juega se aparta.
+- Seis bailes: Dos pasos, Giro, Ola, Saltos de conejo, Idol pop y Robot.
+  Elige uno en el nuevo menú **Baila**, o **Sorpréndeme**. De vez en cuando
+  también bailan por su cuenta, y los demás aplauden o se unen.
+- Se apartan mientras escribes. Cuando empiezas a escribir se mantienen
+  fuera de la zona donde escribes, y si alguno ya está delante, se va. Si no
+  hay sitio, se esconde y vuelve unos segundos después de que dejes de
+  escribir. Muelle solo nota que estás escribiendo, nunca qué teclas pulsas.
+- De vez en cuando te hablan: un dato curioso, el clima (del mosaico del
+  clima del Dock), la hora o un comentario amable sobre el tipo de app que
+  usas, como código, un navegador o una hoja de cálculo. Elige **Cuéntame
+  algo** en el menú para oír uno al momento. Se callan mientras escribes o
+  no estás, y un bocadillo nunca se queda con el puntero ni con el teclado.
+- Nueva tarjeta en Ajustes, Acompañantes, **Charla y juegos**:
+  - Hablar conmigo, con un control **Cuánto charlan** (De vez en cuando a
+    Parlanchines) y Comentar la app que estoy usando.
+  - Jugar entre ellos.
+  - Apartarse mientras escribo.
+- Los juegos y bailes solo empiezan mientras estás en el ordenador, y fuera
+  de un juego los acompañantes comparten su posición como mucho una vez por
+  segundo, así que las novedades apenas consumen recursos.
+- Privacidad: los comentarios sobre apps usan solo el nombre del archivo del
+  programa, clasificado en un tipo de app dentro de Muelle. Nunca se leen
+  títulos ni contenidos de ventanas, y nada sale de tu PC.
+
 ## [0.1.59]
 
 ### English

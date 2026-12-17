@@ -16,7 +16,10 @@
 // A pose is written into a reused PoseTarget every frame: nothing here
 // allocates once the target exists.
 
-import type { Gesture, Motion } from "../types";
+import {
+  DANCE_BPM, DANCE_PHRASE_BEATS, DANCES, HIGH_FIVE_SLAP, RPS_PAPER, RPS_REVEAL, RPS_SCISSORS,
+  type Gesture, type Motion,
+} from "../types";
 
 export const POSE_BONES = [
   "hips", "spine", "chest", "upperChest", "neck", "head",
@@ -53,9 +56,14 @@ export interface Proportions {
   head: number;
   /** Ankle to the ball of the foot (the toes bone). */
   toe: number;
+  /** Hip joints beside and below the hips bone. */
+  hipWidth: number;
+  hipDrop: number;
 }
 
-export const DEFAULT_PROPORTIONS: Proportions = { thigh: 0.23, shin: 0.23, sole: 0.045, seatDrop: 0.05, head: 0.15, toe: 0.07 };
+export const DEFAULT_PROPORTIONS: Proportions = {
+  thigh: 0.23, shin: 0.23, sole: 0.045, seatDrop: 0.05, head: 0.15, toe: 0.07, hipWidth: 0.055, hipDrop: 0.03,
+};
 
 /** Distance walked per walk cycle, in heights. Must match the brain's STRIDE. */
 const STRIDE = 0.65;
@@ -96,6 +104,10 @@ export class PoseTarget {
   anchor: Anchor = "feet";
   /** Whole-body turn about the vertical axis. */
   yaw = 0;
+  /** A twirl on top of `yaw` (radians, any value: the body turns the short way to it). */
+  spin = 0;
+  /** How high the lowest sole is off the ground (a hop), in heights. */
+  lift = 0;
   /** Whole-body roll about the grip (dangling). */
   roll = 0;
   /** How quickly the body follows this pose (per second). */
@@ -120,6 +132,8 @@ export class PoseTarget {
     this.hips.fill(0);
     this.anchor = "feet";
     this.yaw = 0;
+    this.spin = 0;
+    this.lift = 0;
     this.roll = 0;
     this.follow = 9;
     this.face.fill(0);
@@ -251,7 +265,6 @@ function stand(p: PoseTarget, m: Motion): void {
   set(p, "hips", 0, 0.025 * drift, tilt);
   add(p, "leftUpperLeg", 0, 0, -tilt);
   add(p, "rightUpperLeg", 0, 0, -tilt);
-  p.hips[0] = 0.008 * shift;
   set(p, "spine", 0.02, -0.02 * drift, -0.6 * tilt);
   set(p, "chest", 0, 0, -0.3 * tilt);
   set(p, "neck", 0, 0.02 * drift, 0);
@@ -526,6 +539,10 @@ function gesture(p: PoseTarget, m: Motion, look: { side: number; height: number 
   if (g === "none") return;
   if (IDLE.has(g)) {
     idle(p, m, look, P);
+    return;
+  }
+  if (MOVES.has(g)) {
+    moves(p, m, look, P);
     return;
   }
   const ease = smooth(t / 0.3);
@@ -1115,6 +1132,804 @@ function idleFace(p: PoseTarget, m: Motion): void {
   }
 }
 
+// ------------------------------------------------------ dances and games
+
+/** Danced or played with another companion: kept on the beat, eased in quickly. */
+const MOVES: ReadonlySet<Gesture> = new Set<Gesture>([...DANCES, "pattyCake", "rps", "highFive", "clap", "listen"]);
+const BEATS_PER_SECOND = DANCE_BPM / 60;
+const PHRASE = DANCE_PHRASE_BEATS;
+
+// Feet on the ground for dance steps: thigh, knee and ankle solved so each
+// foot stands where the step puts it, wherever the hips sway.
+
+/** Ankle below the hip joint when standing, as a share of the leg's length (knees soft). */
+const LEG_REST = 0.985;
+const LEG_BONES = [
+  ["leftUpperLeg", "leftLowerLeg", "leftFoot"],
+  ["rightUpperLeg", "rightLowerLeg", "rightFoot"],
+] as const;
+/** 3×3 rotation matrices (row-major), reused. */
+const MH = new Float64Array(9);
+const MA = new Float64Array(9);
+const MB = new Float64Array(9);
+const MC = new Float64Array(9);
+
+/** The rotation matrix of Euler angles in "XYZ" order (as three.js composes them). */
+function rotation(o: Float64Array, x: number, y: number, z: number): void {
+  const a = Math.cos(x);
+  const b = Math.sin(x);
+  const c = Math.cos(y);
+  const d = Math.sin(y);
+  const e = Math.cos(z);
+  const f = Math.sin(z);
+  o[0] = c * e;
+  o[1] = -c * f;
+  o[2] = d;
+  o[3] = a * f + b * e * d;
+  o[4] = a * e - b * f * d;
+  o[5] = -b * c;
+  o[6] = b * f - a * e * d;
+  o[7] = b * e + a * f * d;
+  o[8] = a * c;
+}
+
+/** o = A·B, or Aᵀ·B (o is neither). */
+function multiply(o: Float64Array, A: Float64Array, B: Float64Array, transposeA = false): void {
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) {
+      let v = 0;
+      for (let i = 0; i < 3; i++) v += (transposeA ? A[i * 3 + r] : A[r * 3 + i]) * B[i * 3 + c];
+      o[r * 3 + c] = v;
+    }
+  }
+}
+
+/** Sets a bone to a rotation matrix, as "XYZ" Euler angles. */
+function setMatrix(p: PoseTarget, bone: BoneName, m: Float64Array): void {
+  const y = Math.asin(clamp(m[2], -1, 1));
+  if (Math.abs(m[2]) < 0.9999999) set(p, bone, Math.atan2(-m[5], m[8]), y, Math.atan2(-m[1], m[0]));
+  else set(p, bone, Math.atan2(m[7], m[4]), y, 0);
+}
+
+/**
+ * Stands one foot `fx` across (toward her left) and `fz` forward of where it
+ * rests and `lift` off the ground (heights), its sole level but for `toe`
+ * (toes down), solving thigh, knee and ankle for wherever the hips are
+ * (their offset and rotation already in `p`).
+ */
+function plant(p: PoseTarget, P: Proportions, side: 0 | 1, fx: number, fz: number, lift: number, toe: number): void {
+  const T = P.thigh;
+  const S = P.shin;
+  const h = BONE_INDEX.hips * 3;
+  rotation(MH, p.rot[h], p.rot[h + 1], p.rot[h + 2]);
+  const jx = (side === 0 ? 1 : -1) * P.hipWidth;
+  const jy = -P.hipDrop;
+  // From the hip joint, where the hips put it, to the ankle (on its toes the
+  // ankle rises so the ball of the foot stays down), in the hips' frame.
+  const wx = jx + fx - (p.hips[0] + MH[0] * jx + MH[1] * jy);
+  const wy = jy - LEG_REST * (T + S) + lift + Math.max(0, Math.sin(toe)) * P.toe * 0.9 - (p.hips[1] + MH[3] * jx + MH[4] * jy);
+  const wz = fz - (p.hips[2] + MH[6] * jx + MH[7] * jy);
+  const dx = MH[0] * wx + MH[3] * wy + MH[6] * wz;
+  const dy = MH[1] * wx + MH[4] * wy + MH[7] * wz;
+  const dz = MH[2] * wx + MH[5] * wy + MH[8] * wz;
+  const d = clamp(Math.sqrt(dx * dx + dy * dy + dz * dz), Math.abs(T - S) + 1e-4, (T + S) * 0.9995);
+  // The knee bends to the distance; the thigh spreads to the side, then
+  // swings so the bent leg reaches the ankle.
+  const knee = Math.acos(clamp((d * d - T * T - S * S) / (2 * T * S), -1, 1));
+  const reach = T + S * Math.cos(knee);
+  const spread = Math.asin(clamp(dx / reach, -1, 1));
+  const swing = Math.atan2(-S * Math.sin(knee), reach * Math.cos(spread)) - Math.atan2(dz, -dy);
+  const bones = LEG_BONES[side];
+  set(p, bones[0], swing, 0, spread);
+  set(p, bones[1], knee, 0, 0);
+  // The sole lies level in body space, but for the toes.
+  rotation(MA, swing, 0, spread);
+  multiply(MB, MH, MA);
+  rotation(MA, knee, 0, 0);
+  multiply(MC, MB, MA);
+  rotation(MB, toe, 0, 0);
+  multiply(MA, MC, MB, true);
+  setMatrix(p, bones[2], MA);
+}
+
+/** Dance steps, per foot (left, right): across, forward, lift, toes. */
+const STEP = new Float64Array(8);
+
+function step2(side: 0 | 1, across: number, forward: number, lift: number, toe: number): void {
+  const i = side * 4;
+  STEP[i] = across;
+  STEP[i + 1] = forward;
+  STEP[i + 2] = lift;
+  STEP[i + 3] = toe;
+}
+
+/** On her feet: the hips `hx` across, `hy` up and `hz` forward (heights), turned and tilted, the feet as in STEP; all eased in by `k`. */
+function footwork(p: PoseTarget, P: Proportions, k: number, hx: number, hy: number, hz: number, yaw: number, tilt: number): void {
+  p.hips[0] = hx * k;
+  p.hips[1] = hy * k;
+  p.hips[2] = hz * k;
+  set(p, "hips", 0, yaw * k, tilt * k);
+  for (const side of SIDES) {
+    const i = side * 4;
+    plant(p, P, side, STEP[i] * k, STEP[i + 1] * k, STEP[i + 2] * k, STEP[i + 3] * k);
+  }
+}
+
+/** 1 on each beat, 0 halfway between: bounces go down on the beat. */
+const onBeat = (b: number) => 0.5 + 0.5 * Math.cos(TAU * b);
+/** Progress through [a, b], eased at both ends. */
+const between = (x: number, a: number, b: number) => smooth((x - a) / (b - a));
+/** 0 → 1 → 0 across [a, b] (a foot's lift while it moves). */
+function arc(x: number, a: number, b: number): number {
+  const u = (x - a) / (b - a);
+  return u > 0 && u < 1 ? Math.sin(Math.PI * u) : 0;
+}
+/** A sharp accent at `at`, `width` wide, 0 … 1. */
+function accent(x: number, at: number, width: number): number {
+  const d = (x - at) / width;
+  return Math.exp(-d * d);
+}
+/** Ease out with a small overshoot, for robot snaps. */
+function snap(x: number): number {
+  if (x >= 1) return 1;
+  if (x <= 0) return 0;
+  const u = x - 1;
+  return 1 + 2.70158 * u * u * u + 1.70158 * u * u;
+}
+
+/** Arm directions mixed from key poses (left arm terms, x outward): upper then lower. */
+const AIM = new Float64Array(6);
+
+function aimAdd(w: number, ux: number, uy: number, uz: number, lx: number, ly: number, lz: number): void {
+  AIM[0] += w * ux;
+  AIM[1] += w * uy;
+  AIM[2] += w * uz;
+  AIM[3] += w * lx;
+  AIM[4] += w * ly;
+  AIM[5] += w * lz;
+}
+
+function aimFrom(p: PoseTarget, side: 0 | 1, twist: number): void {
+  aimArm(p, side, AIM[0], AIM[1], AIM[2], AIM[3], AIM[4], AIM[5], twist);
+  AIM.fill(0);
+}
+
+/**
+ * A hand at an offset from her upper chest (heights, x toward her outside),
+ * held to clap (`palm` 0: palm inward, fingers up and forward) or pushed out
+ * palm first (1: palm forward, fingers up), or between; `w` mixes that wrist
+ * in from a relaxed one.
+ */
+function handTo(p: PoseTarget, side: 0 | 1, x: number, y: number, z: number, palm: number, w = 1): void {
+  reachArm(p, side, "upperChest", x, y, z, mix(0.8, 0.9, palm), -1, mix(-0.35, -0.2, palm), w * mix(-0.9, 0.7, palm));
+  wrist(p, side, w * 0.3 * (1 - palm), w * -0.6 * (1 - palm), w * mix(0.5, 1.4, palm));
+}
+
+/** Bends a wrist, given as for the left hand (y turns the fingers toward the thumb, z bends them back) and mirrored for the right. */
+function wrist(p: PoseTarget, side: 0 | 1, x: number, y: number, z: number): void {
+  const sx = side === 0 ? 1 : -1;
+  set(p, side === 0 ? "leftHand" : "rightHand", x, sx * y, sx * z);
+}
+
+/** Hands meet in front of her chest, `gap` apart (heights), palms together. */
+function clapHands(p: PoseTarget, gap: number, y: number, z: number): void {
+  for (const side of SIDES) {
+    handTo(p, side, 0.012 + gap / 2, y, z, 0);
+    fingers(p, side, 0.2, 0.04, 0.04, 0.06, 0.08);
+  }
+}
+
+/** Turns the shoulders and head with the beat on a ledge or the floor (the legs stay put). */
+function seatedGroove(p: PoseTarget, m: Motion, k: number, sway: number, down: number): void {
+  if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "spine", 0.02 * down * k, 0, 0.05 * sway * k);
+  add(p, "chest", 0, 0.04 * sway * k, 0.03 * sway * k);
+  add(p, "leftShoulder", 0, 0, 0.04 * down * k);
+  add(p, "rightShoulder", 0, 0, -0.04 * down * k);
+}
+
+function danceStep(p: PoseTarget, m: Motion, P: Proportions, b: number, k: number): void {
+  // Step-touch: out to her right on beat 1, the left foot closes on 2; out
+  // to the left on 3, the right closes on 4. Arms swing with her weight and
+  // clap on 4 and 8.
+  const u = b % 4;
+  const c = -Math.sin((Math.PI * u) / 2);
+  const down = onBeat(b);
+  const clap = accent(u, 3, 0.22);
+  const open = between(u, 2.4, 2.75) * (1 - between(u, 3.25, 3.6));
+  if (m.base === "stand") {
+    const s = 0.055;
+    const w = P.hipWidth;
+    const wt = 0.55 * w;
+    // Offsets from where each foot rests: the right one out at her right,
+    // or in beside the left; the left out at her left, or in beside the right.
+    const rOut = -s - wt + w;
+    const rIn = s - wt + w;
+    const lOut = s + wt - w;
+    const lIn = -s + wt - w;
+    let rx = rOut;
+    let rl = 0;
+    let rt = 0;
+    if (u >= 2.5 && u < 3) {
+      rx = mix(rOut, rIn, between(u, 2.5, 3));
+      rl = arc(u, 2.5, 3);
+      rt = 0.35 * between(u, 2.5, 3);
+    } else if (u >= 3 && u < 3.5) {
+      rx = rIn;
+      rt = 0.35;
+    } else if (u >= 3.5) {
+      rx = mix(rIn, rOut, between(u, 3.5, 4));
+      rl = arc(u, 3.5, 4);
+      rt = 0.35 * (1 - between(u, 3.5, 4));
+    }
+    let lx = lOut;
+    let ll = 0;
+    let lt = 0;
+    if (u >= 0.5 && u < 1) {
+      lx = mix(lOut, lIn, between(u, 0.5, 1));
+      ll = arc(u, 0.5, 1);
+      lt = 0.35 * between(u, 0.5, 1);
+    } else if (u >= 1 && u < 1.5) {
+      lx = lIn;
+      lt = 0.35;
+    } else if (u >= 1.5 && u < 2) {
+      lx = mix(lIn, lOut, between(u, 1.5, 2));
+      ll = arc(u, 1.5, 2);
+      lt = 0.35 * (1 - between(u, 1.5, 2));
+    }
+    step2(0, lx, 0, 0.04 * ll, lt);
+    step2(1, rx, 0, 0.04 * rl, rt);
+    footwork(p, P, k, s * c, -(0.01 + 0.022 * down), 0, 0.08 * c, 0.05 * c);
+    add(p, "spine", 0.02 * k, -0.06 * c * k, -0.035 * c * k);
+    add(p, "chest", 0, -0.04 * c * k, -0.02 * c * k);
+  } else seatedGroove(p, m, k, c, down);
+  // The second half of the phrase the arms swing higher; seated, above her lap.
+  const v = b % PHRASE;
+  const high = between(v, 3.6, 4.2) * (1 - between(v, 7.4, 8)) + (m.base === "stand" ? 0 : 0.8);
+  for (const side of SIDES) {
+    const sx = side === 0 ? 1 : -1;
+    // Loose fists swing across with her weight, forearms up; on 4 and 8 they meet.
+    const x = 0.08 + 0.085 * c * sx;
+    const gap = 0.012 + 0.055 * (1 - clap);
+    handTo(p, side, mix(x, gap, open), mix(-0.16 + 0.07 * high + 0.035 * down, -0.04, open), mix(0.1 + 0.03 * high, 0.13, open), 0, open);
+    p.curl[side] = mix(0.6, 0.06, open);
+  }
+  add(p, "neck", 0, 0, 0.03 * c * k);
+  add(p, "head", (0.05 * down - 0.02) * k, 0, 0.1 * c * k);
+  p.headTrack = 0.3;
+}
+
+function danceSpin(p: PoseTarget, m: Motion, P: Proportions, b: number, k: number): void {
+  // Beats 1–4 sway with the hands up; 5 winds up; then a full twirl on her
+  // toes, arms out; ta-da on 8.
+  const u = b % PHRASE;
+  const down = onBeat(b);
+  const sway = Math.cos((Math.PI * b) / 2);
+  const wind = between(u, 4, 4.5) * (1 - between(u, 4.75, 5.2));
+  const twirl = between(u, 4.75, 5.2) * (1 - between(u, 6.55, 6.9));
+  const tada = between(u, 6.55, 6.9) * (1 - between(u, 7.65, 8));
+  const swaying = Math.max(0, 1 - wind - twirl - tada);
+  const dir = m.facing < -0.1 ? -1 : 1;
+  const standing = m.base === "stand";
+  if (standing) {
+    p.spin = dir * (TAU * between(u, 4.7, 6.85) - 0.4 * between(u, 4, 4.6) * (1 - between(u, 4.7, 5.4))) * k;
+    const w = P.hipWidth;
+    const together = twirl + wind;
+    // Feet a little apart while swaying, together for the twirl; ta-da points the right toe forward.
+    step2(0, 0.012 * swaying - 0.35 * w * together, 0, 0, 0.32 * twirl + 0.08 * wind);
+    step2(1, -0.012 * swaying + 0.35 * w * together + 0.01 * tada, 0.07 * tada, 0.012 * tada, 0.32 * twirl + 0.08 * wind + 0.55 * tada);
+    footwork(p, P, k, 0.03 * sway * swaying - 0.012 * tada, -(0.006 + 0.016 * down) * (1 - twirl) - 0.02 * wind, 0, 0.06 * sway * swaying, 0.04 * sway * swaying);
+  } else {
+    seatedGroove(p, m, k, sway * swaying, down);
+    // No twirl sitting down: the shoulders turn to and fro instead.
+    add(p, "spine", 0, 0.22 * Math.sin(Math.PI * b) * twirl * k, 0);
+  }
+  for (const side of SIDES) {
+    const sx = side === 0 ? 1 : -1;
+    // Swaying: hands up, leaning with her. Wind-up: arms across her chest.
+    // Twirl: out to the sides. Ta-da: up and out.
+    aimAdd(swaying, 0.42 + 0.3 * sway * sx, 0.85, 0.2, 0.2 + 0.35 * sway * sx, 0.95, 0.15);
+    aimAdd(wind, 0.3, -0.75, 0.6, -0.8, 0.25, 0.55);
+    aimAdd(twirl, 1, -0.12, 0.3, 1, 0.02, 0.35);
+    aimAdd(tada, 0.7, 0.6, 0.4, 0.55, 0.75, 0.35);
+    aimFrom(p, side, -0.2 * swaying + 0.3 * twirl);
+    p.curl[side] = 0.12 + 0.3 * wind;
+    p.spread[side] = 0.5 * tada;
+  }
+  add(p, "spine", -0.03 * tada * k, 0, -0.04 * sway * swaying * k);
+  add(p, "head", (0.04 * down - 0.02 - 0.06 * tada) * k, 0, (0.08 * sway * swaying + 0.1 * dir * tada) * k);
+  p.headTrack = 0.3 * (1 - twirl);
+}
+
+/** How high the arm wave lifts the joint at `x` (her right hand -1 … left hand 1) while it passes `X`. */
+function crest(X: number, x: number): number {
+  const d = (X - x) / 0.38;
+  return Math.exp(-d * d);
+}
+
+function danceWave(p: PoseTarget, m: Motion, P: Proportions, b: number, k: number): void {
+  // Arms out; a wave runs from her right hand through the shoulders to the
+  // left over beats 1–2 and back over 3–4. The hips groove side to side.
+  const u = b % 4;
+  const X = u < 2 ? -1.35 + 1.35 * u : 1.35 - 1.35 * (u - 2);
+  const down = onBeat(b);
+  const sway = Math.cos(Math.PI * b);
+  for (const side of SIDES) {
+    const sx = side === 0 ? 1 : -1;
+    const shoulder = crest(X, sx * 0.22);
+    const elbow = crest(X, sx * 0.6);
+    const hand = crest(X, sx * 0.98);
+    const tip = crest(X, sx * 1.25);
+    // Heights (angles above level) of upper arm, forearm and hand; the
+    // arms reach forward a little so the hands stay in the window.
+    const up = -0.42 + 0.95 * elbow - 0.2 * hand;
+    const fore = -0.3 + 1.05 * hand - 0.6 * elbow;
+    const palm = -0.2 + 1.0 * tip - 0.65 * hand;
+    p.arms[side].mode = ARM_ROTATE;
+    set(p, side === 0 ? "leftUpperArm" : "rightUpperArm", -0.06 * (1 - k), -sx * 0.42 * k, sx * mix(-1.33, up, k));
+    set(p, side === 0 ? "leftLowerArm" : "rightLowerArm", 0, -sx * mix(0.28, 0.15, k), sx * (fore - up) * k);
+    set(p, side === 0 ? "leftHand" : "rightHand", 0, 0, sx * (palm - fore) * k);
+    add(p, side === 0 ? "leftShoulder" : "rightShoulder", 0, 0, sx * 0.25 * shoulder * k);
+    p.curl[side] = 0.12;
+  }
+  // The chest rolls as the wave crosses it; the head follows the wave.
+  const roll = crest(X, 0.22) - crest(X, -0.22);
+  if (m.base === "stand") {
+    // Weight from foot to foot on each beat, the free heel lifting.
+    const w = 0.5 + 0.5 * sway;
+    step2(0, 0.015, 0, 0, 0.28 * (1 - w));
+    step2(1, -0.015, 0, 0, 0.28 * w);
+    footwork(p, P, k, 0.025 * sway, -(0.008 + 0.016 * down), 0, 0.05 * sway, 0.05 * sway);
+    add(p, "spine", 0.01 * k, 0, -0.035 * sway * k);
+  } else seatedGroove(p, m, k, sway, down);
+  add(p, "chest", 0, 0, 0.06 * roll * k);
+  add(p, "neck", 0, 0, -0.03 * (X / 1.35) * k);
+  add(p, "head", (0.04 * down - 0.02) * k, 0.05 * (X / 1.35) * k, -0.06 * (X / 1.35) * k);
+  p.headTrack = 0.3;
+}
+
+/** Where the bunny hops leave her feet after landing on beat index `n` (forward, back, …). */
+function hopAt(n: number): number {
+  return n >= 4 && n <= 7 && n % 2 === 0 ? 0.05 : 0;
+}
+
+function danceHop(p: PoseTarget, m: Motion, P: Proportions, b: number, k: number): void {
+  // Bunny hop: hands up as ears; heel taps out to the side, right twice and
+  // left twice; then little hops forward, back, forward, back on 5–8.
+  const u = b % PHRASE;
+  const h = P.head;
+  const down = onBeat(b);
+  const standing = m.base === "stand";
+  // Feet out at each tap beat, back in between.
+  const tapR = u < 1.5 ? onBeat(u) : u >= 7.5 ? onBeat(u) : 0;
+  const tapL = u >= 1.5 && u < 3.5 ? onBeat(u) : 0;
+  // Hops land on 5, 6, 7, 8 (forward, back, forward, back), off the
+  // ground for the half beat before each; between, the knees soak up the
+  // landing and load the next one.
+  let air = 0;
+  let ground = 0;
+  let z = 0;
+  const last = Math.floor(u);
+  const g = u - last;
+  if (g >= 0.55 && last >= 3 && last <= 6) {
+    const x = (g - 0.55) / 0.45;
+    air = Math.sin(Math.PI * x);
+    z = mix(hopAt(last), hopAt(last + 1), smooth(x));
+  } else if (last >= 4) {
+    z = hopAt(last);
+    ground = g < 0.55 ? Math.sin((Math.PI * g) / 0.55) : 0;
+  }
+  if (standing) {
+    // Her weight on the foot that does not tap.
+    const lean = u < 1.3 ? 1 : u < 1.7 ? mix(1, -1, between(u, 1.3, 1.7)) : u < 3.3 ? -1 : u < 3.7 ? -1 + between(u, 3.3, 3.7) : u < 7.3 ? 0 : between(u, 7.3, 7.7);
+    const weight = 0.022 * lean;
+    // A tap: the foot out to the side and forward, heel down, toes up.
+    step2(0, 0.055 * tapL, z + 0.05 * tapL, 0.02 * air + 0.012 * Math.abs(Math.sin(TAU * u)) * (tapL > 0 ? 1 : 0), -0.45 * tapL + 0.45 * air);
+    step2(1, -0.055 * tapR, z + 0.05 * tapR, 0.02 * air + 0.012 * Math.abs(Math.sin(TAU * u)) * (tapR > 0 ? 1 : 0), -0.45 * tapR + 0.45 * air);
+    const dip = 0.035 * ground + (u < 3.5 || u >= 7.5 ? 0.012 * down : 0);
+    footwork(p, P, k, weight, -dip, z, 0, 0.03 * lean);
+    p.lift = 0.055 * air * k;
+    add(p, "spine", (0.06 * ground - 0.02 * air) * k, 0, -0.02 * lean * k);
+  } else {
+    // Seated: a little bounce of the shoulders on each beat, bigger on 5–8.
+    seatedGroove(p, m, k, 0, down * (u >= 3.5 && u < 7.5 ? 1.8 : 1));
+  }
+  // Ears: hands up on top of her head, palms forward; they flop on the beat.
+  const flop = Math.max(0, down * 2 - 1) ** 2;
+  for (const side of SIDES) {
+    reachArm(p, side, "head", 0.5 * h, 0.8 * h, 0.15 * h, 1, 0.3, -0.35);
+    wrist(p, side, 0, 0.8, 0);
+    fingers(p, side, 0.6, 0.1 + 0.75 * flop, 0.1 + 0.75 * flop, 0.15 + 0.8 * flop, 0.2 + 0.8 * flop);
+  }
+  add(p, "head", (0.06 * down - 0.03) * k, 0, 0.05 * Math.sin(Math.PI * b) * k);
+  p.headTrack = 0.25;
+}
+
+function danceIdol(p: PoseTarget, m: Motion, P: Proportions, b: number, k: number): void {
+  // Idol pop: right hand points up on 1–2, left on 3–4; heart hands swaying
+  // on 5–6; sparkle hands on 7; on 8 a peace sign by her eye with a wink.
+  const u = b % PHRASE;
+  const h = P.head;
+  const down = onBeat(b);
+  const sway = Math.cos(Math.PI * b);
+  const standing = m.base === "stand";
+  // Switch a little before each beat so the hands arrive on it.
+  const v = (u + 0.2) % PHRASE;
+  const pose = v < 2 ? 0 : v < 4 ? 1 : v < 6 ? 2 : v < 7 ? 3 : 4;
+  if (pose <= 1) {
+    const up = pose === 0 ? 1 : 0;
+    const hip = up === 1 ? 0 : 1;
+    const pump = 0.12 * down;
+    aimArm(p, up, 0.48, 0.74 + pump, 0.34, 0.36, 0.88 + pump, 0.22, -0.3);
+    fingers(p, up, 0.85, 0, 1, 1, 1);
+    reachArm(p, hip, "hips", 0.115, 0.04, 0.0, 1, 0.1, -0.5, 0.6);
+    p.curl[hip] = 0.6;
+  } else if (pose === 2) {
+    for (const side of SIDES) {
+      reachArm(p, side, "upperChest", 0.045, 0, 0.14, 1, -0.2, -0.2, -0.4);
+      set(p, side === 0 ? "leftHand" : "rightHand", 0.9, 0, (side === 0 ? 1 : -1) * 1.2);
+      fingers(p, side, -0.4, 0.75, 0.8, 0.85, 0.9);
+    }
+  } else if (pose === 3) {
+    // Sparkle: open hands by her face, fingers spread, twinkling.
+    const tw = Math.sin(TAU * 4 * b);
+    for (const side of SIDES) {
+      reachArm(p, side, "head", 0.75 * h, -0.3 * h, 0.55 * h, 0.5, -1, -0.1, -1 + 0.25 * tw);
+      p.curl[side] = 0.02;
+      p.spread[side] = 1;
+    }
+  } else {
+    // Peace by her eye with the right hand, the left on her hip.
+    reachArm(p, 1, "head", 0.75 * h, 0.02 * h, 0.55 * h, 0.6, -1, -0.3, 0.6);
+    fingers(p, 1, 0.9, 0, 0, 1, 1, 1.3);
+    reachArm(p, 0, "hips", 0.115, 0.04, 0.0, 1, 0.1, -0.5, 0.6);
+    p.curl[0] = 0.6;
+  }
+  const cute = between(u, 6.85, 7.05) * (1 - between(u, 7.8, 8));
+  // She leans away from a pointing hand, sways with the hearts.
+  const lean = pose === 0 ? 1 : pose === 1 ? -1 : pose === 2 ? sway : 0;
+  if (standing) {
+    // Weight shifts with the lean; on 8 the left foot pops up behind her.
+    const w = 0.5 + 0.5 * lean;
+    step2(0, 0.01, -0.07 * cute, 0.07 * cute, 0.2 * (1 - w) * (1 - cute) + 0.4 * cute);
+    step2(1, -0.01, 0, 0, 0.2 * w * (1 - cute));
+    footwork(p, P, k, 0.02 * lean * (1 - cute) - 0.02 * cute, -(0.008 + 0.012 * down) * (1 - cute) - 0.01 * cute, 0, 0.05 * lean, 0.04 * lean);
+    add(p, "spine", 0.01 * k, 0, -0.05 * lean * k);
+  } else seatedGroove(p, m, k, lean, down);
+  add(p, "neck", 0, 0, 0.04 * lean * k);
+  add(p, "head", (0.03 * down - 0.01) * k, 0, (0.08 * lean + 0.16 * cute) * k);
+  p.headTrack = 0.3;
+}
+
+/** Robot poses, one per beat: left upper and lower arm, right upper and lower arm (each in its own side's terms),
+ *  then chest turn, head turn, head tilt, head nod, bow. */
+const ROBOT = new Float64Array([
+  // Arms bent at right angles, the left forearm up and the right down; then swapped.
+  1, 0, 0.1, 0, 1, 0.08, 1, 0, 0.1, 0, -1, 0.08, 0, 0.3, 0, 0, 0,
+  1, 0, 0.1, 0, -1, 0.08, 1, 0, 0.1, 0, 1, 0.08, 0, -0.3, 0, 0, 0,
+  // Both forearms down, the chest turning one way, then the other.
+  1, 0, 0.12, 0, -1, 0.1, 1, 0, 0.12, 0, -1, 0.1, 0.3, 0.25, 0, 0, 0,
+  1, 0, 0.12, 0, -1, 0.1, 1, 0, 0.12, 0, -1, 0.1, -0.3, -0.25, 0, 0, 0,
+  // One arm straight out to the side, the other bent across the chest; swapped.
+  0.5, -0.85, 0.25, -0.75, 0.1, 0.65, 1, 0.02, 0.18, 1, 0.02, 0.18, 0, 0, 0.15, 0, 0,
+  1, 0.02, 0.18, 1, 0.02, 0.18, 0.5, -0.85, 0.25, -0.75, 0.1, 0.65, 0, 0, -0.15, 0, 0,
+  // Both forearms up, chin up; then powering down: arms hanging, a stiff bow.
+  1, 0, 0.05, 0, 1, 0.05, 1, 0, 0.05, 0, 1, 0.05, 0, 0, 0, -0.12, 0,
+  0.2, -1, 0.05, 0.12, -1, 0.1, 0.2, -1, 0.05, 0.12, -1, 0.1, 0, 0, 0, 0.25, 0.28,
+]);
+const ROBOT_SIZE = 17;
+/** The robot's pose this frame. */
+const POSE = new Float64Array(ROBOT_SIZE);
+
+function danceRobot(p: PoseTarget, m: Motion, P: Proportions, b: number, k: number): void {
+  // Stiff right angles snapping to a new pose on every beat, with a servo's
+  // overshoot; the head ticks on the off-beats too.
+  const n = Math.floor(b);
+  const f = b - n;
+  const now = (n % PHRASE) * ROBOT_SIZE;
+  const was = ((n + PHRASE - 1) % PHRASE) * ROBOT_SIZE;
+  const s = n === 0 ? 1 : snap(f / 0.2);
+  for (let i = 0; i < ROBOT_SIZE; i++) POSE[i] = mix(ROBOT[was + i], ROBOT[now + i], s);
+  for (const side of SIDES) {
+    const o = side * 6;
+    aimArm(p, side, POSE[o], POSE[o + 1], POSE[o + 2], POSE[o + 3], POSE[o + 4], POSE[o + 5], 0);
+    p.curl[side] = 0.05;
+    set(p, side === 0 ? "leftHand" : "rightHand", 0, 0, 0);
+  }
+  const tick = (f > 0.5 ? snap((f - 0.5) / 0.15) : 0) * (n % 2 === 0 ? 1 : -1);
+  const chest = POSE[12];
+  if (m.base === "stand") {
+    step2(0, 0.02, 0, 0, 0);
+    step2(1, -0.02, 0, 0, 0);
+    // The knees lock and give on alternate beats.
+    footwork(p, P, k, 0, -(n % 2 === 0 ? 0.004 : 0.018) * mix(1, 0.6, s), 0, 0.5 * chest, 0);
+    add(p, "spine", POSE[16] * k, 0.3 * chest * k, 0);
+  } else {
+    if (m.base === "floorSit") openUp(p, m, k);
+    add(p, "spine", 0.5 * POSE[16] * k, 0.6 * chest * k, 0);
+  }
+  add(p, "chest", 0, 0.4 * chest * k, 0);
+  add(p, "neck", 0, 0.4 * POSE[13] * k, 0);
+  add(p, "head", (POSE[15] + 0.03 * (n % 2)) * k, 0.6 * POSE[13] * k, (POSE[14] + 0.06 * tick) * k);
+  p.headTrack = 0.1;
+}
+
+/** Pat-a-cake, what the hands do on each beat: 0 own clap, 1 both palms, 2 right across, 3 left across. */
+const PATTY = [0, 1, 0, 2, 0, 3, 0, 1] as const;
+/** Scratch: a hand's offset and how much its palm faces forward. */
+const HAND = new Float64Array(8);
+
+/**
+ * `toward` leans the pushes to the partner's side; `meet` (0 … 1, how far she is
+ * turned to them) moves the crossing hand to where the partner-side hands meet, so
+ * both right (or left) hands reach the same spot between the two of them.
+ */
+function pattyHand(kind: number, side: 0 | 1, toward: number, meet: number, out: Float64Array, i: number): void {
+  const sx = side === 0 ? 1 : -1;
+  const across = (kind === 2 && side === 1) || (kind === 3 && side === 0);
+  const idle = (kind === 2 && side === 0) || (kind === 3 && side === 1);
+  if (kind === 0) {
+    out[i] = 0.012;
+    out[i + 1] = -0.035;
+    out[i + 2] = 0.13;
+    out[i + 3] = 0;
+  } else if (kind === 1 || across) {
+    // Pushed out toward the partner at her shoulders' height; the crossing hand to her middle
+    // or, turned to the partner, a little deeper, to meet the partner's.
+    out[i] = across ? mix(-0.03, (0.075 + 0.035) * sx * Math.sign(toward), meet) : 0.075 + sx * toward;
+    out[i + 1] = 0.025;
+    out[i + 2] = mix(0.24, across ? 0.31 : 0.25, meet);
+    out[i + 3] = 1;
+  } else if (idle) {
+    out[i] = 0.08;
+    out[i + 1] = -0.08;
+    out[i + 2] = 0.1;
+    out[i + 3] = 0;
+  }
+}
+
+/** 1 when the beat's crossing hand is the one away from the partner. */
+function farCross(kind: number, facing: number): number {
+  return (kind === 2 && facing > 0) || (kind === 3 && facing < 0) ? 1 : 0;
+}
+
+function pattyCake(p: PoseTarget, m: Motion, b: number, k: number): void {
+  const n = Math.floor(b);
+  const f = b - n;
+  const kind = PATTY[n % 8];
+  const next = PATTY[(n + 1) % 8];
+  // Each contact lands on the beat and holds a moment; the hands travel between.
+  const g = between(f, 0.3, 0.9);
+  // Toward the partner: she faces them only partly.
+  const toward = Math.abs(m.facing) > 0.2 ? 0.035 * Math.sign(m.facing) : 0;
+  const meet = smooth((Math.abs(m.facing) - 0.2) / 0.4);
+  let push = 0;
+  for (const side of SIDES) {
+    pattyHand(kind, side, toward, meet, HAND, 0);
+    pattyHand(next, side, toward, meet, HAND, 4);
+    const x = mix(HAND[0], HAND[4], g);
+    const y = mix(HAND[1], HAND[5], g);
+    const z = mix(HAND[2], HAND[6], g);
+    const palm = mix(HAND[3], HAND[7], g);
+    push = Math.max(push, palm);
+    handTo(p, side, x, y, z, palm);
+    fingers(p, side, 0.2, 0.04, 0.04, 0.06, 0.08);
+  }
+  const hit = accent(f > 0.5 ? f - 1 : f, 0, 0.12);
+  if (m.base === "floorSit") openUp(p, m, k);
+  // Crossing with the hand away from the partner: her shoulders turn into it.
+  const twist = 0.16 * Math.sign(m.facing) * meet * mix(farCross(kind, m.facing), farCross(next, m.facing), g);
+  add(p, "spine", 0.06 * push * k, 0.4 * twist * k, 0);
+  add(p, "chest", 0, 0.6 * twist * k, 0);
+  add(p, "head", (0.04 * hit - 0.01) * k, 0, 0.04 * Math.sin(Math.PI * b) * k);
+  if (m.base === "stand") dip(p, 0.08 * onBeat(b) * k);
+  p.headTrack = 0.6;
+}
+
+function rps(p: PoseTarget, m: Motion, k: number): void {
+  // Fist pumps bottoming out at 0, 0.45 and 0.9 s; the throw lands at
+  // RPS_REVEAL and holds, the hand (`variant`) out toward the partner.
+  const t = m.gestureTime;
+  const side: 0 | 1 = m.facing < -0.15 ? 0 : 1;
+  const throwAt = RPS_REVEAL - 0.17;
+  const shown = smooth((t - throwAt) / 0.17);
+  const up = (0.5 - 0.5 * Math.cos((TAU * t) / 0.45)) * (1 - shown);
+  const x = mix(mix(0.06, 0.08, up), 0.04, shown);
+  const y = mix(mix(-0.1, 0.07, up), 0.03, shown);
+  const z = mix(mix(0.17, 0.11, up), 0.26, shown);
+  handTo(p, side, x, y, z, 1, shown);
+  p.curl[side] = 0.92;
+  if (shown > 0.5) {
+    const v = m.variant;
+    if (v === RPS_SCISSORS) fingers(p, side, 0.9, 0, 0, 1, 1, 1.3);
+    else if (v === RPS_PAPER) {
+      p.curl[side] = 0.02;
+      p.spread[side] = 0.35;
+    }
+  }
+  if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "spine", 0.05 * shown * k, 0, 0);
+  add(p, "head", (0.04 * (1 - up) * (1 - shown) + 0.03 * shown) * k, 0, 0);
+  if (m.base === "stand") dip(p, 0.08 * (1 - up) * (1 - shown) * k);
+  p.headTrack = 0.6;
+}
+
+function highFive(p: PoseTarget, m: Motion, look: Look): void {
+  // A hand up and ready, swung to meet the partner's at HIGH_FIVE_SLAP, a
+  // happy bounce, and the arm back down by 1.4 s.
+  const t = m.gestureTime;
+  // The hand on the partner's side (her left when she turns to screen
+  // right): reaching across, it would cross her face.
+  const side: 0 | 1 = m.facing > 0.15 ? 0 : m.facing < -0.15 ? 1 : look.side >= 0 ? 0 : 1;
+  const lateral = 0.42;
+  // The swing arrives just before the slap: the body's smoothing lags a little.
+  const S = HIGH_FIVE_SLAP;
+  const ready = between(t, 0, 0.3) * (1 - between(t, S - 0.27, S - 0.04));
+  const slap = between(t, S - 0.27, S - 0.04) * (1 - between(t, S + 0.06, S + 0.3));
+  const back = between(t, S + 0.06, S + 0.3) * (1 - between(t, 0.95, 1.3));
+  const rest = Math.max(0, 1 - ready - slap - back);
+  aimAdd(rest, 0.2, -0.97, 0.05, 0.15, -0.95, 0.25);
+  aimAdd(ready, 0.6, 0.2, 0.35, 0.15, 0.95, 0.25);
+  aimAdd(slap, lateral, 0.58, 0.8, lateral, 0.68, 0.7);
+  aimAdd(back, 0.5, 0.35, 0.35, 0.1, 0.97, 0.15);
+  aimFrom(p, side, 1 - rest);
+  wrist(p, side, 0, 0, 1 - rest);
+  p.curl[side] = 0.05 + 0.3 * rest;
+  p.spread[side] = 0.3 * slap;
+  const sx = side === 0 ? 1 : -1;
+  add(p, "spine", 0.03 * slap, 0.12 * sx * lateral * slap, -0.06 * sx * slap);
+  add(p, "head", -0.05 * slap, 0, 0);
+  if (m.base === "stand") {
+    // Up on her toes for the slap; a bounce after.
+    tiptoe(p, 0.6 * slap);
+    dip(p, 0.14 * accent(t, HIGH_FIVE_SLAP + 0.18, 0.1) + 0.08 * accent(t, HIGH_FIVE_SLAP + 0.5, 0.1));
+    tiptoe(p, 0.5 * accent(t, HIGH_FIVE_SLAP + 0.34, 0.08));
+  } else if (m.base === "floorSit") openUp(p, m, 1 - rest);
+  p.headTrack = 0.7;
+}
+
+function clap(p: PoseTarget, m: Motion, k: number): void {
+  // Quick, small applause in front of her chest.
+  const t = m.gestureTime;
+  const c = Math.abs(Math.sin(Math.PI * 3.4 * t)) ** 0.7;
+  clapHands(p, 0.075 * c * k, -0.04, 0.13);
+  if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "leftShoulder", 0, 0, 0.03 * (1 - c) * k);
+  add(p, "rightShoulder", 0, 0, -0.03 * (1 - c) * k);
+  add(p, "head", 0.03 * Math.sin(TAU * 1.7 * t) * k, 0, 0.04 * Math.sin(TAU * 0.85 * t) * k);
+  if (m.base === "stand") dip(p, 0.05 * (0.5 - 0.5 * Math.cos(TAU * 1.7 * t)) * k);
+  p.headTrack = 0.4;
+}
+
+function listen(p: PoseTarget, m: Motion, look: Look, k: number): void {
+  // Attentive: hands together in front, small nods now and then, head a little to one side.
+  const t = m.gestureTime;
+  for (const side of SIDES) reachArm(p, side, "hips", 0.03, 0.05, 0.12, 0.6, -1, 0, 0.6);
+  p.curl.fill(0.4);
+  const nod = bump(t, 3.1, 1.3, 0.16) + 0.7 * bump(t, 3.1, 1.62, 0.14);
+  const dir = toward(m, look);
+  if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "spine", 0.03 * k, 0, 0);
+  add(p, "neck", 0.03 * k, 0, -0.04 * dir * k);
+  add(p, "head", (0.03 + 0.12 * nod) * k, 0, -0.1 * dir * k);
+  p.headTrack = 0.8;
+  p.soft = true;
+}
+
+function moves(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
+  if (m.base !== "stand" && m.base !== "sit" && m.base !== "floorSit") return;
+  const t = m.gestureTime;
+  const k = smooth(t / 0.3);
+  const b = t * BEATS_PER_SECOND;
+  // Soft start, then close on the beat.
+  p.follow = 6 + 12 * k;
+  switch (m.gesture) {
+    case "danceStep":
+      danceStep(p, m, P, b, k);
+      break;
+    case "danceSpin":
+      danceSpin(p, m, P, b, k);
+      break;
+    case "danceWave":
+      danceWave(p, m, P, b, k);
+      break;
+    case "danceHop":
+      danceHop(p, m, P, b, k);
+      break;
+    case "danceIdol":
+      danceIdol(p, m, P, b, k);
+      break;
+    case "danceRobot":
+      danceRobot(p, m, P, b, k);
+      p.follow = 6 + 24 * k;
+      break;
+    case "pattyCake":
+      pattyCake(p, m, b, k);
+      break;
+    case "rps":
+      rps(p, m, k);
+      break;
+    case "highFive":
+      highFive(p, m, look);
+      p.follow = 20;
+      break;
+    case "clap":
+      clap(p, m, k);
+      p.follow = 6 + 24 * k;
+      break;
+    case "listen":
+      listen(p, m, look, smooth(t / 0.6));
+      p.follow = 7;
+      break;
+    default:
+      break;
+  }
+}
+
+/** Faces for dances and games, on top of the mood's. */
+function moveFace(p: PoseTarget, m: Motion): void {
+  const e = p.face;
+  const t = m.gestureTime;
+  const k = smooth(t / 0.3);
+  const b = t * BEATS_PER_SECOND;
+  const u = b % PHRASE;
+  switch (m.gesture) {
+    case "danceRobot": {
+      // Focused; powering down on 8 the eyes close, and open again on 1.
+      const off = between(u, 7.15, 7.3) * (1 - between(u, 7.85, 8));
+      e[F.happy] = Math.min(e[F.happy], 0.15);
+      e[F.blink] = Math.max(e[F.blink], 0.12 * k, off);
+      break;
+    }
+    case "danceIdol": {
+      // Singing along, a wink with the pose on 8.
+      const wink = between(u, 6.9, 7.05) * (1 - between(u, 7.75, 7.95));
+      e[F.blinkRight] = wink * k;
+      e[F.happy] = Math.max(e[F.happy], (0.75 + 0.25 * wink) * k);
+      e[F.aa] = Math.max(e[F.aa], 0.25 * onBeat(b) * (1 - wink) * k);
+      break;
+    }
+    case "pattyCake": {
+      // Chanting the rhyme, a syllable a beat.
+      const vowel = VOWELS[Math.floor(b) % 3 === 0 ? 0 : Math.floor(b) % 3 === 1 ? 3 : 4];
+      e[F.happy] = Math.max(e[F.happy], 0.7 * k);
+      e[vowel] = Math.max(e[vowel], 0.35 * Math.max(0, Math.cos(Math.PI * (b - Math.round(b)))) ** 2 * k);
+      break;
+    }
+    case "rps": {
+      // "Rock, paper, scissors…" on the pumps, then a bright look at the hands.
+      const shown = smooth((t - RPS_REVEAL + 0.1) / 0.2);
+      const count = Math.round(t / 0.45);
+      if (shown < 1 && count < 3) {
+        const vowel = VOWELS[count === 0 ? 4 : count === 1 ? 0 : 3];
+        e[vowel] = Math.max(e[vowel], 0.4 * accent(t, count * 0.45, 0.1));
+      }
+      e[F.oh] = Math.max(e[F.oh], 0.35 * shown * Math.exp(-Math.max(0, t - RPS_REVEAL) * 3));
+      e[F.happy] = Math.max(e[F.happy], 0.3 + 0.3 * shown);
+      break;
+    }
+    case "highFive": {
+      const slap = accent(t, HIGH_FIVE_SLAP + 0.1, 0.25);
+      e[F.happy] = Math.max(e[F.happy], smooth(t / 0.3) * (1 - smooth((t - 1.2) / 0.3)) * 0.6 + 0.4 * slap);
+      e[F.aa] = Math.max(e[F.aa], 0.45 * slap);
+      break;
+    }
+    case "clap":
+      e[F.happy] = Math.max(e[F.happy], k);
+      e[F.aa] = Math.max(e[F.aa], 0.25 * k);
+      break;
+    case "listen":
+      e[F.relaxed] = Math.max(e[F.relaxed], 0.35 * smooth(t / 0.6));
+      e[F.happy] = Math.max(e[F.happy], 0.2 * smooth(t / 0.6));
+      break;
+    default:
+      // The other dances: bright and happy, singing a little now and then.
+      e[F.happy] = Math.max(e[F.happy], 0.85 * k);
+      e[F.aa] = Math.max(e[F.aa], 0.15 * onBeat(b) * k * (u >= 4 ? 1 : 0));
+      break;
+  }
+}
+
 // ------------------------------------------------------------ expressions
 
 /** Weights a mood asks for, and a little body language to go with it. */
@@ -1219,6 +2034,7 @@ export function targetPose(
   gesture(p, m, look, P);
   mood(p, m);
   if (p.soft) idleFace(p, m);
+  if (MOVES.has(m.gesture)) moveFace(p, m);
   p.yaw = m.facing;
   // Knees up is seen from the side, never straight on.
   if (m.base === "floorSit") p.yaw = (Math.sign(m.facing) || 1) * Math.max(0.95, Math.abs(m.facing));

@@ -58,6 +58,11 @@ export function toggleDay(days: number, day: number): number {
 
 export const newAlarm = (): CompanionAlarm => ({ time: "09:00", label: "", days: COMPANIONS.everyDay, enabled: true });
 
+/** The companions' on/off settings, each a row with a switch. */
+type CompanionSwitch =
+  | "companionHop" | "companionPlay" | "companionTuckForMaximized" | "companionSeeThrough" | "companionSmooth"
+  | "companionTalk" | "companionAppAware" | "companionSocial" | "companionAvoidTyping";
+
 interface CompanionsSectionProps {
   t: Texts;
   config: Config;
@@ -94,6 +99,7 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
   const alarms = config.companionAlarms ?? [];
   const nap = config.companionNapMinutes ?? COMPANIONS.nap.default;
   const seeThrough = config.companionSeeThrough ?? false;
+  const talk = config.companionTalk ?? COMPANIONS.talk;
 
   const turn = (companions: boolean) => {
     const first = entries.find((entry) => !entry.missing)?.id ?? COMPANIONS.default;
@@ -131,12 +137,7 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
   const setAlarm = (index: number, patch: Partial<CompanionAlarm>) =>
     setAlarms(alarms.map((alarm, other) => (other === index ? { ...alarm, ...patch } : alarm)));
 
-  const toggle = (
-    key: "companionHop" | "companionPlay" | "companionTuckForMaximized" | "companionSeeThrough" | "companionSmooth",
-    label: string,
-    fallback: boolean,
-    hint?: string,
-  ) => (
+  const toggle = (key: CompanionSwitch, label: string, fallback: boolean, hint?: string) => (
     <Row label={label} hint={hint}>
       <Toggle label={label} checked={config[key] ?? fallback} disabled={!installed} onChange={(on) => onChange({ [key]: on })} />
     </Row>
@@ -274,6 +275,31 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
             onChange={(minutes) => onChange({ companionNapMinutes: Number(minutes) })}
           />
         </Row>
+      </Card>
+      <Card title={t.companionsTalkPlay}>
+        {toggle("companionTalk", t.companionsTalk, COMPANIONS.talk, t.companionsTalkHint)}
+        <SubRow label={t.companionsChattiness} open={talk}>
+          <Slider
+            label={t.companionsChattiness}
+            value={config.companionChattiness ?? COMPANIONS.chattiness.default}
+            min={COMPANIONS.chattiness.min}
+            max={COMPANIONS.chattiness.max}
+            unit="%"
+            ends={[t.companionsNowAndThen, t.companionsChatty]}
+            disabled={!installed}
+            onChange={(companionChattiness) => onChange({ companionChattiness })}
+          />
+        </SubRow>
+        <SubRow label={t.companionsAppAware} hint={t.companionsAppAwareHint} open={talk}>
+          <Toggle
+            label={t.companionsAppAware}
+            checked={config.companionAppAware ?? COMPANIONS.appAware}
+            disabled={!installed}
+            onChange={(companionAppAware) => onChange({ companionAppAware })}
+          />
+        </SubRow>
+        {toggle("companionSocial", t.companionsSocial, COMPANIONS.social, t.companionsSocialHint)}
+        {toggle("companionAvoidTyping", t.companionsAvoidTyping, COMPANIONS.avoidTyping, t.companionsAvoidTypingHint)}
       </Card>
       <Card>
         <Row label={t.companionsAlarms} hint={t.companionsAlarmsHint}>

@@ -5,12 +5,12 @@
 
 import type { Base, Body, Frame, Motion, Point } from "../types";
 import {
-  BEANS, BEND, BOUNCE, BRX, BRY, BX, BY, CAT_HEIGHT, CRX, CRY, CX, CY, clamp, EAR_FLAT, EAR_OUT,
+  BEANS, BEND, BOUNCE, BRX, BRY, BX, BY, CAT_HEIGHT, CLAWS, CRX, CRY, CX, CY, clamp, EAR_FLAT, EAR_OUT,
   envelope, F_BLUSH, F_CLOSED, F_CROSS, F_EAR_FLAT, F_EAR_OUT, F_FANGS, F_FROWN, F_HAPPY, F_LID,
-  F_LID_TILT, F_MOUTH_W, F_OPEN, F_OPEN_M, F_PUFF, F_ROUND, F_WIDE, F_WIDE_M, F_WINK, FACE_RATE, FACE_SIZE,
+  F_LID_TILT, F_MOUTH_W, F_OPEN, F_OPEN_M, F_PUFF, F_ROUND, F_WIDE, F_WIDE_M, F_WINK, FACE_RATE, FACE_SIZE, OVER_F, OVER_N,
   faceTarget, FAMILIES, type Family, FF, FN, G, gestures, GESTURES, HX, HY, IDLE_FROM, LEAN, LEG_LENGTH,
   LEG_SIZE, LEGS, LINE, PAW, POSE_SIZE, POSES, PX, PY, RAISE, RX, RY, SCRUFF, SIDE_ON, slowBlink, smooth01,
-  SQUISH, TAIL_A, TAIL_SEGMENTS, TAIL_STEP, TAIL_X, TAIL_Y, tailWave, TILT, TURN, type Ctx,
+  SPIN_C, SPIN_S, SQUISH, TAIL_A, TAIL_Z, TAIL_SEGMENTS, TAIL_STEP, TAIL_X, TAIL_Y, tailWave, TILT, TURN, type Ctx,
 } from "./pose";
 
 /** Kuro sitting upright, as a share of a woman companion's height: cat-sized
@@ -51,6 +51,14 @@ const RIM = 2.2;
 const FRONT_WIDTH = 21;
 const HIND_WIDTH = 23;
 const TAIL_WIDTH = 17;
+
+// How far toward the viewer each part sits in the upright pose (cat units),
+// for the turntable turn: turned side on, nearer parts come forward.
+const Z_HEAD = 16;
+const Z_CHEST = 10;
+const Z_HAUNCH = -18;
+const Z_LEG = [24, 24, 8, 8];
+const Z_TAIL = -40;
 
 /** How fast the blend moves into each base (1/s). */
 const BASE_RATE: Record<Base, number> = {
@@ -199,17 +207,25 @@ class Leg {
   readonly pads: Fade;
   readonly fade: Fade;
   readonly line: Fade;
+  /** Two claws out (front paws only). */
+  readonly claws: Fade | null = null;
   /** Last frame's points in the place group (root, joint, end) and paw radii, for hit tests. */
   readonly at = new Float64Array(8);
   visible = true;
 
-  constructor(parent: Element, svg: SVGSVGElement, m: DOMMatrix, readonly width: number, paint: string) {
+  constructor(parent: Element, svg: SVGSVGElement, m: DOMMatrix, readonly width: number, paint: string, claws = false) {
     this.rope = new Rope(parent, 3, width, paint);
     const g = this.rope.group;
     this.fade = new Fade(g);
     this.line = new Fade(this.rope.outline);
     const paw = el("g", {}, g);
     this.paw = new Xf(paw, svg, m);
+    if (claws) {
+      // Under the paw's edge, so they come out from the fur at the toes.
+      const d = "M-8 -5Q-12.5 -14 -11.5 -23Q-6.5 -15 -2.2 -6.6ZM8 -5Q12.5 -14 11.5 -23Q6.5 -15 2.2 -6.6Z";
+      this.claws = new Fade(el("path", { d, fill: "#f4f0e6", stroke: C.rim, "stroke-width": 1.2, "stroke-linejoin": "round" }, paw));
+      this.claws.set(0);
+    }
     el("ellipse", { rx: 15, ry: 9, fill: C.paw, stroke: C.rim, "stroke-width": RIM }, paw);
     const toes = el("path", { d: "M-6 0.5v5M0 0.5v6M6 0.5v5", stroke: C.rim, "stroke-width": 1.4, "stroke-linecap": "round", fill: "none" }, paw);
     this.toes = new Fade(toes);
@@ -265,6 +281,8 @@ class Ear {
   readonly xf: Xf;
   readonly shape: SVGPathElement;
   readonly pivot: Point;
+  /** The pink inside, hidden when he shows his back. */
+  readonly inner: Fade;
 
   constructor(parent: Element, svg: SVGSVGElement, m: DOMMatrix, fur: string, readonly side: -1 | 1) {
     const g = el("g", {}, parent);
@@ -277,7 +295,9 @@ class Ear {
       "stroke-width": RIM,
       "stroke-linejoin": "round",
     }, g);
-    el("path", { d: `M${-53 * s} -36L${-49.5 * s} -76L${-22 * s} -51.5Z`, fill: C.earInner, opacity: 0.85, "stroke-linejoin": "round" }, g);
+    const inner = el("g", {}, g);
+    el("path", { d: `M${-53 * s} -36L${-49.5 * s} -76L${-22 * s} -51.5Z`, fill: C.earInner, opacity: 0.85, "stroke-linejoin": "round" }, inner);
+    this.inner = new Fade(inner);
     this.pivot = { x: -36 * s, y: -38 };
   }
 }
@@ -340,6 +360,9 @@ export class CatBody implements Body {
   private readonly blush: Fade;
   private readonly blushXf: Xf[];
   private readonly collar: Xf;
+  private readonly collarFade: Fade;
+  /** Eyes, nose, mouth, whiskers and blush: hidden when he shows his back. */
+  private readonly faceFade: Fade;
   private tailInFront = false;
   /** Where each front leg is drawn now: 0 behind the body, 1 under the head, 2 over it. */
   private readonly legSlot = [-1, -1];
@@ -372,7 +395,7 @@ export class CatBody implements Body {
   private dt = 0;
   // Springs from window moves (cat units, place-group space).
   private drag = { x: 0, y: 0, vx: 0, vy: 0 };
-  private blinkIn = 2;
+  private blinkIn = 2.4;
   private blinkT = -1;
   private twitchIn = 3;
   private twitchT = -1;
@@ -395,8 +418,13 @@ export class CatBody implements Body {
   private readonly earM = [affine(), affine()];
   private readonly tailAt = new Float64Array((TAIL_SEGMENTS + 1) * 2);
   private tailWidth = TAIL_WIDTH;
+  /** How near the viewer the tail is on average after the turntable turn (cat units). */
+  private tailDepth = -50;
   private readonly headPoint = { x: 0, y: 0, r: 10 };
   private readonly probe = { x: 0, y: 0 };
+  /** The turntable's x scale and depth shift (side included), from the last frame. */
+  private spinX = -1;
+  private spinZ = 0;
 
   constructor(seed = Math.floor(Math.random() * 1e9)) {
     this.rand = random(seed);
@@ -461,6 +489,8 @@ export class CatBody implements Body {
     }, headG);
     const stripe = el("path", { d: "M-46 -45C-26 -57 26 -57 46 -45", stroke: C.rim, "stroke-width": 5, fill: "none", "stroke-linecap": "round", opacity: 0.7 }, headG);
     this.stripe = new Xf(stripe, svg, m);
+    const faceG = el("g", {}, headG);
+    this.faceFade = new Fade(faceG);
     this.whiskers = [-1, 1].map((s) => {
       const w = el("path", {
         d: `M${-64 * s} 13l${-15 * s} -4M${-64 * s} 21l${-16 * s} 2`,
@@ -468,17 +498,17 @@ export class CatBody implements Body {
         "stroke-width": 1.6,
         "stroke-linecap": "round",
         fill: "none",
-      }, headG);
+      }, faceG);
       return new Xf(w, svg, m);
     });
-    const blush = el("g", { fill: C.blush, opacity: 0.5 }, headG);
+    const blush = el("g", { fill: C.blush, opacity: 0.5 }, faceG);
     this.blush = new Fade(blush);
     this.blushXf = [-1, 1].map((s) => new Xf(el("ellipse", { cx: 46 * s, cy: 31, rx: 10, ry: 5 }, blush), svg, m));
     const ids = { iris: id("iris"), clip: id("eye") };
-    this.eyes = [new Eye(headG, svg, m, ids, -1), new Eye(headG, svg, m, ids, 1)];
-    const nose = el("path", { d: "M-5 24L5 24L0 30Z", fill: C.nose, stroke: C.noseLine, "stroke-width": 1, "stroke-linejoin": "round" }, headG);
+    this.eyes = [new Eye(faceG, svg, m, ids, -1), new Eye(faceG, svg, m, ids, 1)];
+    const nose = el("path", { d: "M-5 24L5 24L0 30Z", fill: C.nose, stroke: C.noseLine, "stroke-width": 1, "stroke-linejoin": "round" }, faceG);
     this.nose = new Xf(nose, svg, m);
-    const mouth = el("g", {}, headG);
+    const mouth = el("g", {}, faceG);
     this.mouth = new Xf(mouth, svg, m);
     const line = { stroke: C.mouthLine, "stroke-width": 1.8, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" };
     const open = el("g", {}, mouth);
@@ -496,9 +526,10 @@ export class CatBody implements Body {
     // and under paws raised in front of it.
     const collar = el("g", {}, place);
     this.collar = new Xf(collar, svg, m);
+    this.collarFade = new Fade(collar);
     this.front = el("g", {}, place);
     const legFF = new Leg(this.mid, svg, m, FRONT_WIDTH, furPaint);
-    const legFN = new Leg(this.mid, svg, m, FRONT_WIDTH, furPaint);
+    const legFN = new Leg(this.mid, svg, m, FRONT_WIDTH, furPaint, true);
     this.legs = [legFN, legFF, legHN, legHF];
     el("path", { d: "M-40 -7C-20 5 20 5 40 -7L38 3C20 13 -20 13 -38 3Z", fill: C.collar, stroke: C.collarLine, "stroke-width": 1.6, "stroke-linejoin": "round" }, collar);
     el("circle", { cx: 0, cy: 12, r: 8, fill: C.bell, stroke: C.bellLine, "stroke-width": 1.6 }, collar);
@@ -623,14 +654,14 @@ export class CatBody implements Body {
     // Gestures layer on top.
     let lx = NaN;
     let ly = NaN;
-    if (m.look && (g[G.reach] > 0.001 || ge[G.tilt] > 0.001 || ge[G.search] > 0.001)) {
+    if (m.look && (g[G.reach] > 0.001 || ge[G.tilt] > 0.001 || ge[G.search] > 0.001 || ge[G.highFive] > 0.001 || ge[G.listen] > 0.001)) {
       // The pointer in authored units (un-mirrored).
       const q = this.toPlace(m.look.x, m.look.y);
       const side = Math.abs(this.side) < 0.3 ? 0.3 * Math.sign(this.side || 1) : this.side;
       lx = q.x / side;
       ly = q.y;
     }
-    gestures(p, ge, m.time, m.gestureTime, lx, ly, loaf, ledge);
+    gestures(p, ge, m.time, m.gestureTime, lx, ly, loaf, ledge, m.variant);
     // Now and then the tail tip curls one way and back.
     if (this.curlT >= 0) tailWave(p, 0, 0, this.curlDir * 0.9 * Math.sin((this.curlT / 1.2) * Math.PI) * (1 - this.dangleW));
 
@@ -693,6 +724,7 @@ export class CatBody implements Body {
       slowBlink(this.slowT),
       gt > 1 ? slowBlink((gt - 1) % 4.2) * ge[G.heart] : 0,
       gt > 1.6 ? slowBlink((gt - 1.6) % 5.2) * ge[G.chin] : 0,
+      gt > 1.4 ? slowBlink((gt - 1.4) % 4.6) * ge[G.listen] : 0,
     );
     this.curlIn -= dt;
     if (this.curlT < 0 && this.curlIn <= 0) {
@@ -736,7 +768,7 @@ export class CatBody implements Body {
     let pitch = 0;
     if (m.look) {
       const h = this.headPoint;
-      const curious = Math.max(this.gestureEff[G.tilt], this.gestureEff[G.search]);
+      const curious = Math.max(this.gestureEff[G.tilt], this.gestureEff[G.search], 0.5 * this.gestureEff[G.listen]);
       turn = clamp((m.look.x - h.x) / (this.s * 260), -1, 1) * (0.3 + 0.4 * curious);
       pitch = clamp((m.look.y - h.y) / (this.s * 240), -1, 1);
     }
@@ -808,14 +840,26 @@ export class CatBody implements Body {
     invert(P, this.placeInv);
     this.place.set(ma, mb, mc, md, me, mf);
 
+    // The turntable turn (the spin, or turned toward a partner): x narrows
+    // by its cosine and nearer parts come forward by their depth times its
+    // sine; past side on he shows his back.
+    const spinC = p[SPIN_C];
+    const xs = side * spinC;
+    const zs = side * p[SPIN_S];
+    this.spinX = xs;
+    this.spinZ = zs;
+    const backView = spinC < -0.1;
+
     // Torso.
     const puff = f[F_PUFF];
     const fluff = 1 + 0.04 * puff;
     const torso = this.torso;
-    ellipse(torso[0], side * p[CX], p[CY], p[CRX] * fluff, p[CRY] * fluff);
-    ellipse(torso[2], side * p[CX], p[CY], p[CRX] * fluff, p[CRY] * fluff);
-    ellipse(torso[1], side * p[BX], p[BY], p[BRX] * fluff, p[BRY] * fluff);
-    ellipse(torso[3], side * p[BX], p[BY], p[BRX] * fluff, p[BRY] * fluff);
+    const chestX = xs * p[CX] + zs * Z_CHEST;
+    const haunchX = xs * p[BX] + zs * Z_HAUNCH;
+    ellipse(torso[0], chestX, p[CY], p[CRX] * fluff, p[CRY] * fluff);
+    ellipse(torso[2], chestX, p[CY], p[CRX] * fluff, p[CRY] * fluff);
+    ellipse(torso[1], haunchX, p[BY], p[BRX] * fluff, p[BRY] * fluff);
+    ellipse(torso[3], haunchX, p[BY], p[BRX] * fluff, p[BRY] * fluff);
 
     // Layering: front legs tuck under the chin, and come over the head when
     // a paw goes up to the face or holds the screen edge; side on, the far
@@ -825,9 +869,13 @@ export class CatBody implements Body {
     for (let i = 0; i < FAMILIES.length; i++) if (SIDE_ON[FAMILIES[i] as Family]) sideOn += e[i];
     const g = this.gestureEff;
     const both = g[G.shy] > 0.3 || g[G.cheer] > 0.3 || g[G.heart] > 0.3 || g[G.waveBoth] > 0.3 || e[CHIN] > 0.5;
-    const near = both || g[G.wave] > 0.3 || g[G.reach] > 0.3 || g[G.fingerHeart] > 0.3 || g[G.peace] > 0.3 || this.weights[PEEK] > 0.5;
-    const ffSlot = both ? 2 : sideOn > 0.5 ? 0 : 1;
-    const fnSlot = near ? 2 : 1;
+    const near = both || g[G.wave] > 0.3 || g[G.reach] > 0.3 || g[G.fingerHeart] > 0.3 || g[G.peace] > 0.3 ||
+      this.weights[PEEK] > 0.5 || p[OVER_N] > 0.4;
+    // Turned side on, the far front paw goes behind him (front toward +x,
+    // that is the +x one); showing his back, both do.
+    const turned = !backView && Math.abs(p[SPIN_S]) > 0.6;
+    const ffSlot = backView || (turned && p[SPIN_S] < 0) ? 0 : both || p[OVER_F] > 0.4 ? 2 : sideOn > 0.5 ? 0 : 1;
+    const fnSlot = backView || (turned && p[SPIN_S] > 0) ? 0 : near ? 2 : 1;
     if (ffSlot !== this.legSlot[0] || fnSlot !== this.legSlot[1]) {
       this.legSlot[0] = ffSlot;
       this.legSlot[1] = fnSlot;
@@ -835,22 +883,24 @@ export class CatBody implements Body {
       this.layerOf(ffSlot).appendChild(this.legs[FF].rope.group);
       this.layerOf(fnSlot).appendChild(this.legs[FN].rope.group);
     }
-    // In a loaf, or hugging herself, the tail wraps round the front.
-    const tailFront = e[LOAF] + e[CHIN] * (1 - this.ctx.ledge) + g[G.hug] > 0.5 && this.stretch < 0.5;
+
+    // Legs: two-bone IK from shoulder (or hip) to paw.
+    for (let i = 0; i < 4; i++) this.drawLeg(i, xs, zs * Z_LEG[i]);
+
+    // Tail.
+    this.drawTail(xs, zs, puff);
+    // In a loaf, or hugging herself, the tail wraps round the front; turned
+    // round, it comes in front when it is on the near side of him.
+    const tailFront = (e[LOAF] + e[CHIN] * (1 - this.ctx.ledge) + g[G.hug] + g[G.listen] > 0.5 && this.stretch < 0.5) ||
+      this.tailDepth > 20;
     if (tailFront !== this.tailInFront) {
       this.tailInFront = tailFront;
       if (tailFront) this.tailFrontSlot.appendChild(this.tail.group);
       else this.back.insertBefore(this.tail.group, this.back.firstChild);
     }
 
-    // Legs: two-bone IK from shoulder (or hip) to paw.
-    for (let i = 0; i < 4; i++) this.drawLeg(i, side);
-
-    // Tail.
-    this.drawTail(side, puff);
-
     // Head.
-    const hx = side * p[HX] + jx * 0.6;
+    const hx = xs * p[HX] + zs * Z_HEAD + jx * 0.6;
     const hy = p[HY];
     // Held by the scruff, the head stays nearly upright while the body swings.
     const tilt = side * p[TILT] + m.swing * 0.65 * this.dangleW;
@@ -873,6 +923,11 @@ export class CatBody implements Body {
 
     const turn = clamp(side * p[TURN] + this.lookTurn, -1, 1);
     this.drawFace(turn, m, p[EAR_OUT] + f[F_EAR_OUT], p[EAR_FLAT] * f[F_EAR_FLAT]);
+    const front = smooth01((spinC + 0.16) / 0.2);
+    this.faceFade.set(front);
+    this.ears[0].inner.set(front);
+    this.ears[1].inner.set(front);
+    this.collarFade.set(smooth01((spinC + 0.45) / 0.35));
 
     // Collar under the chin, turning with the head.
     const cs = 1 - 0.28 * Math.abs(turn);
@@ -885,7 +940,8 @@ export class CatBody implements Body {
     return slot === 0 ? this.back : slot === 1 ? this.mid : this.front;
   }
 
-  private drawLeg(i: number, side: number): void {
+  /** Draws a leg, its x scaled by `xs` and shifted by `dx` (the turntable). */
+  private drawLeg(i: number, xs: number, dx: number): void {
     const p = this.pose;
     const leg = this.legs[i];
     const b = LEGS + i * LEG_SIZE;
@@ -928,11 +984,11 @@ export class CatBody implements Body {
     const lagX = this.drag.x * lag;
     const lagY = this.drag.y * lag * 0.5;
     const at = leg.at;
-    at[0] = side * rx;
+    at[0] = xs * rx + dx;
     at[1] = ry;
-    at[2] = side * jx + lagX * 0.5;
+    at[2] = xs * jx + dx + lagX * 0.5;
     at[3] = jy + lagY * 0.5;
-    at[4] = side * ex + lagX;
+    at[4] = xs * ex + dx + lagX;
     at[5] = ey + lagY;
     leg.rope.point(0, at[0], at[1]);
     leg.rope.point(1, at[2], at[3]);
@@ -944,13 +1000,15 @@ export class CatBody implements Body {
     const psy = (1 + 0.32 * raise) * k;
     at[6] = 15 * psx;
     at[7] = 9 * psy;
-    leg.paw.place(side * px + lagX, py + lagY, 0, psx, psy);
+    leg.paw.place(xs * px + dx + lagX, py + lagY, 0, psx, psy);
     const beans = clamp(p[b + BEANS], 0, 1);
     leg.pads.set(beans * 1.4 - 0.2);
     leg.toes.set(1 - beans * 1.5);
+    leg.claws?.set(p[CLAWS] * 1.5 - 0.2);
   }
 
-  private drawTail(side: number, puff: number): void {
+  /** Draws the tail, its x scaled by `xs`, its depth shifting it by `zs` (the turntable). */
+  private drawTail(xs: number, zs: number, puff: number): void {
     const p = this.pose;
     const at = this.tailAt;
     // On the ground the tail lies along it rather than through it, even
@@ -960,9 +1018,13 @@ export class CatBody implements Body {
     for (let i = 0; i < FAMILIES.length; i++) if (ON_FLOOR[i]) floor += e[i];
     floor = clamp(floor, 0, 1);
     const limit = -this.tailWidth / 2 - 1;
-    let x = p[TAIL_X];
+    const x0 = p[TAIL_X];
+    const spinC = p[SPIN_C];
+    const spinS = p[SPIN_S];
+    let x = x0;
     let y = p[TAIL_Y];
-    at[0] = side * x;
+    let depth = 0;
+    at[0] = xs * x + zs * Z_TAIL;
     at[1] = y;
     this.tail.point(0, at[0], at[1]);
     for (let i = 0; i < TAIL_SEGMENTS; i++) {
@@ -972,13 +1034,16 @@ export class CatBody implements Body {
       // The tail bends with the window's carry: more toward the tip.
       const u = (i + 1) / TAIL_SEGMENTS;
       const lag = u * u;
-      const fx = side * x + this.drag.x * lag;
+      const z = Z_TAIL - p[TAIL_Z] * Math.abs(x - x0);
+      depth += z * spinC - x * spinS;
+      const fx = xs * x + zs * z + this.drag.x * lag;
       let fy = y + this.drag.y * lag;
       if (fy > limit) fy -= (fy - limit) * floor;
       at[2 * i + 2] = fx;
       at[2 * i + 3] = fy;
       this.tail.point(i + 1, fx, fy);
     }
+    this.tailDepth = depth / TAIL_SEGMENTS;
     this.tailWidth = TAIL_WIDTH * (1 + 0.55 * puff);
     this.tail.setWidth(this.tailWidth);
   }
@@ -1109,11 +1174,12 @@ export class CatBody implements Body {
     const x = q.x;
     const y = q.y;
     const p = this.pose;
-    const side = this.side;
+    const xs = this.spinX;
+    const zs = this.spinZ;
     const fluff = 1 + 0.04 * this.face[F_PUFF];
     const r = RIM;
-    if (inEllipse(x, y, side * p[CX], p[CY], p[CRX] * fluff + r, p[CRY] * fluff + r)) return true;
-    if (inEllipse(x, y, side * p[BX], p[BY], p[BRX] * fluff + r, p[BRY] * fluff + r)) return true;
+    if (inEllipse(x, y, xs * p[CX] + zs * Z_CHEST, p[CY], p[CRX] * fluff + r, p[CRY] * fluff + r)) return true;
+    if (inEllipse(x, y, xs * p[BX] + zs * Z_HAUNCH, p[BY], p[BRX] * fluff + r, p[BRY] * fluff + r)) return true;
     for (const leg of this.legs) {
       if (!leg.visible) continue;
       const a = leg.at;

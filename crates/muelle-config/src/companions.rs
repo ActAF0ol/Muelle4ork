@@ -369,6 +369,118 @@ mod tests {
     }
 
     #[test]
+    fn talk_and_play_should_start_on_with_a_little_chatter() -> Result<(), serde_json::Error> {
+        let config = Config::default();
+        assert!(config.companion_talk);
+        assert_eq!(config.companion_chattiness, COMPANION_CHATTINESS_DEFAULT);
+        assert_eq!(COMPANION_CHATTINESS_DEFAULT, 35);
+        assert!(config.companion_app_aware);
+        assert!(config.companion_social);
+        assert!(config.companion_avoid_typing);
+        // A file from 0.1.59, before these settings, gets the same and keeps
+        // what it had.
+        let older: Config = serde_json::from_str(
+            r#"{"companions":true,"companionHop":false,"companionActivity":80,"companionSeeThrough":true}"#,
+        )?;
+        let older = older.sanitized();
+        assert_eq!(
+            (
+                older.companion_talk,
+                older.companion_chattiness,
+                older.companion_app_aware,
+                older.companion_social,
+                older.companion_avoid_typing,
+            ),
+            (true, 35, true, true, true)
+        );
+        assert!(older.companions && !older.companion_hop && older.companion_see_through);
+        assert_eq!(older.companion_activity, 80);
+        Ok(())
+    }
+
+    #[test]
+    fn talk_and_play_should_round_trip_in_camel_case() -> Result<(), serde_json::Error> {
+        let config = Config {
+            companion_talk: false,
+            companion_chattiness: 90,
+            companion_app_aware: false,
+            companion_social: false,
+            companion_avoid_typing: false,
+            ..Config::default()
+        };
+        let json = serde_json::to_value(&config)?;
+        assert_eq!(json["companionTalk"], false);
+        assert_eq!(json["companionChattiness"], 90);
+        assert_eq!(json["companionAppAware"], false);
+        assert_eq!(json["companionSocial"], false);
+        assert_eq!(json["companionAvoidTyping"], false);
+        for snake in [
+            "companion_talk",
+            "companion_chattiness",
+            "companion_app_aware",
+            "companion_social",
+            "companion_avoid_typing",
+        ] {
+            assert!(json.get(snake).is_none(), "{snake}");
+        }
+        let back: Config = serde_json::from_value(json)?;
+        assert_eq!(back.sanitized(), config);
+        Ok(())
+    }
+
+    #[test]
+    fn chattiness_should_stay_in_range() {
+        for (saved, kept) in [
+            (0, 0),
+            (1, 1),
+            (35, 35),
+            (99, 99),
+            (100, 100),
+            (101, 100),
+            (255, 100),
+        ] {
+            let config = Config {
+                companion_chattiness: saved,
+                ..Config::default()
+            }
+            .sanitized();
+            assert_eq!(config.companion_chattiness, kept, "{saved}");
+        }
+        assert_eq!(COMPANION_CHATTINESS_RANGE, (0, 100));
+    }
+
+    #[test]
+    fn talk_and_play_choices_from_settings_should_be_saved_within_range()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder =
+            std::env::temp_dir().join(format!("muelle-test-{}-talk-play", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join("config.json");
+        std::fs::write(&path, r#"{"companions":true,"companionHop":false}"#)?;
+        // As Settings sends them: one patch per change, in camelCase.
+        let patch = serde_json::json!({
+            "companionTalk": false,
+            "companionChattiness": 150,
+            "companionAppAware": false,
+            "companionSocial": false,
+            "companionAvoidTyping": false,
+        });
+        let saved =
+            crate::update_preferences(&path, patch.as_object().cloned().unwrap_or_default())?;
+        assert!(!saved.companion_talk && !saved.companion_app_aware);
+        assert!(!saved.companion_social && !saved.companion_avoid_typing);
+        assert_eq!(saved.companion_chattiness, COMPANION_CHATTINESS_RANGE.1);
+        assert!(saved.companions && !saved.companion_hop, "the rest is kept");
+        let again = crate::load(&path)?.ok_or("the file was written")?;
+        assert_eq!(again, saved);
+        let text = std::fs::read_to_string(&path)?;
+        assert!(text.contains(r#""companionChattiness": 100"#), "{text}");
+        let _ = std::fs::remove_dir_all(&folder);
+        Ok(())
+    }
+
+    #[test]
     fn donny_should_pass_her_place_to_chloe() -> Result<(), serde_json::Error> {
         assert!(!companion_id("donny"));
         assert_eq!(companion_successor("donny"), Some("chloe"));

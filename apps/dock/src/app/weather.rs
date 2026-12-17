@@ -9,7 +9,7 @@ use crate::{
     weather::{self, Card, Key, Model, glyph},
 };
 use anyhow::Result;
-use muelle_config::{WeatherCity, WeatherLocation, WeatherLocationMode};
+use muelle_config::{WeatherCity, WeatherLocation, WeatherLocationMode, WeatherTemperatureUnit};
 use muelle_shell::{power, status};
 use muelle_weather::{Coordinates, Demand, Forecast, Refresh, Ticket};
 use std::{
@@ -92,6 +92,8 @@ pub(super) struct State {
     network_retry: Option<Instant>,
     popup_hour: Option<(u64, Instant)>,
     drawings_dirty: Cell<bool>,
+    /// What the companions' `weather-now.json` was last written for.
+    snapshot: Option<(Coordinates, WeatherTemperatureUnit)>,
 }
 
 pub(crate) fn signal(source: HWND, event: usize) {
@@ -192,6 +194,15 @@ impl App {
             let coordinates = self.config.weather_coordinates().and_then(|(lat, lon)| {
                 Coordinates::new(f64::from(lat) / 100.0, f64::from(lon) / 100.0).ok()
             });
+            // The companions forget weather turned off or for another place,
+            // and one a previous run left behind.
+            let forget = match self.weather.snapshot {
+                Some((place, _)) => !self.config.weather || coordinates != Some(place),
+                None => self.weather.configured.is_none(),
+            };
+            if forget {
+                self.forget_weather_snapshot();
+            }
             self.weather
                 .service
                 .configure(self.config.weather, coordinates);
@@ -216,6 +227,11 @@ impl App {
                 self.weather.network_known = false;
                 self.weather.network_retry = None;
             }
+        }
+        if let Some((place, unit)) = self.weather.snapshot
+            && unit != self.config.weather_temperature_unit
+        {
+            self.save_weather_snapshot(place);
         }
         if !self.weather_visible() || self.stage.is_none() {
             self.suspend_weather_view();
@@ -530,7 +546,50 @@ impl App {
             if self.weather.service.finish(ticket, result, Instant::now()) {
                 self.weather.failed = failed;
                 self.weather.revision = self.weather.revision.wrapping_add(1);
+                if !failed {
+                    self.save_weather_snapshot(ticket.coordinates());
+                }
             }
+        }
+    }
+    /// Writes the companions' snapshot of the forecast in the cache, in the
+    /// unit shown (removing it when there is none to write).
+    fn save_weather_snapshot(&mut self, place: Coordinates) {
+        let unit = self.config.weather_temperature_unit;
+        let unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |t| t.as_secs() as i64);
+        let written = self
+            .weather
+            .service
+            .cached(Instant::now())
+            .and_then(|cache| {
+                snapshot::snapshot(
+                    cache.forecast,
+                    unit,
+                    unix,
+                    unix.saturating_sub(cache.age.as_secs() as i64),
+                )
+            });
+        // Once per forecast or unit change, failed or not: never every frame.
+        self.weather.snapshot = written.as_ref().map(|_| (place, unit));
+        let Some(folder) = snapshot::folder() else {
+            return;
+        };
+        let saved = match &written {
+            Some(written) => snapshot::write(&folder, written),
+            None => snapshot::remove(&folder),
+        };
+        if let Err(error) = saved {
+            snapshot::failed(&error);
+        }
+    }
+    fn forget_weather_snapshot(&mut self) {
+        self.weather.snapshot = None;
+        if let Some(folder) = snapshot::folder()
+            && let Err(error) = snapshot::remove(&folder)
+        {
+            snapshot::failed(&error);
         }
     }
     pub(super) fn weather_network(&mut self) -> Result<()> {
@@ -709,6 +768,9 @@ mod recovery;
 
 #[path = "weather/accessibility.rs"]
 mod accessibility;
+
+#[path = "weather/snapshot.rs"]
+mod snapshot;
 
 #[cfg(test)]
 #[path = "weather/input_tests.rs"]

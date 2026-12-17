@@ -286,6 +286,19 @@ export interface Config {
   companionTravel?: number;
   /** 60 fps instead of 30. */
   companionSmooth?: boolean;
+  /** They talk to the user now and then: facts, the weather, the time, a
+   * cheer. On by default. */
+  companionTalk?: boolean;
+  /** How often they talk while `companionTalk` is on, in percent, within
+   * `COMPANIONS.chattiness`: 0 now and then … 100 chatty. */
+  companionChattiness?: number;
+  /** While `companionTalk` is on, they may comment on the kind of app in
+   * front, told from its program name only. On by default. */
+  companionAppAware?: boolean;
+  /** Companions out together play, dance and chat with each other. On by default. */
+  companionSocial?: boolean;
+  /** They keep clear of where the user is typing; keys are never read. On by default. */
+  companionAvoidTyping?: boolean;
   companionAlarms?: CompanionAlarm[];
 }
 
@@ -309,6 +322,13 @@ export const COMPANIONS = {
   opacity: { min: 20, max: 90, default: 60 },
   activity: { min: 0, max: 100, default: 50 },
   travel: { min: 0, max: 100, default: 30 },
+  chattiness: { min: 0, max: 100, default: 35 },
+  /** `companionTalk`, `companionAppAware`, `companionSocial` and
+   * `companionAvoidTyping` until changed. */
+  talk: true,
+  appAware: true,
+  social: true,
+  avoidTyping: true,
   everyDay: 0x7f,
   default: "cutegirl",
 } as const;

@@ -642,6 +642,17 @@ input:focus-visible {
   opacity: 0.6;
 }
 
+/* With no hint beside it, a label lines up with the track rather than with
+   the track and its words together. */
+.row:not(:has(.row-hint)):has(.slider-ends) {
+  align-items: flex-start;
+}
+
+.row:not(:has(.row-hint)):has(.slider-ends) .row-text {
+  justify-content: center;
+  min-height: 28px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .slider-track,
   .slider-fill,
