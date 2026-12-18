@@ -13,9 +13,9 @@
 [What's new](CHANGELOG.md) ·
 [The original Muelle](https://github.com/crafter-station/Muelle)
 
-<img src="assets/screenshots/companions-highlights.gif" width="760" alt="Two anime companions hug after being picked from the Play together menu, share a peck on the cheek, one pets Kuro the black cat and one dances">
+<img src="assets/screenshots/muelle4ork-hero.gif" width="100%" alt="Left: the Muelle Dock and menu bar, with icons growing under the cursor and a Notes window folding into the Dock with the Genie effect. Right, under a banner that says Now with companions: two anime companions hug and share a peck on the cheek, then one pets Kuro the black cat">
 
-<sub>The optional desktop companions: picked from the menu for a hug, a peck on the cheek, petting Kuro, and a dance.</sub>
+<sub>Left: Muelle's Dock and menu bar, from the original Muelle website's demo. Right: the optional desktop companions this fork adds.</sub>
 
 </div>
 
