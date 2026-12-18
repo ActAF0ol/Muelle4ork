@@ -6,6 +6,18 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [Unreleased]
+
+### English
+
+- The fork moved to its new GitHub address, github.com/ActAF0ol/Muelle4ork
+  (the old address forwards there for now).
+
+### Español
+
+- El fork se mudó a su nueva dirección de GitHub,
+  github.com/ActAF0ol/Muelle4ork (la dirección anterior redirige allí por ahora).
+
 ## [0.1.61]
 
 ### English

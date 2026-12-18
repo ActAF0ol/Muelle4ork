@@ -7,9 +7,9 @@
 **A lightweight, macOS-style dock and menu bar for Windows 10 and 11,**
 **customized with the settings and features I wanted, plus optional desktop companions.**
 
-### [⬇️ Download Muelle 0.1.61 for Windows](https://github.com/derekdraiz-svg/Muelle4ork/raw/downloads/Muelle-Setup-0.1.61.exe)
+### [⬇️ Download Muelle 0.1.61 for Windows](https://github.com/ActAF0ol/Muelle4ork/raw/downloads/Muelle-Setup-0.1.61.exe)
 
-[All downloads](https://github.com/derekdraiz-svg/Muelle4ork/tree/downloads) ·
+[All downloads](https://github.com/ActAF0ol/Muelle4ork/tree/downloads) ·
 [What's new](CHANGELOG.md) ·
 [The original Muelle](https://github.com/crafter-station/Muelle)
 
@@ -37,10 +37,10 @@ and support, use the [original Muelle](https://github.com/crafter-station/Muelle
 
 ## Download and install
 
-**[Download Muelle-Setup-0.1.61.exe](https://github.com/derekdraiz-svg/Muelle4ork/raw/downloads/Muelle-Setup-0.1.61.exe)**
+**[Download Muelle-Setup-0.1.61.exe](https://github.com/ActAF0ol/Muelle4ork/raw/downloads/Muelle-Setup-0.1.61.exe)**
 (26 MB): the link downloads the installer straight away. The latest installers,
 with their release notes and SHA-256 checksums, are on the
-[downloads page](https://github.com/derekdraiz-svg/Muelle4ork/tree/downloads).
+[downloads page](https://github.com/ActAF0ol/Muelle4ork/tree/downloads).
 
 Needs Windows 10 (version 1903 or later) or Windows 11, 64-bit.
 
@@ -55,7 +55,7 @@ Needs Windows 10 (version 1903 or later) or Windows 11, 64-bit.
 
 To update, download the newer installer and run it over the old one: your
 settings are kept. This fork doesn't update itself, so check the
-[downloads page](https://github.com/derekdraiz-svg/Muelle4ork/tree/downloads)
+[downloads page](https://github.com/ActAF0ol/Muelle4ork/tree/downloads)
 now and then.
 
 > [!TIP]
