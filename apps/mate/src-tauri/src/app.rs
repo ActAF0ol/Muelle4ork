@@ -522,18 +522,23 @@ pub fn reload(app: &AppHandle) {
     mate.lock().config = config;
     // Also when the list is the same: a user model may have arrived.
     sync_windows(app);
-    let (settings, labels) = {
+    // Each window her own (0.1.63): her settings over the globals.
+    let sends: Vec<(String, CompanionSettings)> = {
         let inner = mate.lock();
-        let labels: Vec<String> = inner
+        inner
             .slots
             .iter()
             .filter(|slot| slot.ready)
-            .map(|slot| slot.label.clone())
-            .collect();
-        (settings_of(&inner.config), labels)
+            .map(|slot| {
+                (
+                    slot.label.clone(),
+                    settings_of(&inner.config, &slot.character.id),
+                )
+            })
+            .collect()
     };
-    for label in labels {
-        emit(app, &label, SETTINGS, settings.clone());
+    for (label, settings) in sends {
+        emit(app, &label, SETTINGS, settings);
     }
     // The frame rate may have changed.
     mate.wake.notify_all();
@@ -590,6 +595,10 @@ pub fn menu_choice(app: &AppHandle, index: usize, choice: Choice, at: (i32, i32)
             }
             false
         }
+        Choice::Pointer => {
+            toggle_pointer(app, index);
+            false
+        }
         Choice::Settings => open_settings(at),
         Choice::PutAway => {
             put_away();
@@ -600,18 +609,21 @@ pub fn menu_choice(app: &AppHandle, index: usize, choice: Choice, at: (i32, i32)
 
 /// Who may play or eat with companion `index`, for her menu: every other
 /// companion out, on any screen, by index; one can be asked once her
-/// window listens and she is on screen.
+/// window listens, she is on screen and she plays with the others (her own
+/// `social`). With her own "Play with the pointer" for its check mark.
 pub fn company(app: &AppHandle, index: usize) -> Company {
     let mate = app.state::<Mate>();
     let inner = mate.lock();
+    let me = inner.slots.iter().find(|slot| slot.index == index);
+    let her = me.map_or_else(
+        || inner.config.companion_settings_for(""),
+        |slot| inner.config.companion_settings_for(&slot.character.id),
+    );
     Company {
-        me: inner
-            .slots
-            .iter()
-            .find(|slot| slot.index == index)
-            .map_or(Kind::Vrm, |slot| slot.character.kind),
+        me: me.map_or(Kind::Vrm, |slot| slot.character.kind),
         index,
-        social: inner.config.companion_social,
+        social: her.social,
+        pointer: her.play,
         partners: inner
             .slots
             .iter()
@@ -620,7 +632,12 @@ pub fn company(app: &AppHandle, index: usize) -> Company {
                 index: slot.index,
                 kind: slot.character.kind,
                 name: slot.character.name.clone(),
-                ready: slot.ready && slot.on_screen(),
+                ready: slot.ready
+                    && slot.on_screen()
+                    && inner
+                        .config
+                        .companion_settings_for(&slot.character.id)
+                        .social,
             })
             .collect(),
     }
@@ -656,6 +673,58 @@ fn put_away() {
         Ok(_) => muelle_shell::dock_link::notify_config_changed(),
         Err(error) => log(&format!("no se pudo guardar el ajuste: {error}")),
     }
+}
+
+/// Turns "Play with the pointer" on or off for companion `index` alone
+/// (`companionCharacterSettings.<id>.play`, read, changed and saved under
+/// the configuration's lock), tells her window at once, and lets the Dock
+/// and Settings know.
+fn toggle_pointer(app: &AppHandle, index: usize) {
+    let mate = app.state::<Mate>();
+    let (id, current) = {
+        let inner = mate.lock();
+        let Some(slot) = inner.slots.iter().find(|slot| slot.index == index) else {
+            return;
+        };
+        (slot.character.id.clone(), inner.config.clone())
+    };
+    let saved = muelle_config::update(&muelle_config::default_path(), |saved| {
+        // No file yet (started by hand): from what she lives by now, not
+        // the defaults, which have companions off.
+        let mut config = saved.unwrap_or(current);
+        let play = !config.companion_settings_for(&id).play;
+        config
+            .companion_character_settings
+            .entry(id.clone())
+            .or_default()
+            .play = Some(play);
+        Ok(config)
+    });
+    let config = match saved {
+        Ok(config) => config,
+        Err(error) => {
+            log(&format!("no se pudo guardar el ajuste: {error}"));
+            return;
+        }
+    };
+    let send = {
+        let mut inner = mate.lock();
+        inner.config = config;
+        inner
+            .slots
+            .iter()
+            .find(|slot| slot.index == index && slot.ready && slot.character.id == id)
+            .map(|slot| {
+                (
+                    slot.label.clone(),
+                    settings_of(&inner.config, &slot.character.id),
+                )
+            })
+    };
+    if let Some((label, settings)) = send {
+        emit(app, &label, SETTINGS, settings);
+    }
+    muelle_shell::dock_link::notify_config_changed();
 }
 
 /// Looks at the windows the companions on screen follow and tells each one
@@ -731,7 +800,6 @@ pub fn poll_follows(
 fn init(webview: WebviewWindow, mate: State<'_, Mate>) -> Result<MateInit, String> {
     let (init, was_catching) = {
         let mut inner = mate.lock();
-        let settings = settings_of(&inner.config);
         let inner = &mut *inner;
         let slot = inner
             .slots
@@ -756,7 +824,7 @@ fn init(webview: WebviewWindow, mate: State<'_, Mate>) -> Result<MateInit, Strin
                 kind: slot.character.kind,
                 name: slot.character.name.clone(),
             },
-            settings,
+            settings: settings_of(&inner.config, &slot.character.id),
             place: inner.places.places.get(&slot.character.id).copied(),
         };
         (init, was_catching)

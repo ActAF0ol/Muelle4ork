@@ -211,6 +211,79 @@ export function heldDish(meal: Meal, utensil: HandItem): Dishes["dish"] {
   return (list.find((d) => d.utensil === utensil) ?? list[0]).dish;
 }
 
+// --- Cups and cutlery (0.1.63): their sizes, which the meal layer draws by
+// and a woman's pose reads to bring a cup's rim or a bite to her lips.
+
+/** Dishes, cups and cutlery, a little larger than life (and the same in her hand): shares of her height times this. */
+export const DISH = 1.22;
+/** A fork or spoon, a share of DISH: the same size lying on the table as in her hand. */
+export const UTENSIL = 0.86;
+
+type CupKind = "cup" | "mug" | "teacup";
+
+/** A cup's shape, as shares of her height (times DISH): top and bottom radii, height, handle. */
+export interface CupShape {
+  rt: number;
+  rb: number;
+  h: number;
+  /** How round its sides bulge (0 straight). */
+  belly: number;
+  /** The handle ring: its centre from the cup's axis, its height above the base, radii and thickness. */
+  hx: number;
+  hy: number;
+  hrx: number;
+  hry: number;
+  ht: number;
+  /** Its saucer's radius (0 none). */
+  saucer: number;
+}
+export const CUPS: Record<CupKind, CupShape> = {
+  cup: { rt: 0.026, rb: 0.018, h: 0.04, belly: 0.25, hx: 0.031, hy: 0.022, hrx: 0.009, hry: 0.011, ht: 0.0048, saucer: 0.048 },
+  teacup: { rt: 0.032, rb: 0.016, h: 0.029, belly: 0.75, hx: 0.034, hy: 0.017, hrx: 0.0075, hry: 0.0085, ht: 0.0038, saucer: 0.052 },
+  mug: { rt: 0.024, rb: 0.023, h: 0.05, belly: 0, hx: 0.031, hy: 0.025, hrx: 0.0115, hry: 0.0145, ht: 0.0058, saucer: 0 },
+};
+/** How flat the ellipses of a rim, a base or a saucer look (seen a little from above). */
+export const RIM = 0.34;
+
+/**
+ * A cup held upright by its handle, as drawn in her hand, from the grip
+ * (shares of her height, screen terms: x toward the cup, y down): `lipX`,
+ * `lipY` where her lips meet it (a hair, LIP_ON_RIM, above the middle of the
+ * rim's far edge, the side toward her face: her lip line rests on it; that
+ * edge is `rim` above the rim's middle, as the rim is drawn); `baseX`,
+ * `baseY` the middle of its base; `depth` its middle in front of her lips
+ * (the rim's radius).
+ */
+export interface CupHold {
+  lipX: number;
+  lipY: number;
+  rim: number;
+  baseX: number;
+  baseY: number;
+  depth: number;
+}
+export const LIP_ON_RIM = 0.0025;
+const cupHold = (s: CupShape): CupHold => ({
+  lipX: s.hx * DISH,
+  lipY: (s.hy - s.h - s.rt * RIM) * DISH - LIP_ON_RIM,
+  rim: s.rt * RIM * DISH,
+  baseX: s.hx * DISH,
+  baseY: s.hy * DISH,
+  depth: s.rt * DISH,
+});
+export const CUP_HOLD: Record<CupKind, CupHold> = { cup: cupHold(CUPS.cup), teacup: cupHold(CUPS.teacup), mug: cupHold(CUPS.mug) };
+
+/**
+ * Where the bite sits on a fork, spoon or chopsticks in her hand, from the
+ * grip along it (shares of her height; y across it, down when it points
+ * right): it goes to her lips.
+ */
+export const UTENSIL_BITE: Readonly<Record<"fork" | "spoon" | "chopsticks", readonly [number, number]>> = {
+  fork: [0.086 * DISH * UTENSIL, -0.003 * DISH * UTENSIL],
+  spoon: [0.079 * DISH * UTENSIL, -0.002 * DISH * UTENSIL],
+  chopsticks: [0.098 * DISH, 0],
+};
+
 // --- Shared levels, Kuro's size and each window's share of the table (0.1.62
 // review): the table and what a diner holds read the same numbers, so a cup
 // lifted off the table holds what it held there.

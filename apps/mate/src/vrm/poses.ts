@@ -18,8 +18,9 @@
 
 import {
   CHEEK_KISS_AT, DANCE_BPM, DANCE_PHRASE_BEATS, DANCES, EMBRACE_BACK, EMBRACE_GAP, HIGH_FIVE_SLAP,
-  CHEERS_CLINK, FEED_AT, KISS_GAP, KISS_RECEIVER, MEAL_TABLE_TOP, PET_GAP, RPS_PAPER, RPS_REVEAL, RPS_SCISSORS, type Gesture, type Motion,
+  CHEERS_CLINK, FEED_AT, KISS_GAP, KISS_RECEIVER, MEAL_TABLE_TOP, PET_GAP, RPS_PAPER, RPS_REVEAL, RPS_SCISSORS, type Contact, type Gesture, type Motion,
 } from "../types";
+import { CUP_HOLD, UTENSIL_BITE, type CupHold } from "../meal/geometry";
 
 export const POSE_BONES = [
   "hips", "spine", "chest", "upperChest", "neck", "head",
@@ -61,10 +62,13 @@ export interface Proportions {
   /** Hip joints beside and below the hips bone. */
   hipWidth: number;
   hipDrop: number;
+  /** Her lower lip below and in front of the head bone, in the head's frame (measured from the face's open-mouth shape). */
+  lipDrop: number;
+  lipOut: number;
 }
 
 export const DEFAULT_PROPORTIONS: Proportions = {
-  thigh: 0.23, shin: 0.23, sole: 0.045, seatDrop: 0.05, head: 0.15, toe: 0.07, hipWidth: 0.055, hipDrop: 0.03,
+  thigh: 0.23, shin: 0.23, sole: 0.045, seatDrop: 0.05, head: 0.15, toe: 0.07, hipWidth: 0.055, hipDrop: 0.03, lipDrop: 0.001, lipOut: 0.058,
 };
 
 /** Distance walked per walk cycle, in heights. Must match the brain's STRIDE. */
@@ -99,6 +103,19 @@ export class ArmGoal {
   readonly holdFingers = new Float64Array(3);
   /** Forearm roll in radians; positive turns the palm down (pronation). */
   twist = 0;
+  /**
+   * ARM_REACH (0.1.63): how far the wrist goes from its reach point to where
+   * the palm's middle lands on `touchX`, `touchY` (window CSS pixels, as
+   * `Motion.contact`), 0 … 1; the hand turns palm first as far.
+   */
+  touch = 0;
+  touchX = 0;
+  touchY = 0;
+  /** With `touch`: how far in front of her hips the palm is (heights, toward the viewer; the screen shows no depth). */
+  touchZ = 0;
+  /** With `touch`: where the palm faces and about where the fingers point, in screen terms (x screen right, y up, z toward the viewer). */
+  readonly palm = new Float64Array(3);
+  readonly palmFingers = new Float64Array(3);
 }
 
 export class PoseTarget {
@@ -149,6 +166,7 @@ export class PoseTarget {
       a.twist = 0;
       a.blend = 0;
       a.hold = 0;
+      a.touch = 0;
     }
     this.curl.fill(0.35);
     this.digits.fill(NaN);
@@ -1755,21 +1773,141 @@ function mixDir(ax: number, ay: number, az: number, bx: number, by: number, bz: 
   DIR[2] = mix(az, bz, k);
 }
 
-// Where the right hand's wrist goes, from the head bone along her chest
-// (heights, x her left): with a fork up into her mouth, and holding a cup's
-// handle with the rim at her lips (one hand, or the other under the cup).
-const BITE_AT = [-0.081, -0.088, 0.075] as const;
-const SIP_ONE = [-0.05, -0.028, 0.085] as const;
-const SIP_TWO = [-0.082, -0.016, 0.085] as const;
 
 /**
- * reachAlso to one of those, turned with her (`facing`) so the screen sees
- * the same: the hand is in front of her face, and turning (her body, and her
- * head a little more) swings it across.
+ * Sipping (0.1.63): her right hand holds the cup's handle with its fingers
+ * forward and in (HANDLE_FINGERS, her own frame: x her left, y up, z
+ * forward), the grip GRIP_ALONG along them from the wrist and GRIP_OUT out
+ * of the palm (as body.hands() finds it: most of the way to the middle
+ * finger's root); her left is under the cup, palm up, fingers in and
+ * forward, its wrist BASE_WRIST from the middle of the cup's base (heights).
  */
-function toMouth(p: PoseTarget, m: Motion, at: readonly [number, number, number], blend: number): void {
-  const f = m.facing;
-  reachAlso(p, ITEM, "head", (at[0] - (at[2] - 0.01) * Math.sin(f)) / Math.cos(f), at[1], at[2], blend, "upperChest");
+const HANDLE_FINGERS = [0.2, 0, 1] as const;
+const GRIP_ALONG = 0.033;
+const GRIP_OUT = 0.01;
+/** And a hair lower than that line, in her curled fingers (measured on the three women). */
+const GRIP_DOWN = 0.003;
+const BASE_WRIST = [0.015, -0.006, -0.02] as const;
+/** Scratch: the grip from the wrist (gripFrom). */
+const GRIP = new Float64Array(3);
+
+/**
+ * Where her right hand grips what it holds, from its wrist, holding it with
+ * the thumb's side along (ux, uy, uz) and the fingers about along (fx0, fy0,
+ * fz0) (holdAlong): into GRIP.
+ */
+function gripFrom(ux: number, uy: number, uz: number, fx0: number, fy0: number, fz0: number): void {
+  const nu = Math.hypot(ux, uy, uz) || 1;
+  ux /= nu;
+  uy /= nu;
+  uz /= nu;
+  // The fingers square to the thumb's side, and out of the palm (toward what it holds).
+  const d = fx0 * ux + fy0 * uy + fz0 * uz;
+  let fx = fx0 - d * ux;
+  let fy = fy0 - d * uy;
+  let fz = fz0 - d * uz;
+  const nf = Math.hypot(fx, fy, fz) || 1;
+  fx /= nf;
+  fy /= nf;
+  fz /= nf;
+  GRIP[0] = GRIP_ALONG * fx + GRIP_OUT * (uy * fz - uz * fy);
+  GRIP[1] = GRIP_ALONG * fy + GRIP_OUT * (uz * fx - ux * fz) - GRIP_DOWN;
+  GRIP[2] = GRIP_ALONG * fz + GRIP_OUT * (ux * fy - uy * fx);
+}
+/** Which way a cup's top points when tipped for a sip (her own frame): back toward her face, and a little to her right as her wrist turns. */
+const SIP_TIP = [-0.25, 0.85, -0.45] as const;
+/** Scratch: a hand's place by a cup at her lips (x, y screen terms; see cupHand). */
+const AT = new Float64Array(2);
+
+/** The cup she holds, as the meal layer draws it. */
+function cupOf(m: Motion): CupHold {
+  return CUP_HOLD[m.item === "mug" || m.item === "teacup" ? m.item : "cup"];
+}
+
+/**
+ * How far a cup tipped SIP_TIP leans on screen, toward screen left
+ * (radians), with her turned `facing`: as body.hands() sees its lean (up its
+ * handle, seen a little from the front).
+ */
+function sipLean(facing: number): number {
+  const x = SIP_TIP[0] * Math.cos(facing) + SIP_TIP[2] * Math.sin(facing);
+  return Math.atan2(-x, SIP_TIP[1] + 0.25);
+}
+
+/**
+ * Where something on a cup at her lips is, from her lower lip, the cup
+ * leaning `lean` toward screen left about the lip (screen terms: x right,
+ * y up): `x`, `y` from the lip with the cup upright. Into AT.
+ */
+function cupHand(x: number, y: number, lean: number): void {
+  const c = Math.cos(lean);
+  const s = Math.sin(lean);
+  AT[0] = x * c - y * s;
+  AT[1] = x * s + y * c;
+}
+
+/**
+ * reachAlso to a point by her lips, in her head's frame (heights from her
+ * lower lip: x her left, y up, z forward): `sx` across as the screen should
+ * see it when she turns (`facing`), stretched so it does (a cup's handle
+ * beside the cup in front of her lips), and `x`, `y`, `z` that turn with her
+ * (the hand's own place by it).
+ */
+function atLips(p: PoseTarget, m: Motion, P: Proportions, side: 0 | 1, sx: number, x: number, y: number, z: number, blend: number): void {
+  reachAlso(p, side, "head", sx / Math.max(0.4, Math.cos(m.facing)) + x, y - P.lipDrop, z + P.lipOut, blend);
+}
+
+/** Her right hand's cup upright (its top a little forward), or `tip` of the way to tipped for a sip, `lean` (her own x) leaning it toward her friend. Leaves its top's way in DIR. */
+function tipCup(p: PoseTarget, tip: number, lean = 0): void {
+  mixDir(lean, 1, 0.1, SIP_TIP[0], SIP_TIP[1], SIP_TIP[2], tip);
+  holdAlong(p, ITEM, DIR[0], DIR[1], DIR[2], HANDLE_FINGERS[0], HANDLE_FINGERS[1], HANDLE_FINGERS[2]);
+  holdCup(p, ITEM);
+}
+
+/**
+ * After tipCup: her right hand to the cup's handle with its rim at her lower
+ * lip, tipped `tip` of the way for a sip, `blend` of the way from where it
+ * is; with `both`, her left too, under the cup.
+ */
+function cupToLips(p: PoseTarget, m: Motion, P: Proportions, blend: number, tip: number, both: boolean): void {
+  if (!(blend > 0)) return;
+  const cup = cupOf(m);
+  const lean = sipLean(m.facing) * tip;
+  // As she turns, her lip meets the rim lower down its far edge (heldLips).
+  const y = cup.lipY + cup.rim * (1 - Math.cos(m.facing));
+  // The grip, then the middle of the base, from the lip (screen terms, y up);
+  // her wrist back from the grip as her hand holds the cup now.
+  gripFrom(DIR[0], DIR[1], DIR[2], HANDLE_FINGERS[0], HANDLE_FINGERS[1], HANDLE_FINGERS[2]);
+  cupHand(-cup.lipX, y, lean);
+  atLips(p, m, P, ITEM, AT[0], -GRIP[0], AT[1] - GRIP[1], cup.depth - GRIP[2], blend);
+  if (!both) return;
+  cupHand(cup.baseX - cup.lipX, y - cup.baseY, lean);
+  atLips(p, m, P, FREE, AT[0], BASE_WRIST[0], AT[1] + BASE_WRIST[1], cup.depth + BASE_WRIST[2], blend);
+}
+
+/** Her right hand's fingers round a fork, spoon or chopsticks (her own frame), and how far in front of her lips its grip is with the bite at them (heights). */
+const UTENSIL_FINGERS = [0, -0.3, 1] as const;
+const BITE_DEPTH = 0.03;
+/** And how much lower than her curled fingers' line the drawn utensil sits (measured on the three women). */
+const BITE_DROP = 0.006;
+
+/**
+ * After holdAlong for it (DIR): her right hand brings the bite on her fork,
+ * spoon or chopsticks (UTENSIL_BITE, as the meal layer draws it) to her
+ * lips, `blend` of the way from where it is; the hand below and to the side,
+ * where the utensil comes up from.
+ */
+function biteToLips(p: PoseTarget, m: Motion, P: Proportions, blend: number): void {
+  if (!(blend > 0)) return;
+  const along = UTENSIL_BITE[m.item === "spoon" || m.item === "chopsticks" ? m.item : "fork"][0];
+  // Which way it points on screen (x right, y up), as body.hands() sees it.
+  const x = DIR[0] * Math.cos(m.facing) + DIR[2] * Math.sin(m.facing);
+  const y = DIR[1];
+  const n = Math.hypot(x, y) || 1;
+  gripFrom(DIR[0], DIR[1], DIR[2], UTENSIL_FINGERS[0], UTENSIL_FINGERS[1], UTENSIL_FINGERS[2]);
+  // (Her hand is in front of her lips but the bite is drawn flat at them: undo
+  // the sideways shift that depth makes on screen when she is turned.)
+  atLips(p, m, P, ITEM, (-along * x) / n - BITE_DEPTH * Math.sin(m.facing), -GRIP[0], (-along * y) / n - GRIP[1] - BITE_DROP, BITE_DEPTH - GRIP[2], blend);
 }
 
 function eat(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
@@ -1781,12 +1919,13 @@ function eat(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
   const scoop = arc(c, 1.85, 2.3);
   atTable(p, m, P, k, 2);
   const y = TABLE_WRISTS - hipsHeight(P);
-  reachBody(p, ITEM, "hips", -0.075 + 0.01 * scoop, y - 0.012 * scoop, 0.14, -1, -0.4, -0.6, 0.2);
-  // At her mouth the fork points up and in to it from below.
-  toMouth(p, m, BITE_AT, up);
+  // Her elbow down by her side, so it comes up from below.
+  reachBody(p, ITEM, "hips", -0.075 + 0.01 * scoop, y - 0.012 * scoop, 0.14, -0.5, -1, -0.4, 0.2);
+  // At her mouth the fork points up and in to it from below, the bite at her lips.
   mixDir(0.8, -0.45 - 0.2 * scoop, 0.4, 0.5, 0.75, -0.45, up);
-  holdAlong(p, ITEM, DIR[0], DIR[1], DIR[2], 0, -0.3, 1);
+  holdAlong(p, ITEM, DIR[0], DIR[1], DIR[2], UTENSIL_FINGERS[0], UTENSIL_FINGERS[1], UTENSIL_FINGERS[2]);
   holdUtensil(p, ITEM);
+  biteToLips(p, m, P, up);
   // Leaning in to meet it, then a happy little wiggle while she chews.
   const chew = between(c, 1.2, 1.5) * (1 - between(c, 2.1, 2.4));
   add(p, "neck", 0.05 * up, 0, 0);
@@ -1795,7 +1934,7 @@ function eat(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
   p.headTrack = mix(0.5, 0.05, up);
 }
 
-function sip(p: PoseTarget, m: Motion, k: number): void {
+function sip(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
   // The cup in both hands by her chest; every SIP_LOOP seconds up to her
   // lips, tipped for a sip, and down again with a content sigh.
   const t = m.gestureTime;
@@ -1804,20 +1943,19 @@ function sip(p: PoseTarget, m: Motion, k: number): void {
   const tip = between(c, 1.3, 1.55) * (1 - between(c, 1.75, 1.95));
   const sigh = bump(t, SIP_LOOP, 2.7, 0.25) * k;
   add(p, "spine", 0.03 * k, 0, 0);
-  // Her right hand by the handle, the left under the cup's other side.
-  reachBody(p, ITEM, "upperChest", -0.065, -0.028, 0.13, -1, -0.5, -0.3, -0.6);
-  toMouth(p, m, SIP_TWO, up);
-  // Tipped toward her lips: its top leans her way, its far side up.
-  mixDir(0, 1, 0.1, -0.45, 0.85, -0.25, tip);
-  holdAlong(p, ITEM, DIR[0], DIR[1], DIR[2], 0.2, 0, 1);
-  holdCup(p, ITEM);
-  reachBody(p, FREE, "upperChest", -0.011, -0.073, 0.125, 1, -0.5, -0.3, -0.6);
-  reachAlso(p, FREE, "head", 0.014, -0.076, 0.08, up, "upperChest");
-  wrist(p, FREE, 0, -0.2, 0.2);
+  // By her chest: her right hand by the handle, her left under the cup;
+  // her elbows down by her sides.
+  reachBody(p, ITEM, "upperChest", -0.056, -0.044, 0.114, -0.35, -1, 0, -0.6);
+  reachBody(p, FREE, "upperChest", 0.015, -0.075, 0.124, 0.35, -1, 0, -0.9);
+  // Up to her lips with both, the rim at her lower lip; tipped there, its top toward her.
+  tipCup(p, tip);
+  cupToLips(p, m, P, up, tip, true);
+  // Her left palm up under it, fingers in and forward.
+  holdAlong(p, FREE, 0.8, 0, 0.6, -0.6, 0, 0.8);
   p.curl[FREE] = 0.3;
-  // Chin up for the sip; shoulders down as she sighs.
-  add(p, "neck", -0.04 * tip, 0, 0);
-  add(p, "head", 0.06 * up * (1 - tip) - 0.08 * tip, 0, 0.04 * sigh);
+  // Leaning in to meet it, chin up for the sip; shoulders down as she sighs.
+  add(p, "neck", 0.03 * up * (1 - tip) - 0.04 * tip, 0, 0);
+  add(p, "head", 0.04 * up * (1 - tip) - 0.08 * tip, 0, 0.04 * sigh);
   add(p, "leftShoulder", 0, 0, -0.04 * sigh);
   add(p, "rightShoulder", 0, 0, 0.04 * sigh);
   p.headTrack = 0.4 * (1 - up);
@@ -1835,27 +1973,33 @@ function cheers(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
   const tip = between(t, A + 0.55, A + 0.75) * (1 - between(t, 1.6, 1.8));
   atTable(p, m, P, 1, 0);
   // Halfway to her friend (from where she looks), at her chin; the cup's
-  // body toward her, or its handle.
+  // body toward her, or its handle. Her elbow down.
   if (m.look) seen(look);
   const half = m.look ? clamp(Math.abs(SEEN[0]) / 2, 0.12, 0.24) : 0.16;
   beside(m.facing, half - (dir > 0 ? 0.14 : 0.07) + 0.012 * clink, 0.05);
   const ready = 1 - raise;
   reachBody(
     p, ITEM, "upperChest",
-    mix(-0.065, dir * BESIDE[0], raise), mix(-0.028, 0.06 + 0.01 * clink, raise), mix(0.13, 0.1 + BESIDE[1], raise),
-    -1, -0.5, -0.3, -0.6,
+    mix(-0.06, dir * BESIDE[0], raise), mix(-0.035, 0.06 + 0.01 * clink, raise), mix(0.12, 0.1 + BESIDE[1], raise),
+    -0.45, -1, 0, -0.6,
   );
-  toMouth(p, m, SIP_ONE, drink);
-  // Upright, leaning in a little to clink; tipped for the sip.
-  mixDir(0.15 * dir * raise, 1, 0.1, -0.45, 0.85, -0.25, tip);
-  holdAlong(p, ITEM, DIR[0], DIR[1], DIR[2], 0.2, 0, 1);
-  holdCup(p, ITEM);
+  // Upright, leaning in a little to clink; then a sip, its rim to her lower lip, tipped.
+  tipCup(p, tip, 0.15 * dir * raise);
+  cupToLips(p, m, P, drink, tip, false);
   add(p, "spine", 0.03 * raise, 0.06 * dir * raise, -0.04 * dir * raise);
-  add(p, "neck", -0.04 * tip, 0, 0);
-  add(p, "head", -0.08 * tip, 0, -0.06 * dir * raise);
+  add(p, "neck", 0.03 * drink * (1 - tip) - 0.04 * tip, 0, 0);
+  add(p, "head", 0.03 * drink * (1 - tip) - 0.08 * tip, 0, -0.06 * dir * raise);
   dip(p, 0.05 * accent(t, A + 0.12, 0.1));
   p.headTrack = 0.6 * (1 - drink) * ready + 0.6 * raise;
 }
+
+/**
+ * Her fork held out to her friend points this much up for each across; her
+ * wrist is aimed this much nearer her and higher than the fork's line puts
+ * it, as her arm falls short at full stretch (measured on the three women).
+ */
+const FEED_UP = 1.1;
+const FEED_WRIST = [0.012, -0.04] as const;
 
 function feedBite(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
   // A bite on her fork held out to her friend's mouth ("aaah~"), until it is
@@ -1867,26 +2011,32 @@ function feedBite(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
   const taken = accent(t, T + 0.05, 0.08);
   const giggle = between(t, T + 0.2, T + 0.5) * (1 - between(t, 2.0, 2.4));
   atTable(p, m, P, 1, 2);
-  // The bite at what she looks at (her friend's mouth): the fork level and
-  // pointing at it, her wrist back along it; as far as she can reach.
+  // The bite at what she looks at (her friend's lips): the fork pointing up
+  // at them from below (FEED_UP), so her hand stays under her face, her
+  // wrist back along it; as far as she can reach.
   if (m.look) seen(look);
-  const across = m.look ? clamp(Math.abs(SEEN[0]) - 0.13, 0.06, 0.24) : 0.14;
-  const rise = m.look ? clamp(SEEN[1] + 0.035, -0.35, 0.07) : -0.03;
-  beside(m.facing, across - 0.01 * taken, 0.06);
+  beside(m.facing, 1, 0);
+  const ux = dir * BESIDE[0];
+  const uz = BESIDE[1];
+  const along = UTENSIL_BITE.fork[0] / Math.hypot(1, FEED_UP);
+  gripFrom(ux, FEED_UP, uz, UTENSIL_FINGERS[0], UTENSIL_FINGERS[1], UTENSIL_FINGERS[2]);
+  const gripAcross = dir * (GRIP[0] * Math.cos(m.facing) + GRIP[2] * Math.sin(m.facing));
+  const across = m.look ? clamp(Math.abs(SEEN[0]) - along - gripAcross - FEED_WRIST[0], 0.06, 0.24) : 0.14;
+  const rise = m.look ? clamp(SEEN[1] - along * FEED_UP - GRIP[1] - FEED_WRIST[1], -0.35, 0.07) : -0.03;
+  beside(m.facing, across - 0.01 * taken, 0.03);
   const x = dir * BESIDE[0];
   const z = BESIDE[1];
   // Her elbow down, so the arm comes up from below instead of across her face.
   reachBody(p, ITEM, "hips", -0.08, TABLE_WRISTS - hipsHeight(P), 0.13, mix(-1, -0.3, offer), -1, mix(-0.6, -0.1, offer), 0.2);
-  reachAlso(p, ITEM, "head", x, rise, 0.04 + z, offer, "upperChest");
-  beside(m.facing, 1, 0);
-  mixDir(0.8, -0.45, 0.4, dir * BESIDE[0], 0.25, BESIDE[1], offer);
-  holdAlong(p, ITEM, DIR[0], DIR[1], DIR[2], 0, -0.3, 1);
+  reachAlso(p, ITEM, "head", x, rise, 0.02 + z, offer, "upperChest");
+  mixDir(0.8, -0.45, 0.4, ux, FEED_UP, uz, offer);
+  holdAlong(p, ITEM, DIR[0], DIR[1], DIR[2], UTENSIL_FINGERS[0], UTENSIL_FINGERS[1], UTENSIL_FINGERS[2]);
   holdUtensil(p, ITEM);
   // Her other hand cupped under it.
   reachBody(p, FREE, "head", x - dir * 0.01, rise - 0.075, 0.03 + z, 0.4, -1, -0.4, -0.9, "upperChest");
   reachAlso(p, FREE, "hips", 0.085, TABLE_WRISTS - hipsHeight(P), 0.135, 1 - offer);
   p.curl[FREE] = 0.3;
-  if (m.base === "stand") leanOver(p, P, m.facing, dir, 0, 0.015 * offer, 0.06 * offer, 0);
+  if (m.base === "stand") leanOver(p, P, m.facing, dir, 0, 0.03 * offer, 0.1 * offer, 0);
   add(p, "head", 0.03 * offer, 0, -0.06 * dir * offer + 0.05 * giggle * Math.sin(t * 9));
   add(p, "leftShoulder", 0, 0, 0.04 * giggle);
   add(p, "rightShoulder", 0, 0, -0.04 * giggle);
@@ -1922,7 +2072,7 @@ function meal(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
       eat(p, m, P, k);
       break;
     case "sip":
-      sip(p, m, k);
+      sip(p, m, P, k);
       break;
     case "cheers":
       cheers(p, m, look, P);
@@ -2562,7 +2712,59 @@ function farCross(kind: number, facing: number): number {
   return (kind === 2 && facing > 0) || (kind === 3 && facing < 0) ? 1 : 0;
 }
 
-function pattyCake(p: PoseTarget, m: Motion, b: number, k: number): void {
+// Palms that meet another woman's (0.1.63). Each is drawn in her own window,
+// so both reach for one spot on the screen, `Motion.contact` (social.ts
+// `palmsMeet`), and touch whatever their sizes and wherever they stand. The
+// pose says which hands, how far in front of her each is (depth the screen
+// does not show) and which way the palm faces: her partner, fingers up.
+
+/** Both palms at once: the pair nearer the viewer this share of `Contact.size` below the other, so both pairs show. */
+const PAT_PAIRS = 0.035;
+/** A crossing pat meets this share of `Contact.size` over toward the one who crosses: her far hand has further to go. */
+const PAT_CROSS = 0.03;
+/** How far in front of her hips each palm is (heights): her hand on her partner's side, and the far one, crossing in front of her. */
+const PAT_NEAR_Z = 0.05;
+const PAT_FAR_Z = 0.09;
+/** The palm turned this much toward the viewer from facing her partner straight (as a slope). */
+const PALM_OPEN = 0.12;
+/** Pat-a-cake fingers lean this much toward the partner (a slope), so the palm stands flat against hers. */
+const PAT_FINGERS = 0.05;
+/** How far she leans in (radians) when her far hand pats. */
+const PAT_LEAN = 0.12;
+/** A high five's palm, this far in front of her hips (heights). */
+const HIGH_FIVE_Z = 0.06;
+/** Scratch: whether a hand pats the partner's on a beat and where (touchArm's dx, dy, z), on this beat and the next. */
+const TOUCH = new Float64Array(8);
+
+/**
+ * After reachArm: the palm `w` of the way onto the spot both reach for, `c`
+ * (Motion.contact), `dx`, `dy` of `c.size` beside it (screen right, up) and
+ * `z` heights in front of her hips, facing her partner (on screen right for
+ * `dir` 1), fingers up and leaning `lean` toward the partner.
+ */
+function touchArm(p: PoseTarget, side: 0 | 1, c: Contact, dx: number, dy: number, z: number, dir: number, lean: number, w: number): void {
+  const a = p.arms[side];
+  a.touch = w;
+  // The body turns the hand palm first (holdDir and holdFingers, from `palm`): set here, so it does so only once.
+  a.hold = w;
+  a.touchX = c.x + dx * c.size;
+  a.touchY = c.y - dy * c.size;
+  a.touchZ = z;
+  put(a.palm, dir, -lean, PALM_OPEN);
+  put(a.palmFingers, lean * dir, 1, 0);
+}
+
+/** Whether a hand (`near` the one on her partner's side) pats the partner's on a beat of this kind, and where, into out[i…i+3]. */
+function pattyTouch(kind: number, side: 0 | 1, near: 0 | 1, out: Float64Array, i: number): void {
+  const across = (kind === 2 && side === 1) || (kind === 3 && side === 0);
+  out[i] = kind === 1 || across ? 1 : 0;
+  // A right hand across meets nearer the one on the left (it is her far hand), a left one nearer the one on the right.
+  out[i + 1] = kind === 2 ? -PAT_CROSS : kind === 3 ? PAT_CROSS : 0;
+  out[i + 2] = kind === 1 ? (side === near ? PAT_PAIRS / 2 : -PAT_PAIRS / 2) : 0;
+  out[i + 3] = side === near ? PAT_NEAR_Z : PAT_FAR_Z;
+}
+
+function pattyCake(p: PoseTarget, m: Motion, look: Look, b: number, k: number): void {
   const n = Math.floor(b);
   const f = b - n;
   const kind = PATTY[n % 8];
@@ -2572,7 +2774,12 @@ function pattyCake(p: PoseTarget, m: Motion, b: number, k: number): void {
   // Toward the partner: she faces them only partly.
   const toward = Math.abs(m.facing) > 0.2 ? 0.035 * Math.sign(m.facing) : 0;
   const meet = smooth((Math.abs(m.facing) - 0.2) / 0.4);
+  // With another woman, palms meet on the spot both reach for (0.1.63).
+  const c = m.contact ?? null;
+  const near = nearHand(m, look);
+  const dir = near === 0 ? 1 : -1;
   let push = 0;
+  let far = 0;
   for (const side of SIDES) {
     pattyHand(kind, side, toward, meet, HAND, 0);
     pattyHand(next, side, toward, meet, HAND, 4);
@@ -2583,6 +2790,22 @@ function pattyCake(p: PoseTarget, m: Motion, b: number, k: number): void {
     push = Math.max(push, palm);
     handTo(p, side, x, y, z, palm);
     fingers(p, side, 0.2, 0.04, 0.04, 0.06, 0.08);
+    if (!c) continue;
+    pattyTouch(kind, side, near, TOUCH, 0);
+    pattyTouch(next, side, near, TOUCH, 4);
+    const w = mix(TOUCH[0], TOUCH[4], g) * k;
+    if (w <= 0) continue;
+    // From one pat to the next with the same hand it goes straight over; else from (or to) her own clap.
+    const u = TOUCH[0] && TOUCH[4] ? g : TOUCH[0] ? 0 : 1;
+    touchArm(p, side, c, mix(TOUCH[1], TOUCH[5], u), mix(TOUCH[2], TOUCH[6], u), mix(TOUCH[3], TOUCH[7], u), dir, PAT_FINGERS, w);
+    p.spread[side] = 0.15 * w;
+    if (side !== near) far = w;
+  }
+  if (far > 0) {
+    // Her far hand has further to go: she leans in toward her partner for it.
+    const f = Math.abs(m.facing);
+    add(p, "spine", PAT_LEAN * Math.sin(f) * far, 0, -PAT_LEAN * Math.cos(f) * dir * far);
+    add(p, "chest", 0.5 * PAT_LEAN * Math.sin(f) * far, 0, -0.5 * PAT_LEAN * Math.cos(f) * dir * far);
   }
   const hit = accent(f > 0.5 ? f - 1 : f, 0, 0.12);
   if (m.base === "floorSit") openUp(p, m, k);
@@ -2637,20 +2860,32 @@ function highFive(p: PoseTarget, m: Motion, look: Look): void {
   const slap = between(t, S - 0.27, S - 0.04) * (1 - between(t, S + 0.06, S + 0.3));
   const back = between(t, S + 0.06, S + 0.3) * (1 - between(t, 0.95, 1.3));
   const rest = Math.max(0, 1 - ready - slap - back);
-  aimAdd(rest, 0.2, -0.97, 0.05, 0.15, -0.95, 0.25);
-  aimAdd(ready, 0.6, 0.2, 0.35, 0.15, 0.95, 0.25);
-  aimAdd(slap, lateral, 0.58, 0.8, lateral, 0.68, 0.7);
-  aimAdd(back, 0.5, 0.35, 0.35, 0.1, 0.97, 0.15);
-  aimFrom(p, side, 1 - rest);
-  wrist(p, side, 0, 0, 1 - rest);
+  const c = m.contact ?? null;
+  if (c) {
+    // With another woman (0.1.63): the hand up by her shoulder, then the
+    // palm onto the spot both reach for, facing hers, fingers up and a
+    // little toward her; back up after, and down.
+    const up = ready + slap;
+    reachArm(p, side, "upperChest", 0.1 * rest + 0.18 * up + 0.16 * back, -0.2 * rest + 0.2 * up + 0.23 * back, 0.025 * rest + 0.08 * up + 0.07 * back, 0.9, -1, -0.2);
+    wrist(p, side, 0, 0, 1 - rest);
+    const hit = between(t, S - 0.3, S - 0.1) * (1 - between(t, S + 0.06, S + 0.3));
+    touchArm(p, side, c, 0, 0, HIGH_FIVE_Z, side === 0 ? 1 : -1, 0.08, hit);
+  } else {
+    aimAdd(rest, 0.2, -0.97, 0.05, 0.15, -0.95, 0.25);
+    aimAdd(ready, 0.6, 0.2, 0.35, 0.15, 0.95, 0.25);
+    aimAdd(slap, lateral, 0.58, 0.8, lateral, 0.68, 0.7);
+    aimAdd(back, 0.5, 0.35, 0.35, 0.1, 0.97, 0.15);
+    aimFrom(p, side, 1 - rest);
+    wrist(p, side, 0, 0, 1 - rest);
+  }
   p.curl[side] = 0.05 + 0.3 * rest;
   p.spread[side] = 0.3 * slap;
   const sx = side === 0 ? 1 : -1;
   add(p, "spine", 0.03 * slap, 0.12 * sx * lateral * slap, -0.06 * sx * slap);
   add(p, "head", -0.05 * slap, 0, 0);
   if (m.base === "stand") {
-    // Up on her toes for the slap; a bounce after.
-    tiptoe(p, 0.6 * slap);
+    // Up on her toes for the slap (not when she bends down to a shorter friend's hand); a bounce after.
+    tiptoe(p, 0.6 * slap * (c ? Math.max(0, 1 - 2.5 * m.crouch) : 1));
     dip(p, 0.14 * accent(t, HIGH_FIVE_SLAP + 0.18, 0.1) + 0.08 * accent(t, HIGH_FIVE_SLAP + 0.5, 0.1));
     tiptoe(p, 0.5 * accent(t, HIGH_FIVE_SLAP + 0.34, 0.08));
   } else if (m.base === "floorSit") openUp(p, m, 1 - rest);
@@ -2937,7 +3172,7 @@ function moves(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
       p.follow = 6 + 24 * k;
       break;
     case "pattyCake":
-      pattyCake(p, m, b, k);
+      pattyCake(p, m, look, b, k);
       break;
     case "rps":
       rps(p, m, k);

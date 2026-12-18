@@ -32,6 +32,7 @@ import {
   MEAL_GAP,
   PAIR_GAMES,
   RPS_REVEAL,
+  type Contact,
   type Dance,
   type Game,
   type Gesture,
@@ -752,6 +753,46 @@ export function servedItem(item: HandItem | undefined, meal: Meal, start: number
   if (item === "treat") return item;
   const d = mealDishes(meal, start);
   return item === "fork" || item === "spoon" || item === "chopsticks" ? d.utensil : d.cup;
+}
+
+// ------------------------------------------------------------------ palms (0.1.63)
+
+/**
+ * Where pat-a-cake palms meet above the floor: this share of the shorter
+ * one's height (her chest), times the square root of how much taller her
+ * friend is (who bends her knees for it, see the brain's `palmsLow`).
+ */
+const PAT_HEIGHT = 0.7;
+/** Where high fives meet: this share of the shorter one's height (about her head), a touch higher beside a taller friend (who bends her knees, too). */
+const HIGH_FIVE_HEIGHT = 0.88;
+/**
+ * Past this ratio of their heights the taller one's palm can't come down to
+ * the shorter one's even on bent knees: no meeting point, the hands reach
+ * toward each other as before (and the brain spaces them as before).
+ */
+export const PALMS_RATIO = 2;
+
+/**
+ * Where two women's palms meet for pat-a-cake (or a high five, `high`),
+ * screen pixels, the same in both windows: from the meet both have and
+ * their heights on screen (`h0` the inviter's, standing at `meet.x0`, and
+ * `h1` the invited one's). Across, the spots' distance is shared in
+ * proportion to their heights, so each reaches as far for her size (equal
+ * heights meet halfway); up, about the shorter one's chest (her head for a
+ * high five), a little higher beside a much taller friend. `size` is the
+ * shorter one's height. Written into `out` when given; null without heights
+ * or when one is more than `PALMS_RATIO` times the other's.
+ */
+export function palmsMeet(meet: Meet, h0: number, h1: number, high = false, out?: Contact): Contact | null {
+  if (!(h0 > 0) || !(h1 > 0) || !Number.isFinite(h0 + h1 + meet.x0 + meet.x1 + meet.y)) return null;
+  const short = Math.min(h0, h1);
+  if (Math.max(h0, h1) > PALMS_RATIO * short) return null;
+  const c = out ?? { x: 0, y: 0, size: 0 };
+  c.x = meet.x0 + ((meet.x1 - meet.x0) * h0) / (h0 + h1);
+  const taller = Math.max(h0, h1) / short;
+  c.y = meet.y - (high ? HIGH_FIVE_HEIGHT * taller ** 0.1 : PAT_HEIGHT * Math.sqrt(taller)) * short;
+  c.size = short;
+  return c;
 }
 
 /** The act of `role` at `seconds` into a plan; null before the start or after the end. */

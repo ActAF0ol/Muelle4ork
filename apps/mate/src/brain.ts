@@ -17,6 +17,7 @@ import {
   PET_GAP,
   restingMotion,
   type Body,
+  type Contact,
   type Dance,
   type Gesture,
   type HandItem,
@@ -58,6 +59,8 @@ import {
   planLength,
   servedItem,
   sideBySide,
+  palmsMeet,
+  PALMS_RATIO,
   Social,
   START_LEAD,
   type Act,
@@ -164,6 +167,8 @@ export interface ChatterLike {
   spoke(now: number): void;
   /** Her personality changed in the settings (0.1.62). */
   setPersonality?(personality: Personality): void;
+  /** One of her character's own idle phrases now and then (0.1.63), else null. */
+  scriptPhrase?(rand?: () => number): string | null;
 }
 
 export interface BrainOptions {
@@ -266,6 +271,17 @@ const PAD_GRACE = 1.8;
 const PLAY_GAP = 0.56;
 /** Kuro is small: with a woman she plays a little closer (shares of her height). */
 const PLAY_GAP_CAT = 0.42;
+/**
+ * Pat-a-cake and high fives between two women (0.1.63): their centres this
+ * share of their mean height apart (each reaches half of it, for her size),
+ * close enough that their palms really meet, and turned this much to each other.
+ */
+const PALMS_GAP = 0.42;
+const PALMS_FACING = 0.9;
+/** The taller one bends her knees (Motion.crouch, at most PALMS_CROUCH) when pat-a-cake palms meet lower than this share of her height (a high five's, PALMS_LOW_HIGH). */
+const PALMS_LOW = 0.64;
+const PALMS_LOW_HIGH = 0.66;
+const PALMS_CROUCH = 0.7;
 /** How far she bends her knees for hand games with Kuro, down toward her paws (a gentle bend: deeper reads as a squat). */
 const KNEEL = 0.4;
 /** Dancing together they stand wider, arms out (shares of the taller one's height): a little line of dancers. */
@@ -275,6 +291,8 @@ const DANCE_GAP_CAT = 0.7;
 const CAT_SHARE = 0.4;
 /** The head's middle above the feet, as a share of a companion's own height. */
 const HEAD_SHARE: Record<Kind, number> = { vrm: 0.9, cat: 0.72 };
+/** A woman's lips as she leans in for a bite she is fed: this share of her height toward the one feeding her, and up from her feet (0.1.63, measured on the three women). */
+const FED_LIPS = [0.13, 0.81] as const;
 /** Turned toward a partner this much while playing, so both faces stay in view. */
 const FACE_PARTNER = 0.7;
 /** The user counts as here with input this recently (seconds): their life together goes on only then (0.1.61). */
@@ -365,8 +383,10 @@ function mealFacing(g: Gesture): number {
   return 0.22;
 }
 
-function facingFor(g: Gesture): number {
+function facingFor(g: Gesture, withCat = false): number {
   if (isDance(g)) return 0.4;
+  // Palms that meet (0.1.63): turned more to each other; with Kuro as before.
+  if (!withCat && (g === "pattyCake" || g === "highFive")) return PALMS_FACING;
   if (g === "embrace") return EMBRACE_FACING;
   if (g === "cheekKiss") return KISS_FACING;
   if (g === "purr") return 0.5;
@@ -493,6 +513,11 @@ export class Brain {
 
   private readonly motion: Motion = restingMotion();
   private readonly lookAt: Point = { x: 0, y: 0 };
+  /** Where her palms meet her partner's (0.1.63): screen pixels, and in her window for the body. */
+  private readonly palmsPoint: Contact = { x: 0, y: 0, size: 0 };
+  private readonly contactAt: Contact = { x: 0, y: 0, size: 0 };
+  /** How far she bends her knees for that (Motion.crouch). */
+  private palmsLow = 0;
   /** Held still over a window: the spot she would land on (she eyes it). */
   private readonly hoverAt: Point = { x: 0, y: 0 };
   private hovering = false;
@@ -798,7 +823,8 @@ export class Brain {
     this.wall = this.clock();
     const seed = options.seed ?? (this.wall % 2147483647) + 7919 * (index + 1);
     this.rand = stream(seed);
-    this.chatter = options.chatter ?? new Chatter(this.kind, this.name, index, this.rand, this.personality);
+    // Her id also gives a built-in character her script's own lines (0.1.63).
+    this.chatter = options.chatter ?? new Chatter(this.kind, this.name, index, this.rand, this.personality, this.id || undefined);
     // Life has a stream of its own, so the rest of her doesn't change with it.
     this.life = options.life ?? new Life(index, this.kind, stream(seed + 4241));
     this.lifeInput = {
@@ -1329,6 +1355,11 @@ export class Brain {
    * it always was (so sweet draws the same numbers). Null: nothing to say.
    */
   private words(key: PhraseKey, fallback: readonly string[] | string | null, name?: string): string | null {
+    // A built-in character's own idle phrases, about half the time (0.1.63; none for a custom one).
+    if (key === "idle") {
+      const own = this.chatter.scriptPhrase?.(Math.random);
+      if (own) return own;
+    }
     if (this.kind === "cat" || !voiceOf(this.personality).phrase?.[key]?.length) {
       if (fallback === null || typeof fallback === "string") return fallback;
       return fallback.length ? fallback[Math.floor(Math.random() * fallback.length)] : null;
@@ -1343,7 +1374,10 @@ export class Brain {
 
   /** Herself as the chats and reactions know her. */
   private speaker(): Speaker {
-    return this.kind === "cat" ? { kind: "cat", name: this.name } : { kind: "vrm", name: this.name, personality: this.personality };
+    const me: Speaker = this.kind === "cat" ? { kind: "cat", name: this.name } : { kind: "vrm", name: this.name, personality: this.personality };
+    // Her character id, for chats of their own with another built-in (0.1.63).
+    if (this.id) me.id = this.id;
+    return me;
   }
 
   /**
@@ -1355,7 +1389,8 @@ export class Brain {
     const kind = kindOf(p);
     const name = String(p.name ?? "");
     const id = (p as Peer & { id?: unknown }).id;
-    if (kind === "vrm" && typeof id === "string" && id) return { kind, name, personality: personalityOf(this.settings.personalities, id) };
+    if (kind === "vrm" && typeof id === "string" && id) return { kind, name, personality: personalityOf(this.settings.personalities, id), id };
+    if (typeof id === "string" && id) return { kind, name, id };
     return { kind, name };
   }
 
@@ -2893,7 +2928,7 @@ export class Brain {
     if (this.mode === "held" || this.mode === "air") this.relayoutIfScreenChanged();
     if (this.mode !== "crouch" && this.mode !== "land") {
       // Down to Kuro's height for a hand game, gently; otherwise back up.
-      const low = this.kneelPlay && this.mode === "idle" ? KNEEL : 0;
+      const low = this.kneelPlay && this.mode === "idle" ? KNEEL : this.mode === "idle" ? this.palmsLow : 0;
       this.crouch = this.crouch < low ? Math.min(low, this.crouch + dt * 1.6) : Math.max(low, this.crouch - dt * 2.6);
     }
     if (this.mode !== "held") {
@@ -3588,6 +3623,37 @@ export class Brain {
       this.lookAt.y = (at.y - this.win.y) / this.scale;
       m.look = this.lookAt;
     } else m.look = null;
+    // Pat-a-cake and high fives with another woman (0.1.63): where their palms meet, the same spot on screen for both.
+    const touch = this.palmsAt();
+    if (touch) {
+      this.contactAt.x = (touch.x - this.win.x) / this.scale;
+      this.contactAt.y = (touch.y - this.win.y) / this.scale;
+      this.contactAt.size = touch.size / this.scale;
+      m.contact = this.contactAt;
+    } else if (m.contact) m.contact = null;
+  }
+
+  /**
+   * Where her palms meet her partner's (screen pixels), playing pat-a-cake or
+   * a high five with another woman; null otherwise. Both windows work it out
+   * alike, from the meet both have and the two heights (social.ts
+   * `palmsMeet`). Sets `palmsLow`: the taller one bends her knees to a much
+   * shorter friend's hands.
+   */
+  private palmsAt(): Contact | null {
+    this.palmsLow = 0;
+    const s = this.social.session;
+    const g = this.gestureName;
+    if (!s || s.phase !== "playing" || this.mode !== "idle" || this.kind !== "vrm" || (g !== "pattyCake" && g !== "highFive")) return null;
+    const p = this.peer(s.partner);
+    if (!p || p.kind === "cat") return null;
+    const mine = this.ownHeight();
+    const c = palmsMeet(s.meet, s.role === 0 ? mine : p.height, s.role === 0 ? p.height : mine, g === "highFive", this.palmsPoint);
+    if (c) {
+      const drop = (g === "pattyCake" ? PALMS_LOW : PALMS_LOW_HIGH) - (s.meet.y - c.y) / mine;
+      if (drop > 0) this.palmsLow = Math.min(PALMS_CROUCH, Math.sqrt(drop / 0.19));
+    }
+    return c;
   }
 
   /** The room a bubble took, given back once no bubble wants it for a while (and no game is on). */
@@ -3631,10 +3697,11 @@ export class Brain {
     }
     this.peers = out;
     this.social.peers(out);
-    // Who is out, by kind and name, for her chatter: a new list only when that changes.
+    // Who is out, by kind, name and character id (0.1.63), for her chatter: a new list only when that changes.
+    const idOf = (p: Peer): string | undefined => (typeof p.id === "string" && p.id ? p.id : undefined);
     let same = this.others.length === out.length;
-    for (let i = 0; same && i < out.length; i++) same = this.others[i].kind === kindOf(out[i]) && this.others[i].name === String(out[i].name ?? "");
-    if (!same) this.others = out.map((p) => ({ kind: kindOf(p), name: String(p.name ?? "") }));
+    for (let i = 0; same && i < out.length; i++) same = this.others[i].kind === kindOf(out[i]) && this.others[i].name === String(out[i].name ?? "") && this.others[i].id === idOf(out[i]);
+    if (!same) this.others = out.map((p) => (idOf(p) ? { kind: kindOf(p), name: String(p.name ?? ""), id: idOf(p) } : { kind: kindOf(p), name: String(p.name ?? "") }));
     // The dancer she joined or claps for went away, or was picked up.
     const dancer = this.watchFrom >= 0 ? this.watchFrom : this.danceWith;
     if (dancer >= 0) {
@@ -3728,8 +3795,9 @@ export class Brain {
     const was = this.sent;
     const flipped = free !== was.free;
     const presence = flipped || on !== was.on || window !== was.window || screen !== was.screen || height !== was.height;
-    // With social play off (for everyone), only her presence matters to the others.
-    if (!presence && (!this.settings.social || (Math.abs(x - was.x) < 2 && Math.abs(y - was.y) < 2 && Math.abs(facing - was.facing) < 0.1))) return;
+    // Where she is matters even with her own social play off (0.1.63, each her own):
+    // the others pick spots for their games clear of her, and tell her to step aside.
+    if (!presence && Math.abs(x - was.x) < 2 && Math.abs(y - was.y) < 2 && Math.abs(facing - was.facing) < 0.1) return;
     const gap = this.engaged() ? STATUS_GAP : STATUS_GAP_IDLE;
     if (!force && !flipped && this.time - this.statusAt < gap) return;
     if (!this.started) return;
@@ -3796,7 +3864,8 @@ export class Brain {
       this.pendingGame = game;
       return true;
     }
-    const p = this.support ? this.nearestFree(game) : null;
+    // Her own "play with each other" off (0.1.63): nobody to ask.
+    const p = this.support && this.settings.social ? this.nearestFree(game) : null;
     if (!p) {
       if (forced) this.shrug();
       return false;
@@ -3942,8 +4011,12 @@ export class Brain {
   private gapFor(p: Peer, game: GameKind, far = false): number {
     const cat = this.kind === "cat" || p.kind === "cat";
     // One on another monitor comes over and takes this screen's size: her height
-    // there, not on hers (a 4K screen at 200 % would make the table twice too big).
-    const theirs = far ? (p.kind === "cat" ? this.H * CAT_SHARE : this.H) : p.height;
+    // there, not on hers (a 4K screen at 200 % would make the table twice too big),
+    // at her own size (0.1.63: each may have her own), so scaled by the two screens.
+    const here = this.surfaces.screens[this.screenAt(this.pos.x, this.pos.y)];
+    const there = this.surfaces.screens[p.screen];
+    const scale = here && there && there.work.bottom > there.work.top ? (here.work.bottom - here.work.top) / (there.work.bottom - there.work.top) : NaN;
+    const theirs = !far ? p.height : scale > 0 && p.height > 0 ? p.height * scale : p.kind === "cat" ? this.H * CAT_SHARE : this.H;
     const tall = Math.max(this.ownHeight(), theirs);
     // At a meal: two women MEAL_GAP of the taller apart; Kuro MEAL_CAT_OFFSET of the woman's height from her (the table's size follows from it).
     if (game === "meal") return cat ? MEAL_CAT_OFFSET * (this.kind === "cat" ? theirs : this.ownHeight()) : MEAL_GAP * tall;
@@ -3951,6 +4024,9 @@ export class Brain {
     if (game === "kiss") return KISS_GAP * tall;
     // The woman's centre from the cat's.
     if (game === "pet") return PET_GAP * (this.kind === "cat" ? theirs : this.ownHeight());
+    // Palms that meet (0.1.63): each reaches half the gap for her own size (one much taller: as before, see `palmsMeet`).
+    const short = Math.min(this.ownHeight(), theirs);
+    if (!cat && (game === "pattyCake" || game === "highFive") && tall <= PALMS_RATIO * short) return Math.max((PALMS_GAP * (this.ownHeight() + theirs)) / 2, 0.3 * this.H);
     const share = game === "dance" ? (cat ? DANCE_GAP_CAT : DANCE_GAP) : cat ? PLAY_GAP_CAT : PLAY_GAP;
     return Math.max(share * tall, 0.3 * this.H);
   }
@@ -4018,6 +4094,10 @@ export class Brain {
         this.endVisit();
       }
     } else ok = this.available();
+    // Her own Talk off (0.1.63, each her own): she stays out of chats the others start; one picked from the menu still happens.
+    if (ok && !picked && game === "chat" && !this.settings.talk) ok = false;
+    // Her own travel at 0 (0.1.63, each her own): another's game doesn't take her to another monitor, unless the user picked it.
+    if (ok && !picked && meet.screen !== this.screenAt(this.pos.x, this.pos.y) && share(this.settings.travel, 0.3) <= 0) ok = false;
     // While the user types: only where it's clear of where they type.
     if (ok && this.typingOn) ok = meet.screen === this.screenAt(this.pos.x, this.pos.y) && !this.bodyIn(meet.x1, meet.y, TYPING_TRIGGER) && !this.walkConflicts(meet.x1);
     if (ok) ok = this.reachable(meet, meet.x1);
@@ -4233,7 +4313,7 @@ export class Brain {
     // Dancing together, they turn less to each other (a dance is for whoever watches); hands that meet need ±0.7.
     // At a meal they face mostly forward, a little toward each other (alone: forward).
     if (meal) this.faceTarget = s.partner < 0 ? 0 : Math.sign(this.faceTarget || 1) * mealFacing(act.g);
-    else if (Number.isFinite(this.faceTarget)) this.faceTarget = Math.sign(this.faceTarget || 1) * facingFor(act.g);
+    else if (Number.isFinite(this.faceTarget)) this.faceTarget = Math.sign(this.faceTarget || 1) * facingFor(act.g, this.kind === "cat" || this.peer(s.partner)?.kind === "cat");
     if (meal) this.mealGaze(s, act);
     if (this.playShown !== this.playStep) {
       // A chat line ends exactly where the next one starts.
@@ -4561,11 +4641,11 @@ export class Brain {
     this.gameEnded(why, s);
   }
 
-  /** Where she looks at a meal: her plate (Kuro her saucer) while she eats, else her partner (alone, wherever she likes). */
+  /** Where she looks at a meal: her plate (Kuro her saucer) while she eats, her friend's lips while she feeds her a bite, else her partner (alone, wherever she likes). */
   private mealGaze(s: Session, act: Act): void {
     const eating = (act.g === "eat" || act.g === "lap" || act.g === "nibble") && act.say === undefined;
     if (!eating) {
-      this.mealLook = null;
+      this.mealLook = act.g === "feedBite" ? this.fedLips(s) : null;
       return;
     }
     const t = this.mealTableNow;
@@ -4578,6 +4658,16 @@ export class Brain {
       at.y = t ? t.ground - MEAL_TABLE_TOP * t.scale : s.meet.y - MEAL_TABLE_TOP * this.H;
     }
     this.mealLook = at;
+  }
+
+  /** Feeding another woman a bite: her lips as she leans in for it, where the fork goes (0.1.63); null for Kuro (her face). */
+  private fedLips(s: Session): Point | null {
+    const p = this.kind === "vrm" ? this.peer(s.partner) : null;
+    if (!p || p.kind !== "vrm") return null;
+    const at = this.mealAt;
+    at.x = p.x + Math.sign(this.pos.x - p.x) * FED_LIPS[0] * p.height;
+    at.y = p.y - FED_LIPS[1] * p.height;
+    return at;
   }
 
   /** The meal on now, for the page (the table both windows draw alike, and who holds what); every frame, cheap without one. */

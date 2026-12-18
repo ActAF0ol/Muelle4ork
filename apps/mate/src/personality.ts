@@ -70,3 +70,20 @@ export function personalityOf(personalities: Readonly<Record<string, string>> | 
   if (isPersonality(chosen)) return chosen;
   return BUILT_IN_PERSONALITY[id] ?? DEFAULT_PERSONALITY;
 }
+
+/**
+ * The personalities map as sent by the companion process (0.1.63: it used to
+ * be dropped on the way in, so Settings' choices never reached the windows):
+ * only string values under non-empty ids, at most 64; anything else is none.
+ */
+export function personalitiesFrom(sent: unknown): Readonly<Record<string, string>> | undefined {
+  if (!sent || typeof sent !== "object" || Array.isArray(sent)) return undefined;
+  const out: Record<string, string> = {};
+  let n = 0;
+  for (const [id, value] of Object.entries(sent as Record<string, unknown>)) {
+    if (!id || typeof value !== "string" || n >= 64) continue;
+    out[id] = value;
+    n++;
+  }
+  return out;
+}

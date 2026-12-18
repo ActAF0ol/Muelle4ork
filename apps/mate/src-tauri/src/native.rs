@@ -29,8 +29,8 @@ use windows::{
                 CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
                 GW_HWNDFIRST, GW_HWNDNEXT, GWL_EXSTYLE, GetForegroundWindow, GetMessageW,
                 GetWindow, GetWindowLongW, GetWindowThreadProcessId, HMENU, HWND_MESSAGE,
-                HWND_TOPMOST, IsWindow, IsWindowVisible, MA_NOACTIVATE, MF_GRAYED, MF_POPUP,
-                MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW, RegisterClassW,
+                HWND_TOPMOST, IsWindow, IsWindowVisible, MA_NOACTIVATE, MF_CHECKED, MF_GRAYED,
+                MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW, RegisterClassW,
                 RegisterWindowMessageW, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
                 SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongW,
                 SetWindowPos, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
@@ -286,7 +286,12 @@ fn build_menu(spanish: bool, company: &menu::Company) -> Option<HMENU> {
             match step {
                 Step::Item(id, item) => {
                     let label = if spanish { item.spanish } else { item.english };
-                    let _ = AppendMenuW(menu, MF_STRING, id, &HSTRING::from(label));
+                    let flags = if item.checked(company) == Some(true) {
+                        MF_STRING | MF_CHECKED
+                    } else {
+                        MF_STRING
+                    };
+                    let _ = AppendMenuW(menu, flags, id, &HSTRING::from(label));
                 }
                 Step::Separator => {
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());

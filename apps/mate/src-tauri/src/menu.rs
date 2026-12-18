@@ -23,6 +23,9 @@ pub enum Choice {
     /// Have `meal` (one of `MEALS`) with the companion whose index is
     /// `with`, or alone when `with` is her own index ("Just me").
     Meal { meal: &'static str, with: usize },
+    /// Turns "Play with the pointer" on or off for her alone (0.1.63):
+    /// `companionCharacterSettings.<id>.play`. A check item.
+    Pointer,
     /// Settings, open at the companions section.
     Settings,
     /// Turns companions off.
@@ -43,7 +46,7 @@ impl Choice {
                 game: Some(game),
             } => Some(format!("play:{partner}:{game}")),
             Self::Meal { meal, with } => Some(format!("meal:{meal}:{with}")),
-            Self::Settings | Self::PutAway => None,
+            Self::Pointer | Self::Settings | Self::PutAway => None,
         }
     }
 }
@@ -67,6 +70,17 @@ pub struct Item {
     pub choice: Choice,
     pub english: &'static str,
     pub spanish: &'static str,
+}
+
+impl Item {
+    /// For a check item, whether it shows its check mark in the menu of
+    /// `company`'s companion; `None` for any other item.
+    pub fn checked(&self, company: &Company) -> Option<bool> {
+        match self.choice {
+            Choice::Pointer => Some(company.pointer),
+            _ => None,
+        }
+    }
 }
 
 /// A submenu and its entries.
@@ -131,6 +145,11 @@ pub const MENU: &[Entry] = &[
     tell("tuck", "Tuck away", "Escóndete"),
     tell("return", "Come back", "Vuelve"),
     Entry::Separator,
+    Entry::Item(Item {
+        choice: Choice::Pointer,
+        english: "Play with the pointer",
+        spanish: "Jugar con el puntero",
+    }),
     Entry::Item(Item {
         choice: Choice::Settings,
         english: "Companion settings…",
@@ -300,7 +319,8 @@ pub struct Partner {
     pub index: usize,
     pub kind: Kind,
     pub name: String,
-    /// Her window listens and she is on screen: she can be asked.
+    /// Her window listens, she is on screen and she plays with the others
+    /// (her `companion_social`): she can be asked.
     pub ready: bool,
 }
 
@@ -310,8 +330,11 @@ pub struct Company {
     pub me: Kind,
     /// Her own window's index: "Just me" at a meal.
     pub index: usize,
-    /// Companions may play together (`companion_social`).
+    /// She may play with the others (her `companion_social`).
     pub social: bool,
+    /// She plays with the pointer (her `companion_play`): the check mark of
+    /// "Play with the pointer".
+    pub pointer: bool,
     /// The others, by index.
     pub partners: Vec<Partner>,
 }
@@ -756,6 +779,7 @@ mod tests {
                 me,
                 index: 1,
                 social: true,
+                pointer: true,
                 partners: vec![
                     partner(0, Kind::Vrm, "Chloe", true),
                     partner(2, Kind::Cat, "Kuro", false),
@@ -914,6 +938,7 @@ mod tests {
             me: Kind::Vrm,
             index: 1,
             social: true,
+            pointer: true,
             partners: vec![
                 partner(0, Kind::Vrm, "Chloe", true),
                 partner(2, Kind::Cat, "Kuro", true),
@@ -989,6 +1014,7 @@ mod tests {
             me: Kind::Cat,
             index: 0,
             social: true,
+            pointer: true,
             partners: vec![partner(1, Kind::Vrm, "Ashley", true)],
         };
         let menu = together(together_labels(), &company, true);
@@ -1010,6 +1036,7 @@ mod tests {
             me: Kind::Vrm,
             index: 1,
             social: true,
+            pointer: true,
             partners: vec![
                 partner(0, Kind::Vrm, "Chloe", true),
                 partner(2, Kind::Cat, "Kuro", true),
@@ -1040,6 +1067,7 @@ mod tests {
             me: Kind::Vrm,
             index: 0,
             social: true,
+            pointer: true,
             partners: Vec::new(),
         };
         let menu = together(labels, &alone, false);
@@ -1050,6 +1078,7 @@ mod tests {
             me: Kind::Vrm,
             index: 1,
             social: false,
+            pointer: true,
             partners: vec![
                 partner(0, Kind::Vrm, "Chloe", true),
                 partner(3, Kind::Vrm, "Lizzy", false),
@@ -1072,6 +1101,7 @@ mod tests {
             me: Kind::Cat,
             index: 0,
             social: true,
+            pointer: true,
             partners: vec![partner(1, Kind::Cat, "Kuro", true)],
         };
         let menu = together(together_labels(), &company, false);
@@ -1084,6 +1114,7 @@ mod tests {
             me: Kind::Vrm,
             index: 0,
             social: true,
+            pointer: true,
             partners: vec![partner(MAX_OUT, Kind::Vrm, "Nobody", true)],
         };
         let menu = together(together_labels(), &company, false);
@@ -1156,6 +1187,7 @@ mod tests {
             me: Kind::Vrm,
             index: 0,
             social: true,
+            pointer: true,
             partners: Vec::new(),
         };
         let menu = meals(meals_labels(), &company, false);
@@ -1170,6 +1202,7 @@ mod tests {
             me: Kind::Vrm,
             index: 1,
             social: true,
+            pointer: true,
             partners: vec![
                 partner(0, Kind::Vrm, "Chloe", true),
                 partner(2, Kind::Cat, "Kuro", true),
@@ -1208,6 +1241,7 @@ mod tests {
         // Games off: she eats alone; the others are greyed.
         let off = Company {
             social: false,
+            pointer: true,
             ..company
         };
         let menu = meals(meals_labels(), &off, false);
@@ -1224,6 +1258,7 @@ mod tests {
             me: Kind::Cat,
             index: 2,
             social: true,
+            pointer: true,
             partners: vec![
                 partner(0, Kind::Vrm, "Chloe", true),
                 partner(1, Kind::Cat, "Kuro", true),
@@ -1259,6 +1294,7 @@ mod tests {
         // Games off: nobody she may eat with.
         let off = Company {
             social: false,
+            pointer: true,
             ..company
         };
         assert!(meals(meals_labels(), &off, false).greyed);
@@ -1270,6 +1306,7 @@ mod tests {
             me: Kind::Vrm,
             index: 0,
             social: true,
+            pointer: true,
             partners: vec![partner(1, Kind::Vrm, "Tom & Jerry", true)],
         };
         let menu = meals(meals_labels(), &company, true);
@@ -1289,10 +1326,72 @@ mod tests {
             me: Kind::Vrm,
             index: MAX_OUT,
             social: true,
+            pointer: true,
             partners: vec![partner(MAX_OUT + 1, Kind::Vrm, "Nobody", true)],
         };
         let menu = meals(meals_labels(), &company, false);
         assert!(menu.greyed);
         assert!(menu.meals.iter().all(|meal| meal.entries.is_empty()));
+    }
+
+    #[test]
+    fn play_with_the_pointer_is_a_check_item_showing_her_own_choice() {
+        let pointer: Vec<(usize, &Item)> = items()
+            .into_iter()
+            .filter(|(_, item)| item.choice == Choice::Pointer)
+            .collect();
+        let [(id, item)] = pointer[..] else {
+            panic!("once in the menu: {pointer:?}");
+        };
+        assert_eq!(item.english, "Play with the pointer");
+        assert_eq!(item.spanish, "Jugar con el puntero");
+        assert_eq!(choice(id), Some(Choice::Pointer));
+        assert_eq!(Choice::Pointer.command(), None, "not for the front end");
+        let mut company = Company {
+            me: Kind::Cat,
+            index: 0,
+            social: true,
+            pointer: true,
+            partners: Vec::new(),
+        };
+        assert_eq!(item.checked(&company), Some(true));
+        company.pointer = false;
+        assert_eq!(item.checked(&company), Some(false));
+        // Every other item has no check mark.
+        for (_, other) in items() {
+            if other.choice != Choice::Pointer {
+                assert_eq!(other.checked(&company), None, "{:?}", other.choice);
+            }
+        }
+        // With her settings, just before "Companion settings…".
+        let order: Vec<Choice> = items().iter().map(|(_, item)| item.choice).collect();
+        assert_eq!(
+            order[order.len() - 3..],
+            [Choice::Pointer, Choice::Settings, Choice::PutAway]
+        );
+    }
+
+    #[test]
+    fn a_partner_who_does_not_play_with_the_others_is_greyed() {
+        // `app::company` marks her not ready when her own "Play with each
+        // other" is off; she can't be asked for a game or a meal.
+        let company = Company {
+            me: Kind::Vrm,
+            index: 0,
+            social: true,
+            pointer: true,
+            partners: vec![
+                partner(1, Kind::Vrm, "Chloe", false),
+                partner(2, Kind::Vrm, "Ashley", true),
+            ],
+        };
+        let menu = together(together_labels(), &company, false);
+        assert!(!menu.greyed);
+        assert!(menu.partners[0].greyed && !menu.partners[1].greyed);
+        let meals = meals(meals_labels(), &company, false);
+        assert_eq!(
+            meal_entries(&meals.meals[0]),
+            ["Just me", "-", "(Chloe)", "Ashley"]
+        );
     }
 }

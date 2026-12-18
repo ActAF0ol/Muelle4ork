@@ -20,7 +20,16 @@
 // bag. The facts, the weather, the time, the battery and the breaks stay the
 // shared ones. Her personality also nudges how chatty she is (`chattinessFor`).
 // Sweet is the shared tables themselves; the cat has no personality.
+//
+// Characters (0.1.63): a built-in character (Lizzy, Chloe, Ashley, Kuro, by
+// her id) also has a script of her own (characters/): about half her idle
+// phrases and little thoughts come from it, most words about a housemate it
+// has lines for, and about half the chats between two of them are theirs.
+// Her lines come from shuffled decks of her own, seeded per window, so all of
+// them come up before any comes again. A custom character has no script and
+// talks exactly as before.
 
+import { SCRIPTS, scriptOf, type CharacterChat, type CharacterId, type CharacterScript } from "./characters";
 import type { AppKind, Context, Weather } from "./desktop";
 import { isPersonality, type Personality } from "./personality";
 import type { Gesture, Mood } from "./types";
@@ -47,8 +56,8 @@ export interface ChatterInput {
   company: number;
   /**
    * Optional (0.1.61): the other companions out, any monitor (names and
-   * kinds only), so a comment may mention a housemate. Keep the same array
-   * until it changes.
+   * kinds, and from 0.1.63 character ids), so a comment may mention a
+   * housemate. Keep the same array until it changes.
    */
   others?: readonly Speaker[];
   /**
@@ -150,6 +159,12 @@ const WINDOW_WITHIN = 20;
 const HOUSEMATE = 0.35;
 /** A woman with a personality says one of her own lines this often when her voice has some for the topic (a shared one the rest of the time). */
 const VOICE_SHARE = 0.65;
+/** A character with a script (0.1.63) says one of its idle phrases or little thoughts this often (her voice's or a shared one the rest of the time). */
+const SCRIPT_SHARE = 0.5;
+/** A word about a housemate her script has lines for comes from them this often (0.1.63). */
+const SCRIPT_ABOUT = 0.6;
+/** Two characters' own chat comes this often when one fits (0.1.63); today's chats the rest of the time. */
+const SCRIPT_CHATS = 0.55;
 
 /**
  * How talkative each personality is: a factor on the Settings slider before
@@ -1915,6 +1930,50 @@ function asLines(list: readonly VoiceLine[] | undefined): readonly Line[] | null
   return lines;
 }
 
+/**
+ * A shuffled deck of a character's lines (0.1.63, exported for the tests):
+ * every line once before any comes again, shuffled anew when it runs out
+ * (and never the line just said first again). `rand` is the window's own.
+ */
+export class Deck<T> {
+  private order: number[] = [];
+  private last = -1;
+
+  constructor(
+    private readonly items: readonly T[],
+    private readonly rand: () => number,
+  ) {}
+
+  /** The next line (the deck must not be empty). */
+  draw(): T {
+    const n = this.items.length;
+    if (this.order.length === 0 || this.order.some((i) => i >= n)) {
+      const order = this.items.map((_, i) => i);
+      for (let i = n - 1; i > 0; i--) {
+        const j = int(this.rand, i + 1);
+        [order[i], order[j]] = [order[j], order[i]];
+      }
+      // Drawn from the end: the one said last doesn't open the next round.
+      if (n > 1 && order[n - 1] === this.last) [order[0], order[n - 1]] = [order[n - 1], order[0]];
+      this.order = order;
+    }
+    const i = this.order.pop() as number;
+    this.last = i;
+    return this.items[i];
+  }
+}
+
+/** A built-in character's script for this id and kind (Kuro only as the cat, the women only as women); null for a custom character or none. */
+function scriptFor(id: string | null | undefined, kind: Kind): CharacterScript | null {
+  const script = scriptOf(id);
+  return script && (script.id === "kuro") === (kind === "cat") ? script : null;
+}
+
+/** A remark line of a script as the shared tables hold them. */
+function lineOf(l: VoiceLine): Line {
+  return typeof l === "string" ? [l, null] : [l[0], l[1]];
+}
+
 // ------------------------------------------------------------------ chatter
 
 export class Chatter {
@@ -1967,6 +2026,13 @@ export class Chatter {
   /** Her personality (always sweet for the cat) and its lines. */
   private persona: Personality = "sweet";
   private voice: Voice = {};
+  /** Her character's script (0.1.63): a built-in's own lines; null for a custom character or none. */
+  private readonly script: CharacterScript | null;
+  /** Her shuffled decks of script lines, by list, and the window's own stream they shuffle with (seeded on first use). */
+  private readonly decks = new Map<readonly unknown[], Deck<unknown>>();
+  private deckRand: (() => number) | null = null;
+  /** The first wall clock seen (seconds), so each run shuffles her decks anew. */
+  private salt = 0;
 
   constructor(
     readonly kind: Kind,
@@ -1974,9 +2040,39 @@ export class Chatter {
     readonly index: number,
     private readonly rand: () => number = Math.random,
     personality: Personality = "sweet",
+    /** Her character id (0.1.63; "cutegirl", "kuro", "user-…"): a built-in's script gives her lines of her own. */
+    readonly id?: string,
   ) {
     this.bags = new Bags(index);
     this.setPersonality(personality);
+    this.script = scriptFor(id, kind);
+  }
+
+  /**
+   * One of her character's own idle phrases (0.1.63) instead of a voice's or
+   * a shared one, `SCRIPT_SHARE` of the time when she has a script; null
+   * otherwise. Without a script, null with no random draw.
+   */
+  scriptPhrase(rand: () => number = this.rand): string | null {
+    const list = this.script?.phrases;
+    if (!list?.length || rand() >= SCRIPT_SHARE) return null;
+    return this.deal(list);
+  }
+
+  /** The next line of her deck for `list`: all of them before any comes again. */
+  private deal<T>(list: readonly T[]): T {
+    let deck = this.decks.get(list) as Deck<T> | undefined;
+    if (!deck) {
+      this.deckRand ??= seededRandom(hash(`${this.id ?? ""}#${this.index}`) ^ Math.imul(this.salt, 0x9e3779b1));
+      deck = new Deck(list, this.deckRand);
+      this.decks.set(list, deck as Deck<unknown>);
+    }
+    return deck.draw();
+  }
+
+  /** Notes the first wall clock seen (for her decks' seed). */
+  private noteWall(wall: Date): void {
+    if (this.salt === 0 && this.script) this.salt = Math.floor(wall.getTime() / 1000) | 0;
   }
 
   /** Her personality now (sweet for the cat, whatever was asked). */
@@ -2004,6 +2100,7 @@ export class Chatter {
     this.slider = input.settings.chattiness;
     this.chat = chattinessFor(this.slider, this.persona);
     this.bags.today(input.wall);
+    this.noteWall(input.wall);
     this.watch(input);
     this.retune(input);
     if (!this.open(input)) return null;
@@ -2047,6 +2144,7 @@ export class Chatter {
     this.slider = input.settings.chattiness;
     this.chat = chattinessFor(this.slider, this.persona);
     this.bags.today(input.wall);
+    this.noteWall(input.wall);
     this.retune(input);
     const weather = this.weatherKind(input, true) === "report" && this.rand() < 0.35;
     return this.said(input, weather ? this.weatherRemark(input, "report") : this.factRemark());
@@ -2251,12 +2349,22 @@ export class Chatter {
       }
       const about = other?.kind === "cat" ? "cat" : "vrm";
       const o = other?.name.trim() ?? "";
-      // Her voice's lines about a woman are only ever said about a woman; about the cat, its own (if any).
-      const own = about === "cat" ? this.voice.aboutCat : this.voice.aboutHousemate;
-      const picked = this.mix(`house-${this.kind}-${about}`, asLines(own), HOUSEMATES[cat ? "cat" : "vrm"][about]);
-      line = picked.item;
-      // The shared lines name the housemate {o}; a voice's name her {name}.
-      vars = picked.own ? { name: o } : { name: this.name, o };
+      // Her script's words about that very character (0.1.63), most of the time when it has some.
+      const theirs = other && scriptFor(other.id, other.kind) ? this.script?.about[other.id as CharacterId] : undefined;
+      if (theirs?.length && this.rand() < SCRIPT_ABOUT) {
+        line = lineOf(this.deal(theirs));
+        vars = { name: o };
+      } else {
+        // Her voice's lines about a woman are only ever said about a woman; about the cat, its own (if any).
+        const own = about === "cat" ? this.voice.aboutCat : this.voice.aboutHousemate;
+        const picked = this.mix(`house-${this.kind}-${about}`, asLines(own), HOUSEMATES[cat ? "cat" : "vrm"][about]);
+        line = picked.item;
+        // The shared lines name the housemate {o}; a voice's name her {name}.
+        vars = picked.own ? { name: o } : { name: this.name, o };
+      }
+    } else if (this.script?.remarks.length && this.rand() < SCRIPT_SHARE) {
+      // A little thought of her character's own (0.1.63).
+      line = lineOf(this.deal(this.script.remarks));
     } else if (this.voice.comments?.length && this.rand() < VOICE_SHARE) {
       line = this.bags.pick(`comment-${this.kind}~${this.persona}`, asLines(this.voice.comments) ?? COMMENTS);
     } else if (!cat && this.rand() < WONDERING) {
@@ -2480,6 +2588,8 @@ export interface Speaker {
   name: string;
   /** A woman's personality (0.1.62); sweet when left out. The cat ignores it. */
   personality?: Personality;
+  /** Her character id (0.1.63; "cutegirl", "kuro", "user-…"): two built-ins may have chats of their own. Left out: as before. */
+  id?: string;
 }
 
 /** Who talks to whom: "v" a woman (VRM), "c" the cat; the starter first. */
@@ -3092,8 +3202,71 @@ export function chatScript(a: Speaker, b: Speaker, context: Context | null, rand
   return chatScriptAt(a, b, context, rand, new Date());
 }
 
+/** Every character chat (0.1.63) of every script, gathered once. */
+let characterChatList: readonly CharacterChat[] | null = null;
+function characterChats(): readonly CharacterChat[] {
+  return (characterChatList ??= Object.values(SCRIPTS).flatMap((s) => s.chats));
+}
+
+/** A character chat's lines, read once ("text|gesture|mood" as `line` reads it). */
+const characterLines = new WeakMap<CharacterChat, readonly (readonly [text: string, gesture: Gesture, mood: Mood])[]>();
+function linesOfChat(c: CharacterChat): readonly (readonly [text: string, gesture: Gesture, mood: Mood])[] {
+  let lines = characterLines.get(c);
+  if (!lines) {
+    lines = c.lines.map(line);
+    characterLines.set(c, lines);
+  }
+  return lines;
+}
+
+/** Whether a speaker is the built-in character `id` (and Kuro the cat, the women women). */
+function isCharacter(s: Speaker, id: CharacterId): boolean {
+  return s.id === id && scriptFor(s.id, s.kind) !== null;
+}
+
+/** Whether a character chat may come at this local hour (from ≤ hour < to; from > to wraps past midnight). */
+function inHours(c: CharacterChat, hour: number): boolean {
+  if (!c.hours) return true;
+  const [from, to] = c.hours;
+  return from <= to ? hour >= from && hour < to : hour >= from || hour < to;
+}
+
+/**
+ * One of the two characters' own chats (0.1.63), `SCRIPT_CHATS` of the time
+ * when one fits them, in either order; null otherwise, with no random draw
+ * when none fits (a custom character, no id). Whoever starts, each line is
+ * said by the character it was written for, and {a}/{b} are the chat's own
+ * `a` and `b`.
+ */
+function characterChatAt(a: Speaker, b: Speaker, rand: () => number, hour: number): ScriptLine[] | null {
+  if (!a.id || !b.id || a.id === b.id) return null;
+  const fits = characterChats().filter((c) => ((isCharacter(a, c.a) && isCharacter(b, c.b)) || (isCharacter(a, c.b) && isCharacter(b, c.a))) && inHours(c, hour));
+  if (!fits.length || rand() >= SCRIPT_CHATS) return null;
+  // Not one of the last few of theirs (never more than 60 % of those that fit).
+  const ids = new Set(fits.map((c) => c.id));
+  const keep = Math.min(RECENT_CHATS, Math.floor(fits.length * 0.6));
+  const recent = keep > 0 ? recentChats.filter((id) => ids.has(id)).slice(-keep) : [];
+  const fresh = fits.filter((c) => !recent.includes(c.id));
+  const pool = fresh.length > 0 ? fresh : fits;
+  const picked = pool[int(rand, pool.length)];
+  recentChats.push(picked.id);
+  if (recentChats.length > RECENT_CHATS) recentChats.shift();
+  const starterIsA = picked.a === a.id;
+  const nameA = nameOrNone(a.name) ?? (a.kind === "cat" ? "Kitty" : "friend");
+  const nameB = nameOrNone(b.name) ?? (b.kind === "cat" ? "Kitty" : "friend");
+  const vars = starterIsA ? { a: nameA, b: nameB } : { a: nameB, b: nameA };
+  return linesOfChat(picked).map(([spoken, gesture, mood], i) => {
+    const text = fill(spoken, vars);
+    const who = (starterIsA ? i % 2 : 1 - (i % 2)) as 0 | 1;
+    return { who, text, seconds: lineSeconds(text), gesture, mood };
+  });
+}
+
 /** `chatScript` at a given wall-clock time (for the time-of-day chats). */
 export function chatScriptAt(a: Speaker, b: Speaker, context: Context | null, rand: () => number, wall: Date): ScriptLine[] {
+  // Two built-in characters: now and then one of their own chats (0.1.63).
+  const theirOwn = characterChatAt(a, b, rand, wall.getHours());
+  if (theirOwn) return theirOwn;
   const pair = `${a.kind === "cat" ? "c" : "v"}${b.kind === "cat" ? "c" : "v"}` as Pair;
   const sky = context?.weather;
   const weather = usable(sky) ? sky : null;

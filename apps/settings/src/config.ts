@@ -308,7 +308,49 @@ export interface Config {
    * the user picks, which gives each her default (`personalityOf`). Never
    * holds a cat. A value from a later version may show up: it counts as unset. */
   companionPersonalities?: Record<string, string>;
+  /** Each character's own settings by id (0.1.63): a field set overrides,
+   * for her alone, the global it names (`CHARACTER_GLOBALS`); one unset
+   * follows it. Settings and a companion's own menu ("Play with the
+   * pointer") both write it. */
+  companionCharacterSettings?: Record<string, CompanionCharacterSettings>;
 }
+
+/** One character's own settings (`muelle_config::CompanionCharacterSettings`):
+ * each the same type and range as the global it overrides. */
+export interface CompanionCharacterSettings {
+  size?: number;
+  seeThrough?: boolean;
+  opacity?: number;
+  activity?: number;
+  travel?: number;
+  hop?: boolean;
+  play?: boolean;
+  napMinutes?: number;
+  talk?: boolean;
+  chattiness?: number;
+  social?: boolean;
+  playAmount?: number;
+}
+export type CharacterSetting = keyof CompanionCharacterSettings;
+/** A character's settings as she lives them: her own, else the globals. */
+export type CharacterSettings = Required<CompanionCharacterSettings>;
+
+/** The global each of a character's own settings overrides. */
+export const CHARACTER_GLOBALS = {
+  size: "companionSize",
+  seeThrough: "companionSeeThrough",
+  opacity: "companionOpacity",
+  activity: "companionActivity",
+  travel: "companionTravel",
+  hop: "companionHop",
+  play: "companionPlay",
+  napMinutes: "companionNapMinutes",
+  talk: "companionTalk",
+  chattiness: "companionChattiness",
+  social: "companionSocial",
+  playAmount: "companionPlayAmount",
+} as const satisfies Record<CharacterSetting, keyof Config>;
+export const CHARACTER_SETTINGS = Object.keys(CHARACTER_GLOBALS) as CharacterSetting[];
 
 /** Mirrors `muelle_config::CompanionAlarm`. */
 export interface CompanionAlarm {
@@ -341,6 +383,123 @@ export const COMPANIONS = {
   everyDay: 0x7f,
   default: "cutegirl",
 } as const;
+
+/** The range of each number a character can have of her own, as
+ * `muelle_config` brings them into it. */
+const CHARACTER_RANGES = {
+  size: COMPANIONS.size,
+  opacity: COMPANIONS.opacity,
+  activity: COMPANIONS.activity,
+  travel: COMPANIONS.travel,
+  napMinutes: { min: 0, max: 60 },
+  chattiness: COMPANIONS.chattiness,
+  playAmount: COMPANIONS.playAmount,
+} as const;
+type NumberSetting = keyof typeof CHARACTER_RANGES;
+const isNumberSetting = (key: CharacterSetting): key is NumberSetting => Object.hasOwn(CHARACTER_RANGES, key);
+
+/** Everyone's settings: the globals, each with its default until changed. */
+export function globalCharacterSettings(config: Partial<Config>): CharacterSettings {
+  return {
+    size: config.companionSize ?? COMPANIONS.size.default,
+    seeThrough: config.companionSeeThrough ?? false,
+    opacity: config.companionOpacity ?? COMPANIONS.opacity.default,
+    activity: config.companionActivity ?? COMPANIONS.activity.default,
+    travel: config.companionTravel ?? COMPANIONS.travel.default,
+    hop: config.companionHop ?? true,
+    play: config.companionPlay ?? true,
+    napMinutes: config.companionNapMinutes ?? COMPANIONS.nap.default,
+    talk: config.companionTalk ?? COMPANIONS.talk,
+    chattiness: config.companionChattiness ?? COMPANIONS.chattiness.default,
+    social: config.companionSocial ?? COMPANIONS.social,
+    playAmount: config.companionPlayAmount ?? COMPANIONS.playAmount.default,
+  };
+}
+
+/** Character `id`'s own settings, read as `muelle_config` reads them: a
+ * field of the wrong type counts as unset, a number is rounded into its
+ * range. */
+export function ownCharacterSettings(config: Partial<Config>, id: string): CompanionCharacterSettings {
+  const saved = config.companionCharacterSettings;
+  const entry: unknown = saved && typeof saved === "object" && Object.hasOwn(saved, id) ? saved[id] : undefined;
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return {};
+  const own: Record<string, number | boolean> = {};
+  for (const key of CHARACTER_SETTINGS) {
+    const value: unknown = Object.hasOwn(entry, key) ? (entry as Record<string, unknown>)[key] : undefined;
+    if (isNumberSetting(key)) {
+      if (typeof value === "number" && Number.isFinite(value)) {
+        const { min, max } = CHARACTER_RANGES[key];
+        own[key] = Math.min(max, Math.max(min, Math.round(value)));
+      }
+    } else if (typeof value === "boolean") {
+      own[key] = value;
+    }
+  }
+  return own as CompanionCharacterSettings;
+}
+
+/** Character `id`'s settings as she lives them: hers, else everyone's. */
+export function characterSettings(config: Partial<Config>, id: string): CharacterSettings {
+  return { ...globalCharacterSettings(config), ...ownCharacterSettings(config, id) };
+}
+
+/** The whole map with `id`'s `key` set to `value` (a save replaces the map,
+ * so everyone else's own settings go along). */
+export function setCharacterSetting<K extends CharacterSetting>(
+  saved: Readonly<Record<string, CompanionCharacterSettings>> | undefined,
+  id: string,
+  key: K,
+  value: CharacterSettings[K],
+): Record<string, CompanionCharacterSettings> {
+  const hers = saved && Object.hasOwn(saved, id) && saved[id] && typeof saved[id] === "object" ? saved[id] : {};
+  return { ...saved, [id]: { ...hers, [key]: value } };
+}
+
+/** The whole map without `id`'s own settings: she follows everyone's again. */
+export function resetCharacterSettings(
+  saved: Readonly<Record<string, CompanionCharacterSettings>> | undefined,
+  id: string,
+): Record<string, CompanionCharacterSettings> {
+  return Object.fromEntries(Object.entries(saved ?? {}).filter(([other]) => other !== id));
+}
+
+/** Makes `id`'s settings everyone's: her values become the globals, and no
+ * one keeps settings of her own. */
+export function settingsForEveryone(config: Partial<Config>, id: string): Partial<Config> {
+  const hers = characterSettings(config, id);
+  const patch: Partial<Record<keyof Config, unknown>> = { companionCharacterSettings: {} };
+  for (const key of CHARACTER_SETTINGS) patch[CHARACTER_GLOBALS[key]] = hers[key];
+  return patch as Partial<Config>;
+}
+
+/**
+ * The characters' own settings once the changes Settings made from `base`
+ * to `local` are applied, field by field, onto `fresh`: what someone else
+ * changed meanwhile (a companion's menu) stays, unless Settings changed the
+ * same field.
+ */
+export function rebaseCharacterSettings(
+  base: Readonly<Record<string, CompanionCharacterSettings>> | undefined,
+  local: Readonly<Record<string, CompanionCharacterSettings>> | undefined,
+  fresh: Readonly<Record<string, CompanionCharacterSettings>> | undefined,
+): Record<string, CompanionCharacterSettings> {
+  const entry = (map: typeof base, id: string): Record<string, unknown> =>
+    map && Object.hasOwn(map, id) && map[id] && typeof map[id] === "object" ? map[id] as Record<string, unknown> : {};
+  const result: Record<string, CompanionCharacterSettings> = { ...fresh };
+  for (const id of new Set([...Object.keys(base ?? {}), ...Object.keys(local ?? {})])) {
+    const before = entry(base, id);
+    const after = entry(local, id);
+    for (const key of CHARACTER_SETTINGS) {
+      if (before[key] === after[key]) continue;
+      const own: Record<string, unknown> = { ...entry(result, id) };
+      if (after[key] === undefined) delete own[key];
+      else own[key] = after[key];
+      if (Object.keys(own).length > 0) result[id] = own as CompanionCharacterSettings;
+      else delete result[id];
+    }
+  }
+  return result;
+}
 
 /** How a woman companion acts and talks, in the order Settings offers them
  * (`apps/mate/src/personality.ts`, `muelle_config`'s personalities). Cats

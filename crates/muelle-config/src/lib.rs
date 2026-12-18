@@ -341,6 +341,15 @@ pub struct Config {
     /// that is not a map reads as empty, so the rest of the file still loads.
     #[serde(deserialize_with = "companions::lenient_personalities")]
     pub companion_personalities: BTreeMap<String, String>,
+    /// Each character's own settings (0.1.63), by id (`companion_id`), at
+    /// most `COMPANION_CHARACTER_SETTINGS_MAX`: size, see-through, opacity,
+    /// activity, travel, hop, play with the pointer, nap, talk, chattiness,
+    /// play with each other and play amount, each overriding the global of
+    /// the same name for her alone (`Config::companion_settings_for`). Empty
+    /// by default: everyone follows the globals. Read leniently, like
+    /// `companion_personalities`.
+    #[serde(deserialize_with = "companions::lenient_character_settings")]
+    pub companion_character_settings: BTreeMap<String, CompanionCharacterSettings>,
     /// Settings asks GitHub Releases for a newer version when it opens. The
     /// only network access in Muelle, so it can be turned off.
     /// Always off in this build.
@@ -783,6 +792,32 @@ impl Config {
             .unwrap_or_else(|| companion_default_personality(id))
     }
 
+    /// Character `id`'s settings: her own (`companion_character_settings`)
+    /// where she has them, within their ranges, else the globals.
+    #[must_use]
+    pub fn companion_settings_for(&self, id: &str) -> CompanionCharacterResolved {
+        let own = self
+            .companion_character_settings
+            .get(id)
+            .copied()
+            .unwrap_or_default()
+            .sanitized();
+        CompanionCharacterResolved {
+            size: own.size.unwrap_or(self.companion_size),
+            see_through: own.see_through.unwrap_or(self.companion_see_through),
+            opacity: own.opacity.unwrap_or(self.companion_opacity),
+            activity: own.activity.unwrap_or(self.companion_activity),
+            travel: own.travel.unwrap_or(self.companion_travel),
+            hop: own.hop.unwrap_or(self.companion_hop),
+            play: own.play.unwrap_or(self.companion_play),
+            nap_minutes: own.nap_minutes.unwrap_or(self.companion_nap_minutes),
+            talk: own.talk.unwrap_or(self.companion_talk),
+            chattiness: own.chattiness.unwrap_or(self.companion_chattiness),
+            social: own.social.unwrap_or(self.companion_social),
+            play_amount: own.play_amount.unwrap_or(self.companion_play_amount),
+        }
+    }
+
     /// Brings out-of-range values (a hand-edited file) back into range.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
@@ -846,6 +881,8 @@ impl Config {
             .clamp(COMPANION_PLAY_AMOUNT_RANGE.0, COMPANION_PLAY_AMOUNT_RANGE.1);
         self.companion_alarms = companion_alarms(self.companion_alarms);
         self.companion_personalities = companion_personalities(self.companion_personalities);
+        self.companion_character_settings =
+            companion_character_settings(self.companion_character_settings);
         self.camera_console = self.camera_console.as_deref().and_then(camera_console);
         self.camera_certificate = self
             .camera_certificate
@@ -999,6 +1036,7 @@ impl Default for Config {
             companion_avoid_typing: true,
             companion_alarms: Vec::new(),
             companion_personalities: BTreeMap::new(),
+            companion_character_settings: BTreeMap::new(),
             check_updates: false,
             auto_update: false,
             language: Language::Auto,

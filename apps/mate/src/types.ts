@@ -108,7 +108,7 @@ export type Gesture =
   // them unless a length is given. She holds `Motion.item` (drawn by the meal
   // layer at `Body.hands()`).
   | "eat" // a bite from her plate to her mouth every ~2.4 s with `item` (fork, spoon or chopsticks), happy chewing, eyes closing in delight now and then
-  | "sip" // the cup in both hands by her chest, a sip every ~3 s (cup to her lips, tilt, down), content sigh
+  | "sip" // the cup in both hands by her chest (her right by the handle, her left under it, elbows down), a sip every ~3 s (its rim to her lower lip, tipped with her head back a little, down), content sigh
   | "cheers" // raises her cup toward `look` (the partner's cup) and clinks at CHEERS_CLINK s, then a sip; done by 2.2 s
   | "feedBite" // offers a bite on her fork toward `look` (the partner's mouth), "aaah~", holds it there until FEED_AT, then back; done by 2.4 s
   | "takeBite" // leans toward `look`, takes the offered bite at FEED_AT, happy chewing, a hand to her cheek; done by 2.4 s
@@ -221,6 +221,16 @@ export interface Point {
   y: number;
 }
 
+/**
+ * Where two women's palms meet in a game (0.1.63), window CSS pixels: the
+ * same spot on screen in both windows (see social.ts `palmsMeet`). `size`
+ * is the scale both agree on there (the shorter one's height, window CSS
+ * pixels), for whatever a pose puts beside it.
+ */
+export interface Contact extends Point {
+  size: number;
+}
+
 export interface Motion {
   base: Base;
   /** Walk cycle phase in radians; advances with the distance walked. */
@@ -243,6 +253,12 @@ export interface Motion {
   mood: Mood;
   /** What she holds at a meal (0.1.62): drawn by the meal layer, never by the body. Optional, null nothing. */
   item?: HandItem | null;
+  /**
+   * Pat-a-cake and high fives with another woman (0.1.63): where their palms
+   * meet, the same spot on screen for both. Optional, null none (alone, with
+   * Kuro, or another gesture): the hands then aim toward `look`.
+   */
+  contact?: Contact | null;
   /** Eyes closed regardless of mood (sleeping). */
   eyesClosed: boolean;
   /** Seconds since the app started, for idle motion. */
@@ -293,10 +309,12 @@ export interface Body {
   readonly seat: number;
   /**
    * Optional (0.1.62, meals): her hands (a woman) or front paws (the cat) and
-   * her mouth, in window CSS pixels, from the last frame, with each hand's
-   * angle (radians, 0 pointing right, the way a held fork or cup leans).
+   * her mouth (a woman: her lower lip), in window CSS pixels, from the last
+   * frame, with each hand's angle (radians, 0 pointing right, the way a held
+   * fork or cup leans) and how far her face is turned toward screen right
+   * (`turn`, the sine of it; left out: 0), so a cup or a bite meets her lips.
    */
-  hands?(): { left: Point; right: Point; leftAngle: number; rightAngle: number; mouth: Point } | null;
+  hands?(): { left: Point; right: Point; leftAngle: number; rightAngle: number; mouth: Point; turn?: number } | null;
   /** The canvas or drawing the body renders into. */
   readonly element: HTMLElement;
   dispose(): void;

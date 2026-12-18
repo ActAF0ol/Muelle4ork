@@ -3,9 +3,9 @@
 // her hands; nothing otherwise. Used by main.ts and the dev harness.
 
 import type { MealView } from "./brain";
-import { createMealLayer, type HeldItem, type MealLayer } from "./meal/art";
+import { createMealLayer, heldLips, type HeldItem, type MealLayer } from "./meal/art";
 import { drinkLeft, placeOf, treatLeft } from "./meal/geometry";
-import { FEED_AT, type Body, type MealTable, type Point } from "./types";
+import { FEED_AT, type Body, type HandItem, type MealTable, type Point } from "./types";
 
 /** What the painter needs of the brain. */
 export interface MealSource {
@@ -23,6 +23,32 @@ const between = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + 
 
 /** Where her feet are in her body's box, a share of its width (ANCHOR_X in brain.ts). */
 const FEET_X = 0.55;
+
+/**
+ * A cup's rim or a bite this near her lips (shares of her height) is drawn
+ * right at them; from LIPS_FAR on, just at her hand; eased between. Her pose
+ * brings it within a hair of them; this makes it touch, whatever her face.
+ */
+export const LIPS_NEAR = 0.01;
+export const LIPS_FAR = 0.03;
+/** Scratch for heldLips. */
+const TIP: Point = { x: 0, y: 0 };
+
+/**
+ * Where to draw what her hand holds at `at` so that, as it comes to her
+ * mouth (sipping, a bite), its rim or bite meets her lower lip: `at` itself
+ * until it is near, then eased onto them (a new point).
+ */
+export function toLips(item: HandItem, at: Point, angle: number, size: number, hands: Hands): Point {
+  const lip = hands.mouth;
+  const tip = lip ? heldLips(item, size, angle, hands.turn ?? 0, TIP) : null;
+  if (!tip) return at;
+  const dx = lip.x - (at.x + tip.x);
+  const dy = lip.y - (at.y + tip.y);
+  const k = Math.min(1, Math.max(0, (Math.hypot(dx, dy) / size - LIPS_NEAR) / (LIPS_FAR - LIPS_NEAR)));
+  const w = 1 - k * k * (3 - 2 * k);
+  return w > 0 ? { x: at.x + w * dx, y: at.y + w * dy } : at;
+}
 
 /**
  * What she holds, where: a utensil or a cup by its handle in her right hand
@@ -47,12 +73,14 @@ export function heldItem(view: MealView, hands: Hands, cat: boolean, now: number
       : { item, meal, at: hands.right, angle: hands.rightAngle, size, fill: treatLeft(view.table, now), holder: "vrm" };
   }
   if (item === "fork" || item === "spoon" || item === "chopsticks") {
-    // A bite on it on the way up (each ~2.4 s while she eats), and while she offers one, until it is taken.
+    // A bite on it on the way up (each ~2.4 s while she eats), and while she offers one, until it is taken; into her mouth.
     const bite = g === "eat" ? t % 2.4 < 1.2 : g === "feedBite" ? t < FEED_AT : false;
-    return { item, meal, at: hands.right, angle: hands.rightAngle, size, fill: bite ? 1 : 0, start: view.table.start, holder: "vrm" };
+    const at = g === "eat" ? toLips(item, hands.right, hands.rightAngle, size, hands) : hands.right;
+    return { item, meal, at, angle: hands.rightAngle, size, fill: bite ? 1 : 0, start: view.table.start, holder: "vrm" };
   }
-  // A cup by its handle in her right hand (with both, her left is under it), the drink going down as the meal goes on.
-  return { item, meal, at: hands.right, angle: hands.rightAngle, size, fill: drinkLeft(view.table, now), holder: "vrm" };
+  // A cup by its handle in her right hand (with both, her left is under it), the drink going down as the meal goes on; its rim to her lips for a sip.
+  const at = g === "sip" || g === "cheers" ? toLips(item, hands.right, hands.rightAngle, size, hands) : hands.right;
+  return { item, meal, at, angle: hands.rightAngle, size, fill: drinkLeft(view.table, now), holder: "vrm" };
 }
 
 /**

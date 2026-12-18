@@ -6,6 +6,111 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.63]
+
+### English
+
+- Each character now has her own settings, and Settings, Companions is
+  slimmer. One list shows every character with her personality, a quick
+  **Plays with the pointer** button and an **Out** checkbox. Click one and
+  her options open right below: personality, size, see-through and opacity,
+  how active, how far she travels between monitors, hopping onto windows,
+  playing with the pointer, nap time, talking and how chatty, and playing
+  with the others and how often. A small dot marks what's set just for her;
+  **Reset to defaults** takes that back, and **Use for everyone** gives her
+  settings to every character. What you had set before carries over for
+  everyone.
+- Smooth motion, stepping aside for maximized windows, staying clear while
+  you type and noticing the app in front stay one setting **For everyone**.
+  Alarms and How to play fold away until you open them. Each built-in
+  character has a one-line "about". All in 10 languages.
+- **Play with the pointer** is also in each companion's right-click menu,
+  for just her. Settings picks up a change made there while it's open.
+- A companion with **Play with each other** off no longer starts games,
+  chats or meals, and kindly says no when asked (she's greyed out under
+  Play together and Eat together). The others keep playing. One with
+  **Talk** off stays out of the chats the others start (one you pick from
+  the menu still happens).
+- They have stories now. Lizzy is a trainee guardian angel on her first
+  assignment: looking after you. Chloe is a night-owl pixel artist making
+  her tiny game, "Moth Lantern". Ashley is a café apprentice who dreams of
+  her own café. Kuro is an ordinary, very loving cat who decided she owns
+  the place.
+- More than 1,100 new lines that fit those stories: Lizzy 271, Chloe 261,
+  Ashley 249 and Kuro 330 (cat sounds, with what she means). About half of
+  what each one says on her own now comes from them, mixed with her
+  personality's voice, and she goes through all of hers before any repeats.
+  Plus new words about each housemate, and about 100 new conversations
+  between them: in-jokes, plans, teasing, and looking after you.
+- Pat-a-cake and high fives: their palms really meet now, in the middle and
+  at a height both can reach, even when they're different sizes (the taller
+  one bends her knees). If one is more than twice the other's height, they
+  play as before.
+- Sipping looks right now: the cup goes to her lips (measured on each
+  character's face), her head tips back a little and the cup tilts, with
+  one hand on the handle and the other under the cup and her elbows down by
+  her sides. Toasting works the same way, a bite on her fork or spoon
+  reaches her mouth, and when one feeds the other ("say aaah~") the bite
+  reaches her friend's lips.
+- Fixed: the personality you pick for each woman in Settings now really
+  reaches her. In 0.1.62 each one kept her own.
+- As before, nothing starts while you're away, keys are never read, app
+  comments use only the program's file name, and the companions never go
+  online.
+
+### Español
+
+- Ahora cada personaje tiene sus propios ajustes, y Ajustes, Acompañantes
+  es más compacto. Una sola lista muestra a cada personaje con su
+  personalidad, un botón rápido de **juega con el puntero** y una casilla
+  **Fuera**. Haz clic en uno y sus opciones se abren justo debajo:
+  personalidad, tamaño, transparencia y opacidad, qué tan activa, cuánto
+  viaja entre monitores, subirse a las ventanas, jugar con el puntero, la
+  siesta, hablar y cuánto charla, y jugar con los demás y con qué
+  frecuencia. Un puntito marca lo que está ajustado solo para ella;
+  **Restablecer** lo deshace, y **Usar para todos** les da sus ajustes a
+  todos los personajes. Lo que tenías ajustado antes se mantiene para todos.
+- Movimiento fluido, apartarse ante ventanas maximizadas, apartarse
+  mientras escribes y fijarse en la app en primer plano siguen siendo un
+  solo ajuste **Para todos**. Alarmas y Cómo jugar quedan plegados hasta que
+  los abres. Cada personaje incluido tiene una línea que la presenta. Todo
+  en los 10 idiomas.
+- **Jugar con el puntero** también está en el menú del clic derecho de cada
+  acompañante, solo para ella. Ajustes recoge un cambio hecho ahí mientras
+  está abierto.
+- Una acompañante con **Jugar entre ellos** desactivado ya no empieza
+  juegos, charlas ni comidas, y dice que no con cariño cuando se lo piden
+  (aparece en gris en Jugar juntos y Comer juntos). Las demás siguen
+  jugando. Una con **Hablar** desactivado no se une a las charlas que
+  empiezan las demás (una que eliges en el menú sí ocurre).
+- Ahora tienen historia. Lizzy es una ángel guardiana en prácticas en su
+  primera misión: cuidarte. Chloe es una pixel artist noctámbula que crea su
+  pequeño videojuego, "Moth Lantern". Ashley es una aprendiz de cafetería que
+  sueña con tener su propio café. Kuro es una gata corriente y muy cariñosa
+  que decidió que la casa es suya.
+- Más de 1.100 frases nuevas que encajan con esas historias: Lizzy 271,
+  Chloe 261, Ashley 249 y Kuro 330 (sonidos de gata, con lo que quiere
+  decir). Cerca de la mitad de lo que cada una dice por su cuenta sale ahora
+  de ahí, mezclado con la voz de su personalidad, y dice todas las suyas
+  antes de repetir ninguna. Además, frases nuevas sobre cada compañera de
+  casa y unas 100 conversaciones nuevas entre ellas: bromas internas,
+  planes, piques y cómo te cuidan.
+- Palmas y choca esos cinco: ahora sus palmas se tocan de verdad, en medio y
+  a una altura a la que llegan las dos, aunque tengan tamaños distintos (la
+  más alta dobla las rodillas). Si una mide más del doble que la otra,
+  juegan como antes.
+- Beber se ve bien ahora: la taza llega a sus labios (medidos en la cara de
+  cada personaje), echa la cabeza un poco atrás y la taza se inclina, con
+  una mano en el asa, la otra debajo y los codos abajo, junto al cuerpo. Al
+  brindar pasa lo mismo, el bocado del tenedor o la cuchara llega a su boca,
+  y cuando una le da de comer a la otra ("say aaah~") el bocado llega a los
+  labios de su amiga.
+- Corregido: la personalidad que eliges para cada chica en Ajustes ahora le
+  llega de verdad. En 0.1.62 cada una conservaba la suya.
+- Como antes, nada empieza mientras no estás, nunca se leen las teclas, los
+  comentarios sobre apps usan solo el nombre del archivo del programa y los
+  acompañantes nunca se conectan a internet.
+
 ## [0.1.62]
 
 ### English

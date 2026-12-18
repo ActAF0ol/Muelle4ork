@@ -7,10 +7,10 @@
 **A lightweight, macOS-style dock and menu bar for Windows 10 and 11,**
 **customized with the settings and features I wanted, plus optional desktop companions.**
 
-### [⬇️ Download Muelle 0.1.62 for Windows](https://github.com/ActAF0ol/Muelle4ork/raw/downloads/Muelle-Setup-0.1.62.exe)
+### [⬇️ Download Muelle 0.1.63 for Windows](https://github.com/ActAF0ol/Muelle4ork/raw/downloads/Muelle-Setup-0.1.63.exe)
 
 [All downloads](https://github.com/ActAF0ol/Muelle4ork/tree/downloads) ·
-[What's new](https://github.com/ActAF0ol/Muelle4ork/blob/downloads/release-notes-0.1.62.md) ·
+[What's new](https://github.com/ActAF0ol/Muelle4ork/blob/downloads/release-notes-0.1.63.md) ·
 [The original Muelle](https://github.com/crafter-station/Muelle)
 
 <img src="assets/screenshots/muelle4ork-hero.gif" width="100%" alt="Left: the Muelle Dock and menu bar, with icons growing under the cursor and a Notes window folding into the Dock with the Genie effect. Right, under a banner that says Now with companions: two anime companions hug and share a peck on the cheek, then one pets Kuro the black cat">
@@ -37,14 +37,14 @@ and support, use the [original Muelle](https://github.com/crafter-station/Muelle
 
 ## Download and install
 
-**[Download Muelle-Setup-0.1.62.exe](https://github.com/ActAF0ol/Muelle4ork/raw/downloads/Muelle-Setup-0.1.62.exe)**
+**[Download Muelle-Setup-0.1.63.exe](https://github.com/ActAF0ol/Muelle4ork/raw/downloads/Muelle-Setup-0.1.63.exe)**
 (26 MB): the link downloads the installer straight away. The latest installers,
 with their release notes and SHA-256 checksums, are on the
 [downloads page](https://github.com/ActAF0ol/Muelle4ork/tree/downloads).
 
 Needs Windows 10 (version 1903 or later) or Windows 11, 64-bit.
 
-1. Run `Muelle-Setup-0.1.62.exe`. It installs for your user only, with no
+1. Run `Muelle-Setup-0.1.63.exe`. It installs for your user only, with no
    administrator rights.
 2. The installer isn't code-signed, so Windows SmartScreen may say it
    protected your PC. Choose **More info → Run anyway**.
@@ -83,6 +83,17 @@ Steam app [Desktop Mate](https://store.steampowered.com/app/3301060/Desktop_Mate
 (this fork isn't affiliated with it). Three 3D anime characters, **Lizzy**,
 **Chloe** and **Ashley**, and **Kuro**, a black cat. Put out up to four at once.
 
+Each one has a story of her own:
+
+- **Lizzy** is a trainee guardian angel on her first assignment: looking after you.
+- **Chloe** is a night-owl pixel artist making her tiny game, "Moth Lantern".
+- **Ashley** is a café apprentice who dreams of her own café.
+- **Kuro** is an ordinary, very loving cat who decided she owns the place.
+
+More than 1,100 lines of their own fit those stories (Kuro's are cat sounds,
+with what she means), along with words about each housemate and about 100
+conversations between them: in-jokes, plans, teasing, and looking after you.
+
 <table>
   <tr>
     <td width="50%" align="center"><img src="assets/screenshots/companions-housemates.gif" width="100%" alt="Two companions chatting with each other in speech bubbles"><br><b>They live together like housemates</b><br><sub>They chat using each other's names, visit each other and react to what the others do.</sub></td>
@@ -114,11 +125,15 @@ Steam app [Desktop Mate](https://store.steampowered.com/app/3301060/Desktop_Mate
 - **Curious and affectionate:** they look around your screen, notice windows
   that open or move, make hearts, finger hearts and peace signs, wave when you
   come near and yawn before a nap.
-- **Your settings** (Settings → Companions): each woman's personality, size,
-  how see-through they are, how lively they are (Lazy to Wild), how much they
-  travel between monitors, hopping, playing with the pointer, napping, how
-  chatty they are, whether and how often they play and eat together, staying
-  clear while you type, and alarms shown in a speech bubble.
+- **High fives that land:** in pat-a-cake and high fives their palms really
+  meet, in the middle and at a height both can reach, even when they're
+  different sizes (the taller one bends her knees).
+
+  <p align="center">
+    <img src="assets/screenshots/companions-patacake.gif" width="560" alt="Lizzy and Chloe play pat-a-cake, their palms meeting on every pat, then finish with a high five">
+  </p>
+
+- **Settings for each one:** see [Her own settings](#her-own-settings) below.
 - **Add your own characters** with *Add character (.vrm)…*: any VRM model up to
   128 MB, such as the ones on [VRoid Hub](https://hub.vroid.com/). Use only
   models whose license allows it, and respect each author's terms.
@@ -127,17 +142,41 @@ Steam app [Desktop Mate](https://store.steampowered.com/app/3301060/Desktop_Mate
   least one character is checked. They draw nothing while hidden and never go
   online.
 
+#### Her own settings
+
+<p align="center">
+  <img src="assets/screenshots/settings-companions.png" width="560" alt="Settings, Companions. At the top, For everyone: Smooth motion, Step aside for maximized windows, Stay clear while typing and Notice the app in front. Then the Characters list: Lizzy (Spunky), Chloe (Tsundere), Ashley (Sweet) and Kuro, each with a pointer button and an Out checkbox. Lizzy is selected, and her own settings open below: a line about her, Reset to defaults, Use for everyone, her personality, size, see-through, how active, how far she travels between monitors, hopping onto windows, playing with the pointer, nap time, talking and how chatty, and playing with each other and how often. At the bottom, Alarms and How to play, folded away, and the credits">
+  <br><sub>Settings → Companions: pick a character, and her own options open below.</sub>
+</p>
+
+Each character has her own settings. **Settings → Companions** lists them all,
+each with her personality, a quick **Plays with the pointer** button and an
+**Out** checkbox. Click one and her options open right below (each built-in
+character starts with a line about who she is):
+
+- Her personality, size, how see-through she is, how active she is (Lazy to
+  Wild), how far she travels between monitors, hopping onto windows, playing
+  with the pointer and nap time.
+- Whether she talks and how chatty she is, and whether and how often she plays
+  and eats with the others.
+- A small dot marks what's set just for her. **Reset to defaults** takes that
+  back, and **Use for everyone** gives her settings to every character.
+
+Smooth motion, stepping aside for maximized windows, staying clear while you
+type and noticing the app in front are one setting **For everyone**. Alarms,
+shown in a speech bubble, and How to play fold away until you open them.
+**Play with the pointer** is also in each companion's right-click menu, just for
+her.
+
 #### Personalities
 
-<table>
-  <tr>
-    <td width="50%" align="center"><img src="assets/screenshots/companions-personalities.gif" width="100%" alt="Spunky Lizzy, tsundere Chloe and shy Ashley, each with her own idle gestures; Ashley turns yandere when her personality is changed in Settings"><br><b>Eight personalities</b><br><sub>Each with her own voice, habits and gestures.</sub></td>
-    <td width="50%" align="center"><img src="assets/screenshots/settings-personalities.png" width="100%" alt="Settings, Companions, Personalities: a menu beside each woman with a one-line description, here their defaults: Lizzy Spunky, Chloe Tsundere and Ashley Sweet. Kuro has no menu: Kuro is always just Kuro"><br><b>One for each woman</b><br><sub>In Settings → Companions → Personalities.</sub></td>
-  </tr>
-</table>
+<p align="center">
+  <img src="assets/screenshots/companions-personalities.gif" width="560" alt="Spunky Lizzy, tsundere Chloe and shy Ashley, each with her own idle gestures; Ashley turns yandere when her personality is changed in Settings">
+  <br><sub>Eight personalities, each with her own voice, habits and gestures.</sub>
+</p>
 
-Pick a personality for each woman, your own characters included, in
-**Settings → Companions → Personalities**: **Sweet**, **Spunky**, **Flirty**,
+Pick a personality for each woman, your own characters included, in her
+settings in **Settings → Companions**: **Sweet**, **Spunky**, **Flirty**,
 **Tough**, **Tsundere**, **Yandere** (the cute, comedic kind), **Shy** or
 **Annoying**.
 
@@ -441,11 +480,11 @@ Muelle project. It only goes online for:
 Automatic updates, the AI provider usage display and wallpaper downloads, which
 the original Muelle offers, are turned off in this fork.
 
-The desktop companions never go online, and their personalities and meals don't
-change that: every line, gesture and dish is built in. They notice that you're
-typing without ever reading which keys you press, and comment on an app only by
-the kind of program it is (from its file name), never its window titles or
-contents.
+The desktop companions never go online, and their personalities, stories and
+meals don't change that: every line, gesture and dish is built in. They notice
+that you're typing without ever reading which keys you press, and comment on an
+app only by the kind of program it is (from its file name), never its window
+titles or contents.
 
 Search happens on your PC: what you type is not sent anywhere, and a web search
 opens your browser only when you choose that result. What you open from it is

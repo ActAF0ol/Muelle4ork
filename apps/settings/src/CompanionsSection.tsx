@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
+  type CharacterSetting,
+  type CharacterSettings,
   type CompanionAlarm,
   type CompanionEntry,
   type CompanionProblem,
@@ -8,12 +10,17 @@ import {
   COMPANIONS,
   PERSONALITIES,
   addCompanion,
+  characterSettings,
   companionsInstalled,
   listCompanions,
   logError,
+  ownCharacterSettings,
   parsePersonality,
   personalityOf,
   removeCompanion,
+  resetCharacterSettings,
+  setCharacterSetting,
+  settingsForEveryone,
 } from "./config";
 import { Card, Row, Select, Slider, SubRow, Toggle } from "./controls";
 import type { Texts } from "./i18n";
@@ -30,6 +37,14 @@ const BUILT_IN: readonly CompanionEntry[] = [
   builtIn("plu", "Ashley", "Plu"),
   builtIn("kuro", "Kuro", "Muelle", "cat"),
 ];
+
+/** Who each built-in character is, in a line under her name. */
+const ABOUT: Readonly<Record<string, keyof Texts>> = {
+  cutegirl: "companionsAboutLizzy",
+  chloe: "companionsAboutChloe",
+  plu: "companionsAboutAshley",
+  kuro: "companionsAboutKuro",
+};
 
 /** Ashley's creator (Plu) lets Muelle ship her; the credit says so. */
 const WITH_PERMISSION = new Set(["plu"]);
@@ -91,10 +106,14 @@ export function choosePersonality(
   return next;
 }
 
-/** The companions' on/off settings, each a row with a switch. */
-type CompanionSwitch =
-  | "companionHop" | "companionPlay" | "companionTuckForMaximized" | "companionSeeThrough" | "companionSmooth"
-  | "companionTalk" | "companionAppAware" | "companionSocial" | "companionAvoidTyping";
+/** The settings every character shares, each a check in "For everyone". */
+type SharedSwitch = "companionSmooth" | "companionTuckForMaximized" | "companionAvoidTyping" | "companionAppAware";
+/** A character's own on/off settings. */
+type CharacterSwitch = "seeThrough" | "hop" | "play" | "talk" | "social";
+
+/** The list of characters and the panel of the one selected, as tabs. */
+const tabId = (id: string) => `companion-tab-${id}`;
+const PANEL_ID = "companion-options";
 
 interface CompanionsSectionProps {
   t: Texts;
@@ -103,8 +122,10 @@ interface CompanionsSectionProps {
 }
 
 export function CompanionsSection({ t, config, onChange }: CompanionsSectionProps) {
-  // The settings as they are now, for work that finishes later (a removal):
-  // a choice made meanwhile must not be undone by a patch built from old ones.
+  // The settings as they are now, for work that finishes later (a removal)
+  // and for changes made before Settings draws again: a patch is always
+  // built from the freshest copy, so it never undoes a choice made meanwhile,
+  // here or (read back in on focus) in a companion's own menu.
   const latest = useRef(config);
   latest.current = config;
   const [entries, setEntries] = useState<readonly CompanionEntry[]>(BUILT_IN);
@@ -113,6 +134,8 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
   const [notice, setNotice] = useState<CompanionProblem | "remove" | null>(null);
   // Installed until Settings says otherwise, as in development and tests.
   const [installed, setInstalled] = useState(true);
+  // The character whose settings show: the first one out, to begin with.
+  const [selected, setSelected] = useState<string>(config.companionCharacters?.[0] ?? COMPANIONS.default);
 
   useEffect(() => {
     let alive = true;
@@ -129,21 +152,26 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
     return () => { alive = false; };
   }, []);
 
+  const change = (patch: Partial<Config>) => {
+    latest.current = { ...latest.current, ...patch };
+    onChange(patch);
+  };
+  /** Sets one of character `id`'s own settings, on the freshest map. */
+  const setOwn = <K extends CharacterSetting>(id: string, key: K, value: CharacterSettings[K]) =>
+    change({ companionCharacterSettings: setCharacterSetting(latest.current.companionCharacterSettings, id, key, value) });
+
   const enabled = config.companions ?? false;
   const saved = config.companionCharacters ?? [COMPANIONS.default];
   // A character whose file was deleted no longer counts once the list is in.
   const out = listed ? saved.filter((id) => entries.some((entry) => entry.id === id)) : saved;
   const alarms = config.companionAlarms ?? [];
-  const nap = config.companionNapMinutes ?? COMPANIONS.nap.default;
-  const seeThrough = config.companionSeeThrough ?? false;
-  const talk = config.companionTalk ?? COMPANIONS.talk;
-  const social = config.companionSocial ?? COMPANIONS.social;
   const personalities = config.companionPersonalities;
   const cats = entries.filter((entry) => entry.kind === "cat").map((entry) => entry.id);
+  const chosen = entries.find((entry) => entry.id === selected) ?? entries[0];
 
   const turn = (companions: boolean) => {
     const first = entries.find((entry) => !entry.missing)?.id ?? COMPANIONS.default;
-    onChange(companions && out.length === 0 ? { companions, companionCharacters: [first] } : { companions });
+    change(companions && out.length === 0 ? { companions, companionCharacters: [first] } : { companions });
   };
 
   const add = () => {
@@ -164,15 +192,17 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
         setEntries((list) => list.filter((other) => other.id !== entry.id));
         const now = latest.current;
         const checked = now.companionCharacters ?? [COMPANIONS.default];
-        const chosen = now.companionPersonalities;
+        const chosenPersonalities = now.companionPersonalities;
+        const own = now.companionCharacterSettings;
         const patch: Partial<Config> = {};
         // Nobody else comes out in her place: the list may end up empty.
         if (checked.includes(entry.id)) patch.companionCharacters = checked.filter((id) => id !== entry.id);
-        // Her personality goes with her.
-        if (chosen && Object.hasOwn(chosen, entry.id)) {
-          patch.companionPersonalities = Object.fromEntries(Object.entries(chosen).filter(([id]) => id !== entry.id));
+        // Her personality and her own settings go with her.
+        if (chosenPersonalities && Object.hasOwn(chosenPersonalities, entry.id)) {
+          patch.companionPersonalities = Object.fromEntries(Object.entries(chosenPersonalities).filter(([id]) => id !== entry.id));
         }
-        if (Object.keys(patch).length > 0) onChange(patch);
+        if (own && Object.hasOwn(own, entry.id)) patch.companionCharacterSettings = resetCharacterSettings(own, entry.id);
+        if (Object.keys(patch).length > 0) change(patch);
       })
       .catch((error) => {
         setNotice("remove");
@@ -180,81 +210,193 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
       });
   };
 
-  const setAlarms = (companionAlarms: CompanionAlarm[]) => onChange({ companionAlarms });
+  const setAlarms = (companionAlarms: CompanionAlarm[]) => change({ companionAlarms });
   const setAlarm = (index: number, patch: Partial<CompanionAlarm>) =>
     setAlarms(alarms.map((alarm, other) => (other === index ? { ...alarm, ...patch } : alarm)));
 
-  const toggle = (key: CompanionSwitch, label: string, fallback: boolean, hint?: string) => (
-    <Row label={label} hint={hint}>
-      <Toggle label={label} checked={config[key] ?? fallback} disabled={!installed} onChange={(on) => onChange({ [key]: on })} />
-    </Row>
+  const shared = (key: SharedSwitch, label: string, fallback: boolean, hint?: string) => (
+    <Check key={key} label={label} hint={hint} checked={config[key] ?? fallback} disabled={!installed}
+      onChange={(on) => change({ [key]: on })} />
   );
 
-  const card = (entry: CompanionEntry) => {
+  /** Moves the selection along the list with the arrow keys, Home and End. */
+  const step = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const last = entries.length - 1;
+    const to = event.key === "ArrowDown" ? (index === last ? 0 : index + 1)
+      : event.key === "ArrowUp" ? (index === 0 ? last : index - 1)
+        : event.key === "Home" ? 0 : event.key === "End" ? last : -1;
+    if (to < 0) return;
+    event.preventDefault();
+    setSelected(entries[to].id);
+    const tabs = event.currentTarget.closest("[role=tablist]")?.querySelectorAll<HTMLElement>("[role=tab]");
+    tabs?.[to]?.focus();
+  };
+
+  const member = (entry: CompanionEntry, index: number) => {
     const isOut = out.includes(entry.id);
     const full = !isOut && out.length >= COMPANIONS.atOnce && !entry.missing;
     // Without the companion program no one comes out, and who is out stays.
     const blocked = !installed || (!isOut && (full || entry.missing));
-    const byline = entry.author ? t.companionsBy.replace("{author}", entry.author) : "";
+    const current = entry.id === chosen?.id;
+    const play = characterSettings(config, entry.id).play;
+    const pointer = t.companionsPointerFor.replace("{name}", entry.name);
     return (
-      <div className="companion-card" key={entry.id} data-out={isOut ? "" : undefined}>
-        <label className="companion-pick" title={installed && full ? t.companionsCharactersHint : undefined}>
-          <span className="companion-picture" data-missing={entry.missing ? "" : undefined} aria-hidden="true">
+      // A click anywhere on her line selects her; the tab inside is what the
+      // keyboard and screen readers use.
+      <div className="companion-member" key={entry.id} data-selected={current ? "" : undefined} data-out={isOut ? "" : undefined}
+        onClick={() => setSelected(entry.id)}>
+        <button type="button" role="tab" id={tabId(entry.id)} className="companion-tab" aria-selected={current}
+          aria-controls={PANEL_ID} tabIndex={current ? 0 : -1} onKeyDown={(event) => step(event, index)}
+          onClick={() => setSelected(entry.id)}>
+          <span className="companion-avatar" data-missing={entry.missing ? "" : undefined} aria-hidden="true">
             {picture(entry)}
           </span>
+          <span className="companion-tab-text">
+            <span className="companion-tab-name">
+              <span className="companion-name" dir="auto">{entry.name}</span>
+              {entry.kind === "cat" ? null : (
+                <span className="companion-chip">{t[PERSONALITY_TEXTS[personalityOf(personalities, entry.id)][0]]}</span>
+              )}
+            </span>
+            {/* Left out at install, built-in models are not damaged: the notice says why. */}
+            {entry.missing && (installed || !entry.builtIn)
+              ? <span className="companion-detail companion-warning">{t.companionsMissing}</span> : null}
+          </span>
+        </button>
+        <button type="button" className="companion-pointer" aria-pressed={play} aria-label={pointer} title={pointer}
+          disabled={!installed} onClick={(event) => { event.stopPropagation(); setOwn(entry.id, "play", !play); }}>
+          {POINTER}
+        </button>
+        <label className="companion-out" title={installed && full ? t.companionsCharactersHint : undefined}
+          onClick={(event) => event.stopPropagation()}>
           <input
             type="checkbox"
-            className="companion-check"
             aria-label={t.companionsPutOut.replace("{name}", entry.name)}
             checked={isOut}
             disabled={blocked}
-            onChange={(event) => onChange({ companionCharacters: chooseCompanion(out, entry.id, event.target.checked) })}
+            onChange={(event) => change({ companionCharacters: chooseCompanion(out, entry.id, event.target.checked) })}
           />
-          <span className="companion-name" dir="auto">{entry.name}</span>
+          <span aria-hidden="true">{t.companionsOut}</span>
         </label>
-        {entry.builtIn ? <span className="companion-badge">{t.companionsBuiltIn}</span> : null}
-        {byline ? <span className="companion-detail" dir="auto">{byline}</span> : null}
-        {!entry.builtIn && entry.license ? <span className="companion-detail" dir="auto">{entry.license}</span> : null}
-        {/* Left out at install, built-in models are not damaged: the notice says why. */}
-        {entry.missing && (installed || !entry.builtIn)
-          ? <span className="companion-detail companion-warning">{t.companionsMissing}</span> : null}
-        {entry.redistribution === false ? <span className="companion-detail">{t.companionsNoSharing}</span> : null}
-        {entry.builtIn ? null : (
-          <button type="button" className="push companion-remove" aria-label={`${t.companionsRemove}: ${entry.name}`}
-            onClick={() => remove(entry)}>
-            {t.companionsRemove}
-          </button>
-        )}
       </div>
     );
   };
 
   const personalityOptions = PERSONALITIES.map((value) => ({ value, label: t[PERSONALITY_TEXTS[value][0]] }));
-  const personalityRow = (entry: CompanionEntry) => {
-    const avatar = (
-      <span className="companion-avatar" data-missing={entry.missing ? "" : undefined} aria-hidden="true">
-        {picture(entry)}
-      </span>
-    );
-    // Kuro has no personality to pick: she is always a sweet, playful cat.
-    if (entry.kind === "cat") {
-      return <Row key={entry.id} icon={avatar} label={entry.name} hint={t.companionsPersonalityCat}>{null}</Row>;
-    }
-    const personality = personalityOf(personalities, entry.id);
-    return (
-      <Row key={entry.id} icon={avatar} label={entry.name} hint={t[PERSONALITY_TEXTS[personality][1]]}>
-        <Select
-          label={t.companionsPersonalityFor.replace("{name}", entry.name)}
-          value={personality}
-          options={personalityOptions}
-          disabled={!installed}
-          onChange={(chosen) => onChange({ companionPersonalities: choosePersonality(personalities, entry.id, chosen, cats) })}
-        />
+
+  /** The selected character's settings: each shows hers, else everyone's,
+   * and a change is saved as hers. */
+  const options = (entry: CompanionEntry) => {
+    const id = entry.id;
+    const own = ownCharacterSettings(config, id);
+    const hers = characterSettings(config, id);
+    const ownText = t.companionsOwnSetting.replace("{name}", entry.name);
+    const mark = (key: CharacterSetting) => (Object.hasOwn(own, key) ? ownText : undefined);
+    const flag = (key: CharacterSwitch, label: string, hint?: string) => (
+      <Row label={label} hint={hint} marked={mark(key)}>
+        <Toggle label={label} checked={hers[key]} disabled={!installed} onChange={(on) => setOwn(id, key, on)} />
       </Row>
     );
+    const about = Object.hasOwn(ABOUT, id) && entry.builtIn ? t[ABOUT[id]] as string : null;
+    const byline = entry.author ? t.companionsBy.replace("{author}", entry.author) : "";
+    const details = entry.builtIn ? [] : [byline, entry.license, entry.redistribution === false ? t.companionsNoSharing : ""]
+      .filter(Boolean);
+    const personality = personalityOf(personalities, id);
+    const napChoices = [...new Set<number>([...COMPANIONS.nap.choices, hers.napMinutes])].sort((a, b) => a - b);
+    return (
+      <div className="companion-options" role="tabpanel" id={PANEL_ID} aria-labelledby={tabId(id)}>
+        <div className="companion-head">
+          <span className="companion-avatar companion-avatar-large" data-missing={entry.missing ? "" : undefined} aria-hidden="true">
+            {picture(entry)}
+          </span>
+          <span className="companion-head-name" dir="auto">{entry.name}</span>
+          <div className="push-group companion-head-actions">
+            <button type="button" className="push" disabled={!installed || Object.keys(own).length === 0}
+              title={t.companionsResetHint.replace("{name}", entry.name)}
+              onClick={() => change({ companionCharacterSettings: resetCharacterSettings(latest.current.companionCharacterSettings, id) })}>
+              {t.companionsReset}
+            </button>
+            <button type="button" className="push" disabled={!installed}
+              title={t.companionsUseForEveryoneHint.replace("{name}", entry.name)}
+              onClick={() => change(settingsForEveryone(latest.current, id))}>
+              {t.companionsUseForEveryone}
+            </button>
+            {entry.builtIn ? null : (
+              <button type="button" className="push" aria-label={`${t.companionsRemove}: ${entry.name}`} onClick={() => remove(entry)}>
+                {t.companionsRemove}
+              </button>
+            )}
+          </div>
+          {about || details.length > 0 ? (
+            <div className="companion-head-text">
+              {about ? <span className="row-hint">{about}</span> : null}
+              {details.length > 0 ? <span className="row-hint" dir="auto">{details.join(" · ")}</span> : null}
+            </div>
+          ) : null}
+        </div>
+        {/* Kuro has no personality to pick: she is always a playful, loving cat. */}
+        {entry.kind === "cat" ? (
+          <Row label={t.companionsPersonality} hint={t.companionsPersonalityCat}>{null}</Row>
+        ) : (
+          <Row label={t.companionsPersonality} hint={t[PERSONALITY_TEXTS[personality][1]]}>
+            <Select
+              label={t.companionsPersonalityFor.replace("{name}", entry.name)}
+              value={personality}
+              options={personalityOptions}
+              disabled={!installed}
+              onChange={(value) => change({ companionPersonalities: choosePersonality(latest.current.companionPersonalities, id, value, cats) })}
+            />
+          </Row>
+        )}
+        <h3 className="companion-heading">{t.companionsLook}</h3>
+        <Row label={t.companionsSize} hint={t.companionsSizeHint} marked={mark("size")}>
+          <Slider label={t.companionsSize} value={hers.size} min={COMPANIONS.size.min} max={COMPANIONS.size.max} unit="%"
+            disabled={!installed} onChange={(value) => setOwn(id, "size", value)} />
+        </Row>
+        {flag("seeThrough", t.companionsSeeThrough, t.companionsSeeThroughHint)}
+        <SubRow label={t.companionsOpacity} open={hers.seeThrough} marked={mark("opacity")}>
+          <Slider label={t.companionsOpacity} value={hers.opacity} min={COMPANIONS.opacity.min} max={COMPANIONS.opacity.max} unit="%"
+            disabled={!installed} onChange={(value) => setOwn(id, "opacity", value)} />
+        </SubRow>
+        <h3 className="companion-heading">{t.companionsMoves}</h3>
+        <Row label={t.companionsActivity} marked={mark("activity")}>
+          <Slider label={t.companionsActivity} value={hers.activity} min={COMPANIONS.activity.min} max={COMPANIONS.activity.max}
+            unit="%" ends={[t.companionsLazy, t.companionsWild]} disabled={!installed} onChange={(value) => setOwn(id, "activity", value)} />
+        </Row>
+        <Row label={t.companionsTravel} marked={mark("travel")}>
+          <Slider label={t.companionsTravel} value={hers.travel} min={COMPANIONS.travel.min} max={COMPANIONS.travel.max}
+            unit="%" ends={[t.companionsStaysPut, t.companionsRoams]} disabled={!installed} onChange={(value) => setOwn(id, "travel", value)} />
+        </Row>
+        {flag("hop", t.companionsHop)}
+        {flag("play", t.companionsPlay)}
+        <Row label={t.companionsNap} hint={t.companionsNapHint} marked={mark("napMinutes")}>
+          <Select
+            label={t.companionsNap}
+            value={String(hers.napMinutes)}
+            options={napChoices.map((minutes) => ({
+              value: String(minutes),
+              label: minutes === 0 ? t.companionsNapNever : t.companionsNapMinutes.replace("{minutes}", String(minutes)),
+            }))}
+            disabled={!installed}
+            onChange={(minutes) => setOwn(id, "napMinutes", Number(minutes))}
+          />
+        </Row>
+        <h3 className="companion-heading">{t.companionsTalkPlay}</h3>
+        {flag("talk", t.companionsTalk, t.companionsTalkHint)}
+        <SubRow label={t.companionsChattiness} open={hers.talk} marked={mark("chattiness")}>
+          <Slider label={t.companionsChattiness} value={hers.chattiness} min={COMPANIONS.chattiness.min} max={COMPANIONS.chattiness.max}
+            unit="%" ends={[t.companionsNowAndThen, t.companionsChatty]} disabled={!installed}
+            onChange={(value) => setOwn(id, "chattiness", value)} />
+        </SubRow>
+        {flag("social", t.companionsSocial, t.companionsSocialHint)}
+        <SubRow label={t.companionsPlayAmount} open={hers.social} marked={mark("playAmount")}>
+          <Slider label={t.companionsPlayAmount} value={hers.playAmount} min={COMPANIONS.playAmount.min} max={COMPANIONS.playAmount.max}
+            unit="%" ends={[t.companionsOnceInAWhile, t.companionsAllTheTime]} disabled={!installed || !hers.social}
+            onChange={(value) => setOwn(id, "playAmount", value)} />
+        </SubRow>
+      </div>
+    );
   };
-
-  const napChoices = [...new Set<number>([...COMPANIONS.nap.choices, nap])].sort((a, b) => a - b);
 
   return (
     <>
@@ -270,138 +412,44 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
         <Row label={t.companionsEnabled} hint={t.companionsEnabledHint}>
           <Toggle label={t.companionsEnabled} checked={enabled} disabled={!installed} onChange={turn} />
         </Row>
+        <div className="companion-everyone" role="group" aria-labelledby="companion-everyone">
+          <h3 className="companion-heading" id="companion-everyone">{t.companionsForEveryone}</h3>
+          <div className="companion-checks">
+            {shared("companionSmooth", t.companionsSmooth, false, t.companionsSmoothHint)}
+            {shared("companionTuckForMaximized", t.companionsTuck, false)}
+            {shared("companionAvoidTyping", t.companionsAvoidTyping, COMPANIONS.avoidTyping, t.companionsAvoidTypingHint)}
+            {shared("companionAppAware", t.companionsAppAware, COMPANIONS.appAware, t.companionsAppAwareHint)}
+          </div>
+        </div>
       </Card>
       <Card title={t.companionsCharacters}>
         <p className="row-hint companion-intro">{t.companionsCharactersHint}</p>
         {installed && enabled && out.length === 0 ? (
           <p className="row-hint companion-intro companion-none" role="status">{t.companionsNoneOut}</p>
         ) : null}
-        <div className="companion-grid">{entries.map(card)}</div>
-        <Row label={t.companionsOwn} hint={t.companionsOwnHint}>
+        <div className="companion-roster" role="tablist" aria-orientation="vertical" aria-label={t.companionsCharacters}>
+          {entries.map(member)}
+        </div>
+        <div className="companion-add">
           <button type="button" className="push" disabled={adding} onClick={add}>{t.companionsAdd}</button>
-        </Row>
+          <span className="row-hint">{t.companionsOwnHint}</span>
+        </div>
         {notice ? (
           <p className="error companion-notice" role="alert">
             {notice === "remove" ? t.companionsRemoveError : t[PROBLEM_TEXTS[notice]]}
           </p>
         ) : null}
+        {chosen ? options(chosen) : null}
       </Card>
-      <Card title={t.companionsPersonalities}>
-        <p className="row-hint companion-intro">{t.companionsPersonalitiesHint}</p>
-        {/* The women first, each with her picker; the cats after them. */}
-        <div className="companion-personalities">
-          {[...entries.filter((entry) => entry.kind !== "cat"), ...entries.filter((entry) => entry.kind === "cat")].map(personalityRow)}
-        </div>
-      </Card>
-      <Card title={t.companionsBehavior}>
-        <Row label={t.companionsSize} hint={t.companionsSizeHint}>
-          <Slider
-            label={t.companionsSize}
-            value={config.companionSize ?? COMPANIONS.size.default}
-            min={COMPANIONS.size.min}
-            max={COMPANIONS.size.max}
-            unit="%"
-            disabled={!installed}
-            onChange={(companionSize) => onChange({ companionSize })}
-          />
-        </Row>
-        {toggle("companionSeeThrough", t.companionsSeeThrough, false, t.companionsSeeThroughHint)}
-        <SubRow label={t.companionsOpacity} open={seeThrough}>
-          <Slider
-            label={t.companionsOpacity}
-            value={config.companionOpacity ?? COMPANIONS.opacity.default}
-            min={COMPANIONS.opacity.min}
-            max={COMPANIONS.opacity.max}
-            unit="%"
-            disabled={!installed}
-            onChange={(companionOpacity) => onChange({ companionOpacity })}
-          />
-        </SubRow>
-        {toggle("companionHop", t.companionsHop, true)}
-        {toggle("companionPlay", t.companionsPlay, true)}
-        <Row label={t.companionsActivity} hint={t.companionsActivityHint}>
-          <Slider
-            label={t.companionsActivity}
-            value={config.companionActivity ?? COMPANIONS.activity.default}
-            min={COMPANIONS.activity.min}
-            max={COMPANIONS.activity.max}
-            unit="%"
-            ends={[t.companionsLazy, t.companionsWild]}
-            disabled={!installed}
-            onChange={(companionActivity) => onChange({ companionActivity })}
-          />
-        </Row>
-        <Row label={t.companionsTravel} hint={t.companionsTravelHint}>
-          <Slider
-            label={t.companionsTravel}
-            value={config.companionTravel ?? COMPANIONS.travel.default}
-            min={COMPANIONS.travel.min}
-            max={COMPANIONS.travel.max}
-            unit="%"
-            ends={[t.companionsStaysPut, t.companionsRoams]}
-            disabled={!installed}
-            onChange={(companionTravel) => onChange({ companionTravel })}
-          />
-        </Row>
-        {toggle("companionTuckForMaximized", t.companionsTuck, false)}
-        {toggle("companionSmooth", t.companionsSmooth, false, t.companionsSmoothHint)}
-        <Row label={t.companionsNap} hint={t.companionsNapHint}>
-          <Select
-            label={t.companionsNap}
-            value={String(nap)}
-            options={napChoices.map((minutes) => ({
-              value: String(minutes),
-              label: minutes === 0 ? t.companionsNapNever : t.companionsNapMinutes.replace("{minutes}", String(minutes)),
-            }))}
-            disabled={!installed}
-            onChange={(minutes) => onChange({ companionNapMinutes: Number(minutes) })}
-          />
-        </Row>
-      </Card>
-      <Card title={t.companionsTalkPlay}>
-        {toggle("companionTalk", t.companionsTalk, COMPANIONS.talk, t.companionsTalkHint)}
-        <SubRow label={t.companionsChattiness} open={talk}>
-          <Slider
-            label={t.companionsChattiness}
-            value={config.companionChattiness ?? COMPANIONS.chattiness.default}
-            min={COMPANIONS.chattiness.min}
-            max={COMPANIONS.chattiness.max}
-            unit="%"
-            ends={[t.companionsNowAndThen, t.companionsChatty]}
-            disabled={!installed}
-            onChange={(companionChattiness) => onChange({ companionChattiness })}
-          />
-        </SubRow>
-        <SubRow label={t.companionsAppAware} hint={t.companionsAppAwareHint} open={talk}>
-          <Toggle
-            label={t.companionsAppAware}
-            checked={config.companionAppAware ?? COMPANIONS.appAware}
-            disabled={!installed}
-            onChange={(companionAppAware) => onChange({ companionAppAware })}
-          />
-        </SubRow>
-        {toggle("companionSocial", t.companionsSocial, COMPANIONS.social, t.companionsSocialHint)}
-        <SubRow label={t.companionsPlayAmount} open={social}>
-          <Slider
-            label={t.companionsPlayAmount}
-            value={config.companionPlayAmount ?? COMPANIONS.playAmount.default}
-            min={COMPANIONS.playAmount.min}
-            max={COMPANIONS.playAmount.max}
-            unit="%"
-            ends={[t.companionsOnceInAWhile, t.companionsAllTheTime]}
-            disabled={!installed || !social}
-            onChange={(companionPlayAmount) => onChange({ companionPlayAmount })}
-          />
-        </SubRow>
-        {toggle("companionAvoidTyping", t.companionsAvoidTyping, COMPANIONS.avoidTyping, t.companionsAvoidTypingHint)}
-      </Card>
-      <Card>
-        <Row label={t.companionsAlarms} hint={t.companionsAlarmsHint}>
-          <button type="button" className="push" disabled={!installed || alarms.length >= COMPANIONS.alarms}
-            onClick={() => setAlarms([...alarms, newAlarm()])}>
-            {t.companionsAlarmAdd}
-          </button>
-        </Row>
+      <details className="card companion-disclosure">
+        <summary className="row">
+          <span className="row-text">
+            <span className="row-label">{t.companionsAlarms}</span>
+            <span className="row-hint">{t.companionsAlarmsHint}</span>
+          </span>
+          {alarms.length > 0 ? <span className="companion-count">{alarms.length}</span> : null}
+          {CHEVRON}
+        </summary>
         {alarms.map((alarm, index) => (
           // Alarms have no identity of their own; their place is it.
           <div className="list-item companion-alarm" key={index}>
@@ -443,12 +491,22 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
             </button>
           </div>
         ))}
-      </Card>
-      <Card title={t.companionsHowTo}>
+        <div className="list-item companion-alarm-add">
+          <button type="button" className="push" disabled={!installed || alarms.length >= COMPANIONS.alarms}
+            onClick={() => setAlarms([...alarms, newAlarm()])}>
+            {t.companionsAlarmAdd}
+          </button>
+        </div>
+      </details>
+      <details className="card companion-disclosure">
+        <summary className="row">
+          <span className="row-text"><span className="row-label">{t.companionsHowTo}</span></span>
+          {CHEVRON}
+        </summary>
         <ul className="companion-list">
           {t.companionsTips.map((tip) => <li key={tip}>{tip}</li>)}
         </ul>
-      </Card>
+      </details>
       <Card title={t.companionsCredits}>
         <ul className="companion-list companion-credits">
           {BUILT_IN.map(({ id, name, author }) => {
@@ -461,9 +519,44 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
   );
 }
 
+interface CheckProps {
+  label: string;
+  hint?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}
+
+/** A setting as a check with its name beside it: several share a line. */
+function Check({ label, hint, checked, disabled, onChange }: CheckProps): ReactNode {
+  return (
+    <label className="companion-check">
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+      <span className="companion-check-text">
+        <span className="companion-check-label">{label}</span>
+        {hint ? <span className="row-hint">{hint}</span> : null}
+      </span>
+    </label>
+  );
+}
+
 /** A character's picture: Kuro's face, the model's own, or a plain figure. */
 const picture = (entry: CompanionEntry) =>
   entry.kind === "cat" ? KURO_FACE : entry.thumbnail ? <img src={entry.thumbnail} alt="" draggable={false} /> : FIGURE;
+
+/** The pointer, struck through while she leaves it alone. */
+const POINTER = (
+  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+    <path d="M4 2.2v10.3l2.7-2.5 1.8 4.1 1.9-.85-1.8-4H12.4z" fill="currentColor" />
+    <path className="companion-pointer-off" d="M2.2 2.2 13.8 13.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+  </svg>
+);
+
+const CHEVRON = (
+  <svg className="companion-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+    <path d="m4 6 4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
 
 /** Kuro, drawn in code like her body on the desktop: a black cat's face. */
 const KURO_FACE = (

@@ -58,11 +58,13 @@ test("pat-a-cake: asked and accepted, side by side facing each other, in step, t
   assert.equal(a.pos.y, b.pos.y, "on the same floor");
   const H = Math.max(a.H, b.H);
   const gap = Math.abs(a.pos.x - b.pos.x);
-  assert.ok(gap >= 0.5 * H && gap <= 0.6 * H, `${gap.toFixed(0)} apart for H ${H}`);
+  // Near enough for their palms to meet (0.1.63), not so near they bump.
+  assert.ok(gap >= 0.38 * H && gap <= 0.46 * H, `${gap.toFixed(0)} apart for H ${H}`);
   assert.ok(a.pos.x < b.pos.x, "each keeps her side");
   await g.run(0.6);
-  assert.ok(a.motion.facing > 0.55 && a.motion.facing < 0.85, `left one turns right (${a.motion.facing})`);
-  assert.ok(b.motion.facing < -0.55 && b.motion.facing > -0.85, `right one turns left (${b.motion.facing})`);
+  // Turned well toward each other (0.1.63: more, so palms meet), still not in profile.
+  assert.ok(a.motion.facing > 0.7 && a.motion.facing < 0.95, `left one turns right (${a.motion.facing})`);
+  assert.ok(b.motion.facing < -0.7 && b.motion.facing > -0.95, `right one turns left (${b.motion.facing})`);
   for (const [w, o] of [
     [a, b],
     [b, a],

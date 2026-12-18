@@ -66,6 +66,9 @@ pub const COMPANION_DEFAULT_PERSONALITY: &str = "sweet";
 /// How many personality choices are kept (the built-in women and the user's
 /// characters, out or not).
 pub const COMPANION_PERSONALITIES_MAX: usize = 64;
+/// How many characters' own settings are kept (the built-in characters and
+/// the user's, out or not).
+pub const COMPANION_CHARACTER_SETTINGS_MAX: usize = 32;
 
 /// Whether `id` names a character: a built-in one, or `user-` followed by 1
 /// to 48 lowercase letters, digits and single hyphens (the user file's stem).
@@ -268,6 +271,176 @@ pub fn companion_personalities(saved: BTreeMap<String, String>) -> BTreeMap<Stri
             Some((id, parse_companion_personality(&personality)?.to_owned()))
         })
         .take(COMPANION_PERSONALITIES_MAX)
+        .collect()
+}
+
+/// One character's own settings (0.1.63), chosen for her in Settings →
+/// Companions or from her menu ("Play with the pointer"). Each field set
+/// overrides, for her alone, the global setting it names, with the same type
+/// and range; one unset follows the global, so the globals stay everyone's
+/// defaults. Only the fields set are saved. Read leniently: a field of the
+/// wrong type is dropped and a number out of range is brought into it, so a
+/// hand-edited value never breaks the rest of the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionCharacterSettings {
+    /// `companion_size` (`COMPANION_SIZE_RANGE`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u8>,
+    /// `companion_see_through`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub see_through: Option<bool>,
+    /// `companion_opacity` (`COMPANION_OPACITY_RANGE`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<u8>,
+    /// `companion_activity` (`COMPANION_ACTIVITY_RANGE`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<u8>,
+    /// `companion_travel` (`COMPANION_TRAVEL_RANGE`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub travel: Option<u8>,
+    /// `companion_hop`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hop: Option<bool>,
+    /// `companion_play`: she plays with the pointer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub play: Option<bool>,
+    /// `companion_nap_minutes` (`COMPANION_NAP_RANGE`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nap_minutes: Option<u8>,
+    /// `companion_talk`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub talk: Option<bool>,
+    /// `companion_chattiness` (`COMPANION_CHATTINESS_RANGE`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chattiness: Option<u8>,
+    /// `companion_social`: she plays with the others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub social: Option<bool>,
+    /// `companion_play_amount` (`COMPANION_PLAY_AMOUNT_RANGE`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub play_amount: Option<u8>,
+}
+
+impl CompanionCharacterSettings {
+    /// One character's entry as saved: from a map, each field of the right
+    /// type (a number is rounded and brought into its range); `None` for
+    /// anything but a map.
+    fn from_value(value: &serde_json::Value) -> Option<Self> {
+        let entry = value.as_object()?;
+        let flag = |key: &str| entry.get(key).and_then(serde_json::Value::as_bool);
+        let number = |key: &str| {
+            let number = entry.get(key)?.as_f64()?;
+            // Saturates: below 0 is 0, above 255 is 255, before the ranges.
+            number
+                .is_finite()
+                .then(|| number.round().clamp(0.0, 255.0) as u8)
+        };
+        Some(
+            Self {
+                size: number("size"),
+                see_through: flag("seeThrough"),
+                opacity: number("opacity"),
+                activity: number("activity"),
+                travel: number("travel"),
+                hop: flag("hop"),
+                play: flag("play"),
+                nap_minutes: number("napMinutes"),
+                talk: flag("talk"),
+                chattiness: number("chattiness"),
+                social: flag("social"),
+                play_amount: number("playAmount"),
+            }
+            .sanitized(),
+        )
+    }
+
+    /// Nothing of her own: she follows every global.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Each number set brought into the range of the global it overrides.
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        let within = |value: Option<u8>, (low, high): (u8, u8)| value.map(|v| v.clamp(low, high));
+        Self {
+            size: within(self.size, COMPANION_SIZE_RANGE),
+            opacity: within(self.opacity, COMPANION_OPACITY_RANGE),
+            activity: within(self.activity, COMPANION_ACTIVITY_RANGE),
+            travel: within(self.travel, COMPANION_TRAVEL_RANGE),
+            nap_minutes: within(self.nap_minutes, COMPANION_NAP_RANGE),
+            chattiness: within(self.chattiness, COMPANION_CHATTINESS_RANGE),
+            play_amount: within(self.play_amount, COMPANION_PLAY_AMOUNT_RANGE),
+            ..self
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CompanionCharacterSettings {
+    /// Never fails on a value: anything but a map reads as nothing of her own.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self::from_value(&value).unwrap_or_default())
+    }
+}
+
+/// A character's settings as she lives them: her own
+/// (`CompanionCharacterSettings`) where she has them, else the globals
+/// (`Config::companion_settings_for`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompanionCharacterResolved {
+    pub size: u8,
+    pub see_through: bool,
+    pub opacity: u8,
+    pub activity: u8,
+    pub travel: u8,
+    pub hop: bool,
+    pub play: bool,
+    pub nap_minutes: u8,
+    pub talk: bool,
+    pub chattiness: u8,
+    pub social: bool,
+    pub play_amount: u8,
+}
+
+/// Reads `companionCharacterSettings` without failing the whole file: from
+/// a map, the entries that are maps themselves, each read leniently
+/// (`CompanionCharacterSettings`); anything but a map (`null`, text, a list,
+/// a number) reads as no one's own settings.
+pub(crate) fn lenient_character_settings<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, CompanionCharacterSettings>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let serde_json::Value::Object(saved) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(saved
+        .into_iter()
+        .filter_map(|(id, entry)| Some((id, CompanionCharacterSettings::from_value(&entry)?)))
+        .collect())
+}
+
+/// The characters' own settings worth keeping: for valid ids
+/// (`companion_id`), each within its ranges and with something set, at most
+/// `COMPANION_CHARACTER_SETTINGS_MAX`. The ids come in order, so the built-in
+/// characters are kept before the user's.
+#[must_use]
+pub fn companion_character_settings(
+    saved: BTreeMap<String, CompanionCharacterSettings>,
+) -> BTreeMap<String, CompanionCharacterSettings> {
+    saved
+        .into_iter()
+        .filter(|(id, _)| companion_id(id))
+        .map(|(id, own)| (id, own.sanitized()))
+        .filter(|(_, own)| !own.is_empty())
+        .take(COMPANION_CHARACTER_SETTINGS_MAX)
         .collect()
 }
 
@@ -920,6 +1093,368 @@ mod tests {
             crate::update_preferences(&path, patch.as_object().cloned().unwrap_or_default())?;
         assert_eq!(saved.companion_personality("cutegirl"), "spunky");
         assert_eq!(saved.companion_personality("chloe"), "tough");
+        let _ = std::fs::remove_dir_all(&folder);
+        Ok(())
+    }
+
+    fn own(json: serde_json::Value) -> Result<CompanionCharacterSettings, serde_json::Error> {
+        serde_json::from_value(json)
+    }
+
+    #[test]
+    fn each_character_should_start_with_the_globals() {
+        let config = Config::default();
+        assert!(config.companion_character_settings.is_empty());
+        for id in BUILT_IN_COMPANIONS.into_iter().chain(["user-a", "nope"]) {
+            assert_eq!(
+                config.companion_settings_for(id),
+                CompanionCharacterResolved {
+                    size: COMPANION_SIZE_DEFAULT,
+                    see_through: false,
+                    opacity: COMPANION_OPACITY_DEFAULT,
+                    activity: COMPANION_ACTIVITY_DEFAULT,
+                    travel: COMPANION_TRAVEL_DEFAULT,
+                    hop: true,
+                    play: true,
+                    nap_minutes: COMPANION_NAP_DEFAULT,
+                    talk: true,
+                    chattiness: COMPANION_CHATTINESS_DEFAULT,
+                    social: true,
+                    play_amount: COMPANION_PLAY_AMOUNT_DEFAULT,
+                },
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn her_own_settings_should_win_over_the_globals_and_the_rest_follow_them()
+    -> Result<(), serde_json::Error> {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "companions": true,
+                "companionSize": 40, "companionPlay": true, "companionSocial": true,
+                "companionTalk": false, "companionPlayAmount": 70,
+                "companionCharacterSettings": {
+                    "kuro": { "play": false, "size": 20 },
+                    "plu": { "social": false, "talk": true, "playAmount": 10,
+                             "seeThrough": true, "opacity": 35, "activity": 90,
+                             "travel": 0, "hop": false, "napMinutes": 0,
+                             "chattiness": 100 }
+                }
+            }"#,
+        )?;
+        let config = config.sanitized();
+        let kuro = config.companion_settings_for("kuro");
+        assert!(!kuro.play);
+        assert_eq!(kuro.size, 20);
+        // The rest: the globals.
+        assert!(kuro.social && !kuro.talk);
+        assert_eq!(kuro.play_amount, 70);
+        let plu = config.companion_settings_for("plu");
+        assert_eq!(
+            plu,
+            CompanionCharacterResolved {
+                size: 40,
+                see_through: true,
+                opacity: 35,
+                activity: 90,
+                travel: 0,
+                hop: false,
+                play: true,
+                nap_minutes: 0,
+                talk: true,
+                chattiness: 100,
+                social: false,
+                play_amount: 10,
+            }
+        );
+        // Anyone else: all the globals.
+        let chloe = config.companion_settings_for("chloe");
+        assert_eq!((chloe.size, chloe.play, chloe.social), (40, true, true));
+        // A global changed later reaches whoever follows it, not her own.
+        let changed = Config {
+            companion_size: 55,
+            companion_social: false,
+            ..config
+        };
+        assert_eq!(changed.companion_settings_for("kuro").size, 20);
+        assert!(!changed.companion_settings_for("kuro").social);
+        assert_eq!(changed.companion_settings_for("chloe").size, 55);
+        Ok(())
+    }
+
+    #[test]
+    fn character_settings_should_round_trip_with_only_what_is_set() -> Result<(), serde_json::Error>
+    {
+        let empty = serde_json::to_value(Config::default())?;
+        assert_eq!(empty["companionCharacterSettings"], serde_json::json!({}));
+        let mut config = Config::default();
+        config.companion_character_settings.insert(
+            "cutegirl".to_owned(),
+            CompanionCharacterSettings {
+                play: Some(false),
+                size: Some(50),
+                ..CompanionCharacterSettings::default()
+            },
+        );
+        config.companion_character_settings.insert(
+            "user-my-model".to_owned(),
+            CompanionCharacterSettings {
+                see_through: Some(true),
+                opacity: Some(20),
+                activity: Some(0),
+                travel: Some(100),
+                hop: Some(true),
+                nap_minutes: Some(60),
+                talk: Some(false),
+                chattiness: Some(1),
+                social: Some(false),
+                play_amount: Some(99),
+                ..CompanionCharacterSettings::default()
+            },
+        );
+        let json = serde_json::to_value(&config)?;
+        assert_eq!(
+            json["companionCharacterSettings"],
+            serde_json::json!({
+                "cutegirl": { "size": 50, "play": false },
+                "user-my-model": {
+                    "seeThrough": true, "opacity": 20, "activity": 0, "travel": 100,
+                    "hop": true, "napMinutes": 60, "talk": false, "chattiness": 1,
+                    "social": false, "playAmount": 99,
+                },
+            })
+        );
+        assert!(json.get("companion_character_settings").is_none());
+        let text = serde_json::to_string(&json["companionCharacterSettings"])?;
+        assert!(!text.contains("null"), "{text}");
+        let back: Config = serde_json::from_value(json)?;
+        assert_eq!(back.sanitized(), config);
+        Ok(())
+    }
+
+    #[test]
+    fn a_hand_edited_character_setting_should_drop_only_itself() -> Result<(), serde_json::Error> {
+        // Wrong types drop the field; the rest of the entry is kept.
+        assert_eq!(
+            own(serde_json::json!({
+                "play": "yes", "social": 0, "hop": null, "talk": true,
+                "size": "40", "opacity": [50], "activity": { "x": 1 }, "travel": false,
+                "napMinutes": 10, "unknown": 3,
+            }))?,
+            CompanionCharacterSettings {
+                talk: Some(true),
+                nap_minutes: Some(10),
+                ..CompanionCharacterSettings::default()
+            }
+        );
+        // Anything but a map is nothing of her own.
+        for wrong in [
+            serde_json::json!(null),
+            serde_json::json!("x"),
+            serde_json::json!([1]),
+            serde_json::json!(4),
+        ] {
+            assert!(own(wrong.clone())?.is_empty(), "{wrong}");
+        }
+        let mixed: Config = serde_json::from_str(
+            r#"{"companions":true,"companionHop":false,"companionActivity":80,
+                "companionCharacterSettings":{"chloe":3,"plu":{"play":false},"kuro":null,
+                "cutegirl":["x"],"user-a":"tough","user-b":{"size":"big"},
+                "user-c":{"talk":false},"nope":{"play":false},"user-":{"play":false},
+                "donny":{"play":false}}}"#,
+        )?;
+        let mixed = mixed.sanitized();
+        assert_eq!(
+            mixed
+                .companion_character_settings
+                .keys()
+                .collect::<Vec<_>>(),
+            ["plu", "user-c"],
+            "bad entries, bad ids and empty entries are dropped"
+        );
+        assert!(!mixed.companion_settings_for("plu").play);
+        assert!(!mixed.companion_settings_for("user-c").talk);
+        assert!(mixed.companions && !mixed.companion_hop, "the rest is kept");
+        assert_eq!(mixed.companion_activity, 80);
+        // Anything but a map reads as nobody's own settings.
+        for wrong in [r#""x""#, r#"["plu"]"#, "null", "7", "true"] {
+            let text = format!(
+                r#"{{"companions":true,"companionChattiness":90,"companionCharacterSettings":{wrong}}}"#
+            );
+            let config: Config = serde_json::from_str(&text)?;
+            assert!(config.companion_character_settings.is_empty(), "{wrong}");
+            assert!(config.companions, "{wrong}");
+            assert_eq!(config.companion_chattiness, 90, "{wrong}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn character_numbers_should_be_brought_into_the_globals_ranges() -> Result<(), serde_json::Error>
+    {
+        let low = own(serde_json::json!({
+            "size": 0, "opacity": -5, "activity": -1, "travel": -1e9,
+            "napMinutes": -3, "chattiness": -0.4, "playAmount": -100,
+        }))?;
+        assert_eq!(
+            low,
+            CompanionCharacterSettings {
+                size: Some(COMPANION_SIZE_RANGE.0),
+                opacity: Some(COMPANION_OPACITY_RANGE.0),
+                activity: Some(0),
+                travel: Some(0),
+                nap_minutes: Some(0),
+                chattiness: Some(0),
+                play_amount: Some(0),
+                ..CompanionCharacterSettings::default()
+            }
+        );
+        let high = own(serde_json::json!({
+            "size": 61, "opacity": 100, "activity": 101, "travel": 1e9,
+            "napMinutes": 300, "chattiness": 255, "playAmount": 4096,
+        }))?;
+        assert_eq!(
+            high,
+            CompanionCharacterSettings {
+                size: Some(COMPANION_SIZE_RANGE.1),
+                opacity: Some(COMPANION_OPACITY_RANGE.1),
+                activity: Some(100),
+                travel: Some(100),
+                nap_minutes: Some(COMPANION_NAP_RANGE.1),
+                chattiness: Some(100),
+                play_amount: Some(100),
+                ..CompanionCharacterSettings::default()
+            }
+        );
+        // A fraction is rounded.
+        assert_eq!(own(serde_json::json!({ "size": 40.6 }))?.size, Some(41));
+        assert_eq!(
+            own(serde_json::json!({ "opacity": 59.4 }))?.opacity,
+            Some(59)
+        );
+        // Set in code out of range: the sanitizer and the resolver clamp it too.
+        let mut config = Config::default();
+        config.companion_character_settings.insert(
+            "plu".to_owned(),
+            CompanionCharacterSettings {
+                size: Some(200),
+                opacity: Some(5),
+                ..CompanionCharacterSettings::default()
+            },
+        );
+        let resolved = config.companion_settings_for("plu");
+        assert_eq!(
+            (resolved.size, resolved.opacity),
+            (COMPANION_SIZE_RANGE.1, COMPANION_OPACITY_RANGE.0)
+        );
+        let config = config.sanitized();
+        assert_eq!(
+            config.companion_character_settings.get("plu").copied(),
+            Some(CompanionCharacterSettings {
+                size: Some(COMPANION_SIZE_RANGE.1),
+                opacity: Some(COMPANION_OPACITY_RANGE.0),
+                ..CompanionCharacterSettings::default()
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn at_most_32_characters_should_keep_their_own_settings() {
+        let quiet = CompanionCharacterSettings {
+            talk: Some(false),
+            ..CompanionCharacterSettings::default()
+        };
+        let mut many: BTreeMap<String, CompanionCharacterSettings> =
+            (0..100).map(|n| (format!("user-m{n:03}"), quiet)).collect();
+        many.insert("plu".to_owned(), quiet);
+        many.insert("kuro".to_owned(), CompanionCharacterSettings::default());
+        let kept = companion_character_settings(many);
+        assert_eq!(kept.len(), COMPANION_CHARACTER_SETTINGS_MAX);
+        assert_eq!(COMPANION_CHARACTER_SETTINGS_MAX, 32);
+        // The built-in ones first; an empty entry is no entry.
+        assert!(kept.contains_key("plu"));
+        assert!(!kept.contains_key("kuro"));
+        assert!(kept.contains_key("user-m000") && !kept.contains_key("user-m099"));
+    }
+
+    #[test]
+    fn character_settings_from_settings_and_the_menu_should_be_saved_clean()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = std::env::temp_dir().join(format!(
+            "muelle-test-{}-character-settings",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join("config.json");
+        // A file from 0.1.62, before characters had their own settings.
+        std::fs::write(
+            &path,
+            r#"{"companions":true,"companionHop":false,"companionSize":45,"companionPersonalities":{"plu":"shy"}}"#,
+        )?;
+        let older = crate::load(&path)?.ok_or("the file was written")?;
+        assert!(older.companion_character_settings.is_empty());
+        assert_eq!(older.companion_settings_for("plu").size, 45);
+        // As Settings sends it: the whole map, in one patch.
+        let patch = serde_json::json!({
+            "companionCharacterSettings": {
+                "kuro": { "play": false },
+                "plu": { "size": 90, "social": false, "talk": "no" },
+                "chloe": {},
+                "nope": { "play": false },
+            },
+        });
+        let saved =
+            crate::update_preferences(&path, patch.as_object().cloned().unwrap_or_default())?;
+        assert_eq!(
+            saved
+                .companion_character_settings
+                .keys()
+                .collect::<Vec<_>>(),
+            ["kuro", "plu"]
+        );
+        let plu = saved.companion_settings_for("plu");
+        assert_eq!(plu.size, COMPANION_SIZE_RANGE.1);
+        assert!(!plu.social && plu.talk);
+        assert!(!saved.companion_settings_for("kuro").play);
+        assert!(saved.companions && !saved.companion_hop, "the rest is kept");
+        assert_eq!(saved.companion_personality("plu"), "shy");
+        let again = crate::load(&path)?.ok_or("the file was written")?;
+        assert_eq!(again, saved);
+        let text = std::fs::read_to_string(&path)?;
+        assert!(
+            text.contains(r#""companionCharacterSettings": {"#),
+            "{text}"
+        );
+        assert!(!text.contains(r#""playAmount""#), "{text}");
+        // As her menu does it: one character's `play`, read, changed, saved.
+        let saved = crate::update(&path, |saved| {
+            let mut config = saved.unwrap_or_default();
+            let play = !config.companion_settings_for("cutegirl").play;
+            config
+                .companion_character_settings
+                .entry("cutegirl".to_owned())
+                .or_default()
+                .play = Some(play);
+            Ok(config)
+        })?;
+        assert!(!saved.companion_settings_for("cutegirl").play);
+        assert!(
+            !saved.companion_settings_for("kuro").play,
+            "the others kept"
+        );
+        assert_eq!(saved.companion_settings_for("plu").size, 60);
+        assert!(saved.companion_settings_for("chloe").play);
+        // A wrong shape from Settings clears them only.
+        let patch = serde_json::json!({ "companionCharacterSettings": "x" });
+        let saved =
+            crate::update_preferences(&path, patch.as_object().cloned().unwrap_or_default())?;
+        assert!(saved.companion_character_settings.is_empty());
+        assert_eq!(saved.companion_size, 45);
+        assert!(!path.with_extension("json.corrupt").exists());
         let _ = std::fs::remove_dir_all(&folder);
         Ok(())
     }

@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { DEFAULT_SETTINGS } from "./desktop";
+import { personalitiesFrom } from "./personality";
 import type {
   Alarm,
   Command,
@@ -114,6 +115,7 @@ export function settingsFrom(sent: Partial<CompanionSettings> | null | undefined
     social: flag(s.social, d.social),
     playAmount: within(s.playAmount, d.playAmount, 0, 1),
     avoidTyping: flag(s.avoidTyping, d.avoidTyping),
+    personalities: personalitiesFrom(s.personalities),
   };
 }
 

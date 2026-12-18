@@ -21,15 +21,21 @@ interface RowProps {
   hint?: string;
   icon?: ReactNode;
   stacked?: boolean;
+  /** A small dot after the label, saying why it is there (a setting of
+   * one character's own). */
+  marked?: string;
   children: ReactNode;
 }
 
-export function Row({ label, hint, icon, stacked, children }: RowProps) {
+export function Row({ label, hint, icon, stacked, marked, children }: RowProps) {
   return (
     <div className={stacked ? "row row-stacked" : "row"}>
       {icon ? <span className="row-icon">{icon}</span> : null}
       <div className="row-text">
-        <span className="row-label">{label}</span>
+        <span className="row-label">
+          {label}
+          {marked ? <span className="row-mark" role="img" aria-label={marked} title={marked} /> : null}
+        </span>
         {hint ? <span className="row-hint">{hint}</span> : null}
       </div>
       <div className="row-control">{children}</div>

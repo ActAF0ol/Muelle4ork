@@ -10,11 +10,17 @@
 
 import type { HandItem, Meal, MealTable, Point } from "../types";
 import {
+  CUP_HOLD,
+  CUPS,
+  DISH,
   FOOD_DONE,
   KURO_SHARE,
   MEAL_BITES,
+  RIM,
   SETTING,
   TREAT_WIDTH,
+  UTENSIL,
+  UTENSIL_BITE,
   cssGrid,
   drinkLeft,
   foodEaten,
@@ -111,10 +117,6 @@ const TAU = Math.PI * 2;
 const PI = Math.PI;
 /** Far enough to cover anything drawn: clip rectangles reach this far. */
 const BIG = 1e6;
-/** Dishes, cups and cutlery, a little larger than life (and the same in her hand): shares of her height times this. */
-const DISH = 1.22;
-/** A fork or spoon, a share of DISH: the same size lying on the table as in her hand. */
-const UTENSIL = 0.86;
 
 const pos = (v: number): number => (v > 0 ? v : 0);
 const clamp01 = (v: number): number => (v > 0 ? (v < 1 ? v : 1) : 0);
@@ -1284,29 +1286,7 @@ function drawDish(ctx: Ctx, dish: Dish, x: number, y: number, u: number, lw: num
 
 // --- Cups ------------------------------------------------------------------------
 
-/** A cup's shape, as shares of her height: top and bottom radii, height, handle. */
-interface CupShape {
-  rt: number;
-  rb: number;
-  h: number;
-  /** How round its sides bulge (0 straight). */
-  belly: number;
-  /** The handle ring: its centre from the cup's axis, its height above the base, radii and thickness. */
-  hx: number;
-  hy: number;
-  hrx: number;
-  hry: number;
-  ht: number;
-  /** Its saucer's radius (0 none). */
-  saucer: number;
-}
-const CUPS: Record<CupKind, CupShape> = {
-  cup: { rt: 0.026, rb: 0.018, h: 0.04, belly: 0.25, hx: 0.031, hy: 0.022, hrx: 0.009, hry: 0.011, ht: 0.0048, saucer: 0.048 },
-  teacup: { rt: 0.032, rb: 0.016, h: 0.029, belly: 0.75, hx: 0.034, hy: 0.017, hrx: 0.0075, hry: 0.0085, ht: 0.0038, saucer: 0.052 },
-  mug: { rt: 0.024, rb: 0.023, h: 0.05, belly: 0, hx: 0.031, hy: 0.025, hrx: 0.0115, hry: 0.0145, ht: 0.0058, saucer: 0 },
-};
-/** How flat the ellipses of a rim, a base or a saucer look (seen a little from above). */
-const RIM = 0.34;
+// (Their shapes, CUPS, are in geometry.ts: a woman's pose reads them too.)
 
 function drawSaucer(ctx: Ctx, kind: CupKind, x: number, y: number, k: number, lw: number): void {
   const s = CUPS[kind].saucer * k;
@@ -2068,6 +2048,38 @@ export function drawHeldItem(ctx: CanvasRenderingContext2D, held: HeldItem, now:
   // A fork or spoon the size it lay on the table (chopsticks are longer, as there).
   if (isUtensil(item)) drawUtensil(ctx, item, k * DISH * (item === "chopsticks" ? 1 : UTENSIL), lw, fill > 0.5 ? biteOf(meal, item, held.start) : null);
   ctx.restore();
+}
+
+/**
+ * Where on a held item her lips go, from her hand (Body.hands()), CSS
+ * pixels, as drawHeldItem draws it at `angle` for a woman `size` tall: a
+ * cup's rim where her lower lip meets it (on the side toward her face, which
+ * is turned `turn` toward screen right: the sine of it), the bite on a fork,
+ * spoon or chopsticks. Null for Kuro's treat or odd input. Written into `out`.
+ */
+export function heldLips(item: HandItem, size: number, angle: number, turn: number, out: Point): Point | null {
+  if (!(size > 0) || !fin(size)) return null;
+  const a = fin(angle) ? angle : 0;
+  // drawHeldItem's turn: mirrored when it points left, then rotated.
+  const flip = Math.cos(a) < 0;
+  const rot = flip ? PI - a : a;
+  let x: number;
+  let y: number;
+  if (isCup(item)) {
+    const c = CUP_HOLD[item];
+    const t = fin(turn) ? Math.max(-1, Math.min(1, turn)) : 0;
+    // On the rim's far edge, round toward her face as she turns.
+    x = (c.lipX - c.depth * (flip ? -t : t)) * size;
+    y = (c.lipY + c.rim * (1 - Math.sqrt(1 - t * t))) * size;
+  } else if (item === "fork" || item === "spoon" || item === "chopsticks") {
+    x = UTENSIL_BITE[item][0] * size;
+    y = UTENSIL_BITE[item][1] * size;
+  } else return null;
+  const c = Math.cos(rot);
+  const sn = Math.sin(rot);
+  out.x = (flip ? -1 : 1) * (c * x - sn * y);
+  out.y = sn * x + c * y;
+  return out;
 }
 
 const NO_ITEMS: readonly HeldItem[] = [];

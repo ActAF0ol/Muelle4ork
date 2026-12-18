@@ -48,6 +48,7 @@ import {
   openRepository,
   pickClockTarget,
   pickFolder,
+  rebaseCharacterSettings,
   saveConfig,
   setAutostart,
 } from "./config";
@@ -118,6 +119,11 @@ export function App() {
   /** "Later" hides the banner until Settings is opened again. */
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const pending = useRef<Partial<Config> | null>(null);
+  // The settings as shown, for a read from disk that finishes later.
+  const shownConfig = useRef<Config | null>(null);
+  shownConfig.current = config;
+  // The changes made while each read from disk is under way.
+  const changesDuringRead = useRef(new Set<Partial<Config>>());
   const pendingMascotPreview = useRef(false);
   const writes = useRef(Promise.resolve(true));
   const timer = useRef<number | undefined>(undefined);
@@ -151,6 +157,23 @@ export function App() {
     return writes.current;
   }, []);
 
+  // Shows the change at once and saves the latest value shortly after, so a
+  // slider drag does not write the file on every pixel.
+  const update = useCallback((patch: Partial<Config>, previewMascot = false) => {
+    setConfig((current) => {
+      if (!current) return current;
+      const next = { ...current, ...patch };
+      if (next.magnifiedSize < next.iconSize) next.magnifiedSize = next.iconSize;
+      return next;
+    });
+    pending.current = { ...pending.current, ...patch };
+    for (const meanwhile of changesDuringRead.current) Object.assign(meanwhile, patch);
+    if ("mascotCharacter" in patch) pendingMascotPreview.current = previewMascot;
+    if (timer.current === undefined) {
+      timer.current = window.setTimeout(() => void flushSettings(), SAVE_INTERVAL_MS);
+    }
+  }, [flushSettings]);
+
   useEffect(() => {
     let alive = true;
     let focusRead = 0;
@@ -159,17 +182,40 @@ export function App() {
         .then((values) => { if (alive) setWindowsPreferences(values); })
         .catch(logError("Windows preferences"));
     };
-    const refreshOnFocus = async () => {
+    // A dock menu may have hidden an item, a companion's menu changed her
+    // own "Play with the pointer": what is on disk now is read back in.
+    const refreshConfig = async () => {
       const read = ++focusRead;
-      readWindowsPreferences();
       const queued = flushSettings();
       if (!await queued || !alive || pending.current || writes.current !== queued) return;
-      const loaded = await loadConfig();
-      // A dock menu may have hidden an item. Never replace a newer local edit
-      // or a newer focus read with an older snapshot from the native bridge.
-      if (alive && read === focusRead && !pending.current && writes.current === queued) {
-        setConfig(loaded);
+      const before = shownConfig.current;
+      const meanwhile: Partial<Config> = {};
+      changesDuringRead.current.add(meanwhile);
+      let loaded: Config;
+      try {
+        loaded = await loadConfig();
+      } finally {
+        changesDuringRead.current.delete(meanwhile);
       }
+      // Never replace a newer focus read with an older snapshot.
+      if (!alive || read !== focusRead) return;
+      // A change made here while reading stays on top of what was read.
+      const merged: Partial<Config> = { ...loaded, ...meanwhile };
+      let rewrite = false;
+      if (meanwhile.companionCharacterSettings) {
+        // Made from what Settings showed: redone on what is on disk now, so
+        // what a companion's menu changed meanwhile stays, and saved again.
+        const rebased = rebaseCharacterSettings(before?.companionCharacterSettings,
+          meanwhile.companionCharacterSettings, loaded.companionCharacterSettings);
+        rewrite = JSON.stringify(rebased) !== JSON.stringify(meanwhile.companionCharacterSettings);
+        merged.companionCharacterSettings = rebased;
+      }
+      setConfig((current) => current && { ...current, ...merged });
+      if (rewrite) update({ companionCharacterSettings: merged.companionCharacterSettings });
+    };
+    const refreshOnFocus = async () => {
+      readWindowsPreferences();
+      await refreshConfig();
     };
     const refreshWallpaper = () => {
       const read = ++wallpaperRevision.current;
@@ -201,8 +247,11 @@ export function App() {
     initialSection()
       .then((wanted) => { if (alive && isOpenable(wanted)) setSection(wanted); })
       .catch(() => { });
+    // Shown again (a companion's menu opens Settings at their page): what
+    // changed meanwhile is read in.
     const shown = listen<string>("show-section", ({ payload }) => {
       if (alive && isOpenable(payload)) setSection(payload);
+      if (alive) void refreshConfig().catch(logError("refresh on show"));
     });
     getVersion()
       .then((current) => alive && setVersion(current))
@@ -259,7 +308,7 @@ export function App() {
       navigation.then((unlisten) => unlisten()).catch(() => { });
       close.then((unlisten) => unlisten()).catch(() => { });
     };
-  }, [flushSettings]);
+  }, [flushSettings, update]);
 
   useEffect(() => {
     if (config && section === "dock" && weatherTarget) {
@@ -281,21 +330,6 @@ export function App() {
     }
   }, [!!config, section, cameraTarget]);
 
-  // Shows the change at once and saves the latest value shortly after, so a
-  // slider drag does not write the file on every pixel.
-  const update = useCallback((patch: Partial<Config>, previewMascot = false) => {
-    setConfig((current) => {
-      if (!current) return current;
-      const next = { ...current, ...patch };
-      if (next.magnifiedSize < next.iconSize) next.magnifiedSize = next.iconSize;
-      return next;
-    });
-    pending.current = { ...pending.current, ...patch };
-    if ("mascotCharacter" in patch) pendingMascotPreview.current = previewMascot;
-    if (timer.current === undefined) {
-      timer.current = window.setTimeout(() => void flushSettings(), SAVE_INTERVAL_MS);
-    }
-  }, [flushSettings]);
 
   const changeAutostart = useCallback((enabled: boolean) => {
     setAutostartState(enabled);

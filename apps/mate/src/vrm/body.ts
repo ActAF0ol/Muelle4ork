@@ -16,6 +16,7 @@ import {
   addRotation, ARM_AIM, ARM_ROTATE, BONE_INDEX, FACE, POSE_BONES, PoseTarget, targetPose,
   type Anchor, type ArmGoal, type BoneName, type FaceName, type Proportions,
 } from "./poses";
+import { thumbFor, twoBone, wristFor } from "./reach";
 
 const FINGERS = ["Index", "Middle", "Ring", "Little"] as const;
 const SEGMENTS = ["Proximal", "Intermediate", "Distal"] as const;
@@ -82,6 +83,8 @@ interface Measure {
   shin: number;
   upperArm: number;
   lowerArm: number;
+  /** Wrist to the middle finger's knuckle (the palm's length), in metres. */
+  palm: number;
   /** Head bone to the top of the head, in metres. */
   head: number;
   /** Hip joints beside and below the hips bone, in metres. */
@@ -188,7 +191,16 @@ const S = {
   hw: new THREE.Quaternion(),
   hm: new THREE.Matrix4(),
   hr: new THREE.Matrix4(),
+  // A palm meeting another's.
+  tp: { x: 0, y: 0 },
+  tv: new THREE.Vector3(),
 };
+/** Scratch for reach.ts: the arm's two directions, and the wrist, palm and fingers for a touch. */
+const LIMB = new Float64Array(6);
+const PALM = new Float64Array(12);
+/** The palm's middle: this share of the way from the wrist to the middle knuckle, and this far (heights) in front of the bones. */
+const PALM_ALONG = 0.75;
+const PALM_OUT = 0.016;
 const REST_X = new THREE.Vector3(1, 0, 0);
 /** Floor height that never touches anything. */
 /** How much harder hair and clothes feel the window's moves than they are. */
@@ -198,9 +210,9 @@ const UP = new THREE.Vector3(0, 1, 0);
 const AXIS_X = new THREE.Vector3(1, 0, 0);
 const AXIS_Y = new THREE.Vector3(0, 1, 0);
 const TAU = Math.PI * 2;
-/** Her mouth below (here a hair above) and in front of the head bone, in heights. */
-const MOUTH_DROP = -0.003;
-const MOUTH_OUT = 0.05;
+/** Her lower lip below and in front of the head bone, in heights, for a face without an open-mouth shape to measure it from. */
+const MOUTH_DROP = 0.001;
+const MOUTH_OUT = 0.058;
 
 export class VrmBody implements Body {
   readonly kind = "vrm" as const;
@@ -273,11 +285,20 @@ export class VrmBody implements Body {
   private readonly headPoint = { x: 0, y: 0, r: 10 };
   /** Meals (0.1.62): each hand's bones for where it grips and how a held thing leans, and what she holds. */
   private readonly gripBones: ({ hand: THREE.Object3D; index: THREE.Object3D; middle: THREE.Object3D; little: THREE.Object3D } | null)[];
+  /**
+   * Per arm (0.1.63): how far each bone's rest direction (elbow from shoulder,
+   * wrist from elbow) is off the bone's own x axis, which `hinge` lines up
+   * with the reach, as [upper, upper⁻¹, lower⁻¹] (VRM 1.0 terms). A few degrees
+   * on some models: enough for a palm that must land on a point to miss it.
+   */
+  private readonly armRest: THREE.Quaternion[][];
   private item: HandItem | null = null;
   /** Which way (1 screen right, -1 left) a held cup stands from each hand's grip, kept until the palm clearly turns. */
   private readonly cupSide = [-1, 1];
   private drawn = false;
-  private readonly handsOut = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 }, leftAngle: 0, rightAngle: 0, mouth: { x: 0, y: 0 } };
+  /** Her lower lip in the head bone's own frame (metres), measured at load (measureLip). */
+  private readonly lip = new THREE.Vector3();
+  private readonly handsOut = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 }, leftAngle: 0, rightAngle: 0, mouth: { x: 0, y: 0 }, turn: 0 };
 
   /** Camera offset from the anchored feature: goal + settle, where `settle`
    *  eases to zero after a change of anchor kind. */
@@ -343,6 +364,18 @@ export class VrmBody implements Body {
       return hand && index && middle && little ? { hand, index, middle, little } : null;
     });
     this.current = POSE_BONES.map(() => new THREE.Quaternion());
+    this.armRest = ARM_BONES.map((bones, side) => {
+      const s = side === 0 ? 1 : -1;
+      const rest = (node: THREE.Object3D | null) => {
+        const q = new THREE.Quaternion();
+        const v = node?.position.clone() ?? new THREE.Vector3();
+        if (this.flip) v.set(-v.x, v.y, -v.z);
+        if (v.lengthSq() > 1e-12) q.setFromUnitVectors(new THREE.Vector3(s, 0, 0), v.normalize());
+        return q;
+      };
+      const upper = rest(this.nodes[bones[1]]);
+      return [upper, upper.clone().invert(), rest(this.nodes[bones[2]]).invert()];
+    });
     const sides = [["left", 0], ["right", 1]] as const;
     for (const [side, s] of sides) {
       FINGERS.forEach((f, i) =>
@@ -389,6 +422,7 @@ export class VrmBody implements Body {
 
     this.measure = this.measureRest();
     const h = this.measure.height;
+    this.measureLip();
     this.proportions = {
       thigh: this.measure.thigh / h,
       shin: this.measure.shin / h,
@@ -398,6 +432,9 @@ export class VrmBody implements Body {
       toe: this.measure.toe / h,
       hipWidth: this.measure.hipWidth / h,
       hipDrop: this.measure.hipDrop / h,
+      // In the pose's terms (VRM 1.0: forward is +z).
+      lipDrop: -this.lip.y / h,
+      lipOut: (this.flip ? -this.lip.z : this.lip.z) / h,
     };
     this.blush = this.faceNames[FACE_INDEX.blush].length ? null : this.paintCheeks();
   }
@@ -523,10 +560,58 @@ export class VrmBody implements Body {
       shin: span("leftLowerLeg", "leftFoot", 0.23),
       upperArm: span("leftUpperArm", "leftLowerArm", 0.15),
       lowerArm: span("leftLowerArm", "leftHand", 0.14),
+      palm: span("leftHand", "leftMiddleProximal", 0.038),
       head: head !== undefined ? Math.max(0.05 * height, Math.min(box.max.y - head, skull)) : 0.15 * height,
       hipWidth: pelvis && hipAt ? Math.abs(hipAt.x - pelvis.x) : 0.055 * height,
       hipDrop: pelvis && hipAt ? Math.max(0, pelvis.y - hipAt.y) : 0.03 * height,
     };
+  }
+
+  /**
+   * Her lower lip, at rest, in the head bone's own frame: from the face's
+   * "aa" (open mouth) shape, the middle of what moves down most as the mouth
+   * opens (the lower lip), at the front of it. Without that shape, a point a
+   * little below and in front of the head bone. Once, at load.
+   */
+  private measureLip(): void {
+    const h = this.measure.height;
+    const f = this.flip ? -1 : 1;
+    this.lip.set(0, -MOUTH_DROP * h, f * MOUTH_OUT * h);
+    const head = this.nodes[I.head];
+    const aa = this.vrm.expressionManager?.expressions.find((e) => e.expressionName.toLowerCase() === "aa");
+    if (!head || !aa) return;
+    const shapes: { mesh: THREE.Mesh; move: THREE.BufferAttribute | THREE.InterleavedBufferAttribute }[] = [];
+    let most = 0;
+    for (const bind of aa.binds) {
+      const { primitives, index } = bind as { primitives?: THREE.Mesh[]; index?: number };
+      if (!primitives || index === undefined) continue;
+      for (const mesh of primitives) {
+        const move = mesh.geometry?.morphAttributes.position?.[index];
+        if (!move) continue;
+        shapes.push({ mesh, move });
+        for (let i = 0; i < move.count; i++) most = Math.max(most, -move.getY(i));
+      }
+    }
+    // Less than a millimetre in a metre and a half: no mouth shape to go by.
+    if (!(most > 0.0005 * h)) return;
+    head.updateWorldMatrix(true, false);
+    const local = S.m.copy(head.matrixWorld).invert();
+    let n = 0;
+    let x = 0;
+    let y = 0;
+    let front = -Infinity;
+    for (const { mesh, move } of shapes) {
+      mesh.updateWorldMatrix(true, false);
+      for (let i = 0; i < move.count; i++) {
+        if (-move.getY(i) < 0.5 * most) continue;
+        mesh.getVertexPosition(i, S.v).applyMatrix4(mesh.matrixWorld).applyMatrix4(local);
+        x += S.v.x;
+        y += S.v.y;
+        front = Math.max(front, f * S.v.z);
+        n++;
+      }
+    }
+    if (n) this.lip.set(x / n, y / n, f * front);
   }
 
   layout(frame: Frame, pixelRatio: number): void {
@@ -802,10 +887,28 @@ export class VrmBody implements Body {
       if (mark2) S.w.lerp(this.reachPoint(mark2, goal.offset2, goal.axes2, S.b), Math.min(1, goal.blend));
       upper.getWorldPosition(S.a);
       upper.parent.getWorldQuaternion(S.q).invert();
+      // A palm that meets another's (0.1.63): on the spot on screen both reach for.
+      if (goal.touch > 0) this.touchPoint(side, goal, S.q, S.w);
       const d = S.w.sub(S.a).applyQuaternion(S.q);
       if (this.flip) d.set(-d.x, d.y, -d.z);
       const a = this.measure.upperArm;
       const b = this.measure.lowerArm;
+      if (goal.touch > 0) {
+        // Exactly there when it can be; out of reach, straight toward it.
+        const p = goal.pole;
+        twoBone(d.x, d.y, d.z, a, b, p[0], p[1], p[2], LIMB);
+        u.fromArray(LIMB, 0);
+        l.fromArray(LIMB, 3);
+        this.hinge(side, u, l, goal.twist, S.q, S.r);
+        // The bones themselves along u and l, not their x axes.
+        const [restU, restUInv, restLInv] = this.armRest[side];
+        S.q.multiply(restUInv);
+        S.r.premultiply(restU).multiply(restLInv);
+        if (goal.hold > 0) this.holdHand(side, goal, S.q, S.r, k);
+        this.ease(upperI, S.q, k);
+        this.ease(lowerI, S.r, k);
+        return;
+      }
       const dist = Math.max(Math.abs(a - b) + 1e-3, Math.min((a + b) * 0.999, d.length()));
       d.normalize();
       const cosA = Math.max(-1, Math.min(1, (a * a + dist * dist - b * b) / (2 * a * dist)));
@@ -822,6 +925,42 @@ export class VrmBody implements Body {
     if (goal.hold > 0) this.holdHand(side, goal, S.q, S.r, k);
     this.ease(upperI, S.q, k);
     this.ease(lowerI, S.r, k);
+  }
+
+  /**
+   * A palm meeting another companion's (0.1.63): moves the wrist target
+   * `out` (world) `goal.touch` of the way to where the palm's middle lands
+   * on `goal.touchX`, `goal.touchY` (window CSS pixels), facing `goal.palm`
+   * with the fingers along `goal.palmFingers` (screen terms), and turns the
+   * hand so by as much (through `hold`). `toShoulder` takes world
+   * directions into the shoulder's frame.
+   */
+  private touchPoint(side: 0 | 1, goal: ArmGoal, toShoulder: THREE.Quaternion, out: THREE.Vector3): void {
+    const h = this.measure.height;
+    const hips = this.nodes[I.hips];
+    const z = (hips ? hips.matrixWorld.elements[14] : 0) + goal.touchZ * h;
+    S.tp.x = goal.touchX;
+    S.tp.y = goal.touchY;
+    const at = this.toWorld(S.tp, z, S.tv);
+    // Screen terms are world terms: the camera looks straight down -z.
+    const n = goal.palm;
+    const f = goal.palmFingers;
+    wristFor(at.x, at.y, at.z, n[0], n[1], n[2], f[0], f[1], f[2], PALM_ALONG * this.measure.palm, PALM_OUT * h, PALM);
+    const w = Math.min(1, goal.touch);
+    at.set(PALM[0], PALM[1], PALM[2]);
+    out.lerp(at, w);
+    // The hand: its thumb side and fingers, in the shoulder's frame (VRM 1.0 terms).
+    thumbFor(side, PALM[3], PALM[4], PALM[5], PALM[6], PALM[7], PALM[8], PALM, 9);
+    const flip = this.flip ? -1 : 1;
+    S.tv.set(PALM[9], PALM[10], PALM[11]).applyQuaternion(toShoulder);
+    goal.holdDir[0] = flip * S.tv.x;
+    goal.holdDir[1] = S.tv.y;
+    goal.holdDir[2] = flip * S.tv.z;
+    S.tv.set(PALM[6], PALM[7], PALM[8]).applyQuaternion(toShoulder);
+    goal.holdFingers[0] = flip * S.tv.x;
+    goal.holdFingers[1] = S.tv.y;
+    goal.holdFingers[2] = flip * S.tv.z;
+    goal.hold = w;
   }
 
   /**
@@ -1063,10 +1202,11 @@ export class VrmBody implements Body {
    * fork, spoon or chopsticks point out of the fist on the thumb's side; a
    * cup, held by its handle, stands up along the thumb with its body on the
    * palm's side (0 upright with the body to the right of the grip, π upright
-   * with it to the left). The object is reused frame to frame; nothing is
-   * drawn here.
+   * with it to the left). `mouth` is her lower lip (measureLip), `turn` how
+   * far her face is turned toward screen right (the sine of it: -1 … 1). The
+   * object is reused frame to frame; nothing is drawn here.
    */
-  hands(): { left: Point; right: Point; leftAngle: number; rightAngle: number; mouth: Point } | null {
+  hands(): { left: Point; right: Point; leftAngle: number; rightAngle: number; mouth: Point; turn: number } | null {
     if (!this.drawn) return null;
     const out = this.handsOut;
     const h = this.measure.height;
@@ -1111,10 +1251,9 @@ export class VrmBody implements Body {
     }
     const head = this.nodes[I.head];
     if (head) {
-      // Her mouth: about level with the head bone, in front of it (VRM 0.x rigs face the other way).
-      const f = this.flip ? -1 : 1;
-      S.v.set(0, -MOUTH_DROP * h, f * MOUTH_OUT * h).applyMatrix4(head.matrixWorld);
-      this.toScreen(S.v, out.mouth);
+      // Her lower lip, and which way her face points (VRM 0.x rigs face the other way).
+      this.toScreen(S.v.copy(this.lip).applyMatrix4(head.matrixWorld), out.mouth);
+      out.turn = S.u.set(0, 0, this.flip ? -1 : 1).transformDirection(head.matrixWorld).x;
     }
     return out;
   }
