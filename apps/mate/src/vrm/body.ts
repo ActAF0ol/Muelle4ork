@@ -11,10 +11,10 @@ import {
   VRMLoaderPlugin, VRMSpringBoneCollider, VRMSpringBoneColliderShapePlane, VRMUtils,
   type VRM, type VRMSpringBoneColliderGroup,
 } from "@pixiv/three-vrm";
-import type { Body, Frame, Gesture, Motion, Point } from "../types";
+import type { Body, Frame, Gesture, HandItem, Motion, Point } from "../types";
 import {
   addRotation, ARM_AIM, ARM_ROTATE, BONE_INDEX, FACE, POSE_BONES, PoseTarget, targetPose,
-  type Anchor, type ArmGoal, type FaceName, type Proportions,
+  type Anchor, type ArmGoal, type BoneName, type FaceName, type Proportions,
 } from "./poses";
 
 const FINGERS = ["Index", "Middle", "Ring", "Little"] as const;
@@ -180,6 +180,14 @@ const S = {
   e: new THREE.Euler(),
   m: new THREE.Matrix4(),
   goal: new THREE.Vector2(),
+  // Turning a hand to what it holds.
+  hu: new THREE.Vector3(),
+  hf: new THREE.Vector3(),
+  hn: new THREE.Vector3(),
+  hq: new THREE.Quaternion(),
+  hw: new THREE.Quaternion(),
+  hm: new THREE.Matrix4(),
+  hr: new THREE.Matrix4(),
 };
 const REST_X = new THREE.Vector3(1, 0, 0);
 /** Floor height that never touches anything. */
@@ -190,6 +198,9 @@ const UP = new THREE.Vector3(0, 1, 0);
 const AXIS_X = new THREE.Vector3(1, 0, 0);
 const AXIS_Y = new THREE.Vector3(0, 1, 0);
 const TAU = Math.PI * 2;
+/** Her mouth below (here a hair above) and in front of the head bone, in heights. */
+const MOUTH_DROP = -0.003;
+const MOUTH_OUT = 0.05;
 
 export class VrmBody implements Body {
   readonly kind = "vrm" as const;
@@ -260,6 +271,13 @@ export class VrmBody implements Body {
   private headNod = 0;
   private bodyTurn = 0;
   private readonly headPoint = { x: 0, y: 0, r: 10 };
+  /** Meals (0.1.62): each hand's bones for where it grips and how a held thing leans, and what she holds. */
+  private readonly gripBones: ({ hand: THREE.Object3D; index: THREE.Object3D; middle: THREE.Object3D; little: THREE.Object3D } | null)[];
+  private item: HandItem | null = null;
+  /** Which way (1 screen right, -1 left) a held cup stands from each hand's grip, kept until the palm clearly turns. */
+  private readonly cupSide = [-1, 1];
+  private drawn = false;
+  private readonly handsOut = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 }, leftAngle: 0, rightAngle: 0, mouth: { x: 0, y: 0 } };
 
   /** Camera offset from the anchored feature: goal + settle, where `settle`
    *  eases to zero after a change of anchor kind. */
@@ -317,6 +335,13 @@ export class VrmBody implements Body {
     vrm.humanoid?.normalizedHumanBonesRoot.traverse((o) => o.quaternion._onChange(noSync));
 
     this.nodes = POSE_BONES.map((name) => this.bone(name));
+    this.gripBones = (["left", "right"] as const).map((side) => {
+      const hand = this.bone(`${side}Hand`);
+      const index = this.bone(`${side}IndexProximal`);
+      const middle = this.bone(`${side}MiddleProximal`);
+      const little = this.bone(`${side}LittleProximal`);
+      return hand && index && middle && little ? { hand, index, middle, little } : null;
+    });
     this.current = POSE_BONES.map(() => new THREE.Quaternion());
     const sides = [["left", 0], ["right", 1]] as const;
     for (const [side, s] of sides) {
@@ -616,6 +641,8 @@ export class VrmBody implements Body {
       this.headPoint.y = this.frame.height / 2 - (S.v.y - this.camera.position.y) * this.ppm;
       this.headPoint.r = this.frame.character * 0.11;
     }
+    this.item = motion.item ?? null;
+    this.drawn = true;
   }
 
   private trackHead(target: PoseTarget, motion: Motion, dt: number): void {
@@ -640,6 +667,11 @@ export class VrmBody implements Body {
       S.v.set(S.w.x + Math.sin(this.yaw) * 2, S.w.y - 0.1, S.w.z + 2);
       this.lastLook.side = 0;
       this.lastLook.height = 0;
+    }
+    if (target.gaze > 0) {
+      // The pose looks elsewhere (away, down): the eyes go there instead.
+      S.a.set(S.w.x + Math.sin(this.yaw) * 2 + target.gazeSide * 1.6, S.w.y - 0.1 - target.gazeDown * 1.2, S.w.z + 2);
+      S.v.lerp(S.a, target.gaze);
     }
     // The eyes get there first, the head follows, the upper body turns a
     // little last; the head then turns back on the chest to stay on target.
@@ -696,8 +728,12 @@ export class VrmBody implements Body {
     const rot = target.rot;
     const freeL = target.arms[0].mode !== ARM_ROTATE;
     const freeR = target.arms[1].mode !== ARM_ROTATE;
+    // A hand turned to what it holds is set with its arm.
+    const holdL = freeL && target.arms[0].hold > 0;
+    const holdR = freeR && target.arms[1].hold > 0;
     for (let i = 0; i < POSE_BONES.length; i++) {
       if ((freeL && (i === I.leftUpperArm || i === I.leftLowerArm)) || (freeR && (i === I.rightUpperArm || i === I.rightLowerArm))) continue;
+      if ((holdL && i === I.leftHand) || (holdR && i === I.rightHand)) continue;
       if (target.has[i]) S.q.setFromEuler(S.e.set(rot[i * 3], rot[i * 3 + 1], rot[i * 3 + 2], "XYZ"));
       else S.q.identity();
       this.ease(i, S.q, i === I.hips || i >= I.leftUpperLeg ? k : kUpper);
@@ -760,12 +796,10 @@ export class VrmBody implements Body {
       // Two-bone IK toward a point near a body part, in the shoulder's frame.
       const mark = this.nodes[BONE_INDEX[goal.landmark]] ?? this.nodes[I.chest] ?? this.nodes[I.spine];
       if (!mark) return;
-      const h = this.measure.height;
-      S.v.set(goal.offset[0] * h, goal.offset[1] * h, goal.offset[2] * h);
-      if (this.flip) S.v.set(-S.v.x, S.v.y, -S.v.z);
-      mark.getWorldQuaternion(S.q);
-      S.v.applyQuaternion(S.q);
-      mark.getWorldPosition(S.w).add(S.v);
+      this.reachPoint(mark, goal.offset, goal.axes, S.w);
+      // On the way between two points (the table and her mouth).
+      const mark2 = goal.blend > 0 ? this.nodes[BONE_INDEX[goal.landmark2]] : null;
+      if (mark2) S.w.lerp(this.reachPoint(mark2, goal.offset2, goal.axes2, S.b), Math.min(1, goal.blend));
       upper.getWorldPosition(S.a);
       upper.parent.getWorldQuaternion(S.q).invert();
       const d = S.w.sub(S.a).applyQuaternion(S.q);
@@ -784,8 +818,56 @@ export class VrmBody implements Body {
       l.copy(d).multiplyScalar(dist).addScaledVector(u, -a).normalize();
     }
     this.hinge(side, u, l, goal.twist, S.q, S.r);
+    // (Before easing: it mirrors the goals in place for VRM 0.x rigs.)
+    if (goal.hold > 0) this.holdHand(side, goal, S.q, S.r, k);
     this.ease(upperI, S.q, k);
     this.ease(lowerI, S.r, k);
+  }
+
+  /**
+   * Turns a hand so what it holds points along `goal.holdDir` and its
+   * fingers about along `goal.holdFingers` (body space, VRM 1.0 terms),
+   * mixed with the wrist's own rotation by `goal.hold`, below the arm's goal
+   * rotations `upper` and `lower`.
+   */
+  private holdHand(side: 0 | 1, goal: ArmGoal, upper: THREE.Quaternion, lower: THREE.Quaternion, k: number): void {
+    const u = S.hu.fromArray(goal.holdDir);
+    if (u.lengthSq() < 1e-10) return;
+    u.normalize();
+    const f = S.hf.fromArray(goal.holdFingers);
+    f.addScaledVector(u, -f.dot(u));
+    if (f.lengthSq() < 1e-8) f.set(0, 0, 1).addScaledVector(u, -u.z);
+    if (f.lengthSq() < 1e-8) f.set(1, 0, 0).addScaledVector(u, -u.x);
+    f.normalize();
+    const n = S.hn.crossVectors(f, u);
+    // At rest the fingers point along ±x (out of each side) and the thumb
+    // side forward (+z): the rotation that takes those onto f and u.
+    const s = side === 0 ? 1 : -1;
+    S.hr.set(s, 0, 0, 0, 0, 0, 1, 0, 0, -s, 0, 0, 0, 0, 0, 1);
+    S.hm.makeBasis(f, u, n).multiply(S.hr);
+    S.hq.setFromRotationMatrix(S.hm);
+    // Below the arm: (upper · lower)⁻¹ · that.
+    S.hw.copy(upper).multiply(lower).invert();
+    S.hq.premultiply(S.hw);
+    const handI = ARM_BONES[side][2];
+    const rot = this.target.rot;
+    if (this.target.has[handI]) S.hw.setFromEuler(S.e.set(rot[handI * 3], rot[handI * 3 + 1], rot[handI * 3 + 2], "XYZ"));
+    else S.hw.identity();
+    S.hw.slerp(S.hq, Math.min(1, goal.hold));
+    this.ease(handI, S.hw, k);
+  }
+
+  /** A point `offset` (heights, VRM 1.0 terms) from a bone, in its own frame or along another bone's axes, in world space. */
+  private reachPoint(mark: THREE.Object3D, offset: Float64Array, axesBone: BoneName | null, out: THREE.Vector3): THREE.Vector3 {
+    const h = this.measure.height;
+    S.v.set(offset[0] * h, offset[1] * h, offset[2] * h);
+    if (this.flip) S.v.set(-S.v.x, S.v.y, -S.v.z);
+    // The offset lies in the landmark's own frame, or in another bone's
+    // (a point by her other elbow, measured along her chest).
+    const axes = axesBone ? this.nodes[BONE_INDEX[axesBone]] ?? mark : mark;
+    axes.getWorldQuaternion(S.q);
+    S.v.applyQuaternion(S.q);
+    return mark.getWorldPosition(out).add(S.v);
   }
 
   /**
@@ -971,6 +1053,76 @@ export class VrmBody implements Body {
 
   head(): { x: number; y: number; r: number } {
     return this.headPoint;
+  }
+
+  /**
+   * Meals (0.1.62): her hands' grips (her own left and right hand, wherever
+   * they are on screen) and her mouth, in window CSS pixels, from the last
+   * frame; null before the first one. Each angle is the way what that hand
+   * holds leans (radians, 0 pointing right, the y axis down the screen): a
+   * fork, spoon or chopsticks point out of the fist on the thumb's side; a
+   * cup, held by its handle, stands up along the thumb with its body on the
+   * palm's side (0 upright with the body to the right of the grip, π upright
+   * with it to the left). The object is reused frame to frame; nothing is
+   * drawn here.
+   */
+  hands(): { left: Point; right: Point; leftAngle: number; rightAngle: number; mouth: Point } | null {
+    if (!this.drawn) return null;
+    const out = this.handsOut;
+    const h = this.measure.height;
+    const cup = this.item === "cup" || this.item === "mug" || this.item === "teacup";
+    for (let side = 0; side < 2; side++) {
+      const bones = this.gripBones[side];
+      const at = side === 0 ? out.left : out.right;
+      if (!bones) {
+        const hand = this.nodes[side === 0 ? I.leftHand : I.rightHand];
+        if (hand) this.toScreen(S.v.setFromMatrixPosition(hand.matrixWorld), at);
+        continue;
+      }
+      // Along the fingers, across the knuckles (little finger to index), and
+      // out of the palm.
+      S.a.setFromMatrixPosition(bones.hand.matrixWorld);
+      S.b.setFromMatrixPosition(bones.middle.matrixWorld);
+      S.x.subVectors(S.b, S.a).normalize();
+      S.y.setFromMatrixPosition(bones.index.matrixWorld).sub(S.z.setFromMatrixPosition(bones.little.matrixWorld)).normalize();
+      if (side === 0) S.n.crossVectors(S.x, S.y);
+      else S.n.crossVectors(S.y, S.x);
+      S.n.normalize();
+      // The grip: in the curled fingers, a little in from the knuckles.
+      S.v.lerpVectors(S.a, S.b, 0.85).addScaledVector(S.n, 0.012 * h);
+      this.toScreen(S.v, at);
+      let angle: number;
+      if (cup) {
+        // Up the thumb, seen a little from the front so a cup held toward
+        // the camera still stands up; the body on the palm's side.
+        const ux = S.y.x;
+        const uy = S.y.y + 0.25;
+        const s = this.cupSide;
+        if (S.n.x > 0.2) s[side] = 1;
+        else if (S.n.x < -0.2) s[side] = -1;
+        angle = Math.atan2(-uy, ux) + (s[side] * Math.PI) / 2;
+      } else {
+        // Out of the fist past the thumb, leaning a little the way the fingers point.
+        S.u.copy(S.y).addScaledVector(S.x, 0.1);
+        angle = Math.atan2(-S.u.y, S.u.x);
+      }
+      if (side === 0) out.leftAngle = angle;
+      else out.rightAngle = angle;
+    }
+    const head = this.nodes[I.head];
+    if (head) {
+      // Her mouth: about level with the head bone, in front of it (VRM 0.x rigs face the other way).
+      const f = this.flip ? -1 : 1;
+      S.v.set(0, -MOUTH_DROP * h, f * MOUTH_OUT * h).applyMatrix4(head.matrixWorld);
+      this.toScreen(S.v, out.mouth);
+    }
+    return out;
+  }
+
+  /** A world point to window CSS pixels, as of the last frame. */
+  private toScreen(v: THREE.Vector3, out: Point): void {
+    out.x = this.frame.width / 2 + (v.x - this.camera.position.x) * this.ppm;
+    out.y = this.frame.height / 2 - (v.y - this.camera.position.y) * this.ppm;
   }
 
   dispose(): void {

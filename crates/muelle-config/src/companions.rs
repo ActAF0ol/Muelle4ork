@@ -3,6 +3,8 @@
 //! They run in their own process, `muelle-mate.exe`, which the Dock starts
 //! while `Config::companions` is on.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// A companion's height as a percentage of its screen's working height.
@@ -48,6 +50,22 @@ pub const DEFAULT_COMPANION: &str = "cutegirl";
 /// The start of the id of a character the user added (`user-` and its file
 /// name, kept in `%APPDATA%\Muelle\companions`).
 pub const USER_COMPANION_PREFIX: &str = "user-";
+/// Kuro, the cat: always a sweet, playful, ordinary cat, with no personality
+/// to choose.
+pub const COMPANION_CAT: &str = "kuro";
+
+/// The personalities a woman companion can have (0.1.62), chosen for each in
+/// Settings → Companions, in the order Settings lists them: the same list as
+/// `PERSONALITIES` in `apps/mate/src/personality.ts`.
+pub const COMPANION_PERSONALITIES: [&str; 8] = [
+    "sweet", "spunky", "flirty", "tough", "tsundere", "yandere", "shy", "annoying",
+];
+/// The personality of anyone without a choice saved, and of every character
+/// the user adds.
+pub const COMPANION_DEFAULT_PERSONALITY: &str = "sweet";
+/// How many personality choices are kept (the built-in women and the user's
+/// characters, out or not).
+pub const COMPANION_PERSONALITIES_MAX: usize = 64;
 
 /// Whether `id` names a character: a built-in one, or `user-` followed by 1
 /// to 48 lowercase letters, digits and single hyphens (the user file's stem).
@@ -76,6 +94,38 @@ pub fn companion_successor(id: &str) -> Option<&'static str> {
         .iter()
         .find(|(retired, _)| *retired == id)
         .map(|(_, successor)| *successor)
+}
+
+/// Whether the character `id` names has a personality to choose: every one
+/// but the cat.
+#[must_use]
+pub fn companion_has_personality(id: &str) -> bool {
+    id != COMPANION_CAT && companion_id(id)
+}
+
+/// The personality `value` names, if it is one (`COMPANION_PERSONALITIES`),
+/// whatever its case and the spaces around it.
+#[must_use]
+pub fn parse_companion_personality(value: &str) -> Option<&'static str> {
+    let value = value.trim();
+    COMPANION_PERSONALITIES
+        .into_iter()
+        .find(|personality| personality.eq_ignore_ascii_case(value))
+}
+
+/// A character's own personality until the user picks another, for a good
+/// mix out of the box (the same table as `BUILT_IN_PERSONALITY` in
+/// `apps/mate/src/personality.ts`): Lizzy (`cutegirl`) is spunky, Chloe a
+/// tsundere and Ashley (`plu`) sweet, like everyone else, the user's
+/// characters included. The cat gets sweet too, and ignores it.
+#[must_use]
+pub fn companion_default_personality(id: &str) -> &'static str {
+    match id {
+        "cutegirl" => "spunky",
+        "chloe" => "tsundere",
+        "plu" => "sweet",
+        _ => COMPANION_DEFAULT_PERSONALITY,
+    }
 }
 
 /// The id a user's file gets, from its name: lowercase letters and digits,
@@ -181,6 +231,43 @@ pub fn companion_alarms(alarms: Vec<CompanionAlarm>) -> Vec<CompanionAlarm> {
             alarm
         })
         .take(COMPANION_ALARMS_MAX)
+        .collect()
+}
+
+/// Reads `companionPersonalities` without failing the whole file: from a
+/// map, the entries whose value is text (the rest are dropped); anything but
+/// a map (`null`, text, a list, a number) reads as no choices.
+pub(crate) fn lenient_personalities<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let serde_json::Value::Object(saved) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(saved
+        .into_iter()
+        .filter_map(|(id, personality)| match personality {
+            serde_json::Value::String(personality) => Some((id, personality)),
+            _ => None,
+        })
+        .collect())
+}
+
+/// The personality choices worth keeping: for characters who have one to
+/// choose (`companion_has_personality`), each a known personality spelled as
+/// in `COMPANION_PERSONALITIES`, at most `COMPANION_PERSONALITIES_MAX`. The
+/// ids come in order, so the built-in women are kept before the user's.
+#[must_use]
+pub fn companion_personalities(saved: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    saved
+        .into_iter()
+        .filter(|(id, _)| companion_has_personality(id))
+        .filter_map(|(id, personality)| {
+            Some((id, parse_companion_personality(&personality)?.to_owned()))
+        })
+        .take(COMPANION_PERSONALITIES_MAX)
         .collect()
 }
 
@@ -556,6 +643,284 @@ mod tests {
         let saved: Config =
             serde_json::from_str(r#"{"companions":true,"companionCharacters":["donny","kuro"]}"#)?;
         assert_eq!(saved.sanitized().companion_characters, ["chloe", "kuro"]);
+        Ok(())
+    }
+
+    fn personalities(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|&(id, personality)| (id.to_owned(), personality.to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn personalities_should_match_the_front_end_list_and_defaults() {
+        // The same order as `PERSONALITIES` in apps/mate/src/personality.ts.
+        assert_eq!(
+            COMPANION_PERSONALITIES,
+            [
+                "sweet", "spunky", "flirty", "tough", "tsundere", "yandere", "shy", "annoying"
+            ]
+        );
+        assert_eq!(COMPANION_DEFAULT_PERSONALITY, "sweet");
+        // A good mix out of the box: Lizzy, Chloe, Ashley.
+        assert_eq!(companion_default_personality("cutegirl"), "spunky");
+        assert_eq!(companion_default_personality("chloe"), "tsundere");
+        assert_eq!(companion_default_personality("plu"), "sweet");
+        for other in ["kuro", "user-my-model", "donny", "nope", ""] {
+            assert_eq!(companion_default_personality(other), "sweet", "{other}");
+        }
+        for id in BUILT_IN_COMPANIONS {
+            assert!(COMPANION_PERSONALITIES.contains(&companion_default_personality(id)));
+        }
+        assert_eq!(COMPANION_CAT, "kuro");
+        assert!(BUILT_IN_COMPANIONS.contains(&COMPANION_CAT));
+    }
+
+    #[test]
+    fn only_the_women_should_have_a_personality_to_choose() {
+        for id in ["cutegirl", "chloe", "plu", "user-a", "user-my-model-2"] {
+            assert!(companion_has_personality(id), "{id}");
+        }
+        for id in ["kuro", "donny", "user-", "user-X", "miku", ""] {
+            assert!(!companion_has_personality(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn parse_companion_personality_should_know_the_list_only() {
+        for personality in COMPANION_PERSONALITIES {
+            assert_eq!(parse_companion_personality(personality), Some(personality));
+        }
+        assert_eq!(parse_companion_personality(" Tsundere "), Some("tsundere"));
+        assert_eq!(parse_companion_personality("YANDERE"), Some("yandere"));
+        for bad in ["", "sexy", "evil", "sweet!", "s weet", "sweetsweet"] {
+            assert_eq!(parse_companion_personality(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_saved_personality_should_win_over_her_own() {
+        let config = Config {
+            companion_personalities: personalities(&[
+                ("cutegirl", "shy"),
+                ("plu", "annoying"),
+                ("user-a", "tough"),
+                // Not sanitized yet: junk is ignored all the same.
+                ("chloe", "evil"),
+                ("kuro", "yandere"),
+            ]),
+            ..Config::default()
+        };
+        assert_eq!(config.companion_personality("cutegirl"), "shy");
+        assert_eq!(config.companion_personality("plu"), "annoying");
+        assert_eq!(config.companion_personality("user-a"), "tough");
+        assert_eq!(config.companion_personality("chloe"), "tsundere");
+        assert_eq!(config.companion_personality("kuro"), "sweet");
+        assert_eq!(config.companion_personality("user-b"), "sweet");
+        // Nothing saved: each her own.
+        let fresh = Config::default();
+        assert!(fresh.companion_personalities.is_empty());
+        for id in BUILT_IN_COMPANIONS {
+            assert_eq!(
+                fresh.companion_personality(id),
+                companion_default_personality(id)
+            );
+        }
+    }
+
+    #[test]
+    fn personalities_should_drop_junk_when_sanitized() {
+        let saved = personalities(&[
+            ("cutegirl", "flirty"),
+            ("chloe", " Shy "),
+            ("plu", "sexy"),
+            ("kuro", "tough"),
+            ("donny", "sweet"),
+            ("user-", "sweet"),
+            ("user-../x", "sweet"),
+            ("miku", "sweet"),
+            ("user-a", "yandere"),
+            ("user-b", ""),
+        ]);
+        assert_eq!(
+            companion_personalities(saved),
+            personalities(&[
+                ("chloe", "shy"),
+                ("cutegirl", "flirty"),
+                ("user-a", "yandere")
+            ])
+        );
+        // At most COMPANION_PERSONALITIES_MAX, the built-in women first.
+        let mut many = personalities(&[("plu", "tough")]);
+        many.extend((0..100).map(|n| (format!("user-m{n:03}"), "spunky".to_owned())));
+        let kept = companion_personalities(many);
+        assert_eq!(kept.len(), COMPANION_PERSONALITIES_MAX);
+        assert_eq!(kept.get("plu").map(String::as_str), Some("tough"));
+        let config = Config {
+            companion_personalities: personalities(&[("kuro", "shy"), ("chloe", "sweet")]),
+            ..Config::default()
+        }
+        .sanitized();
+        assert_eq!(
+            config.companion_personalities,
+            personalities(&[("chloe", "sweet")])
+        );
+    }
+
+    #[test]
+    fn personalities_should_round_trip_in_camel_case() -> Result<(), serde_json::Error> {
+        let empty = serde_json::to_value(Config::default())?;
+        assert_eq!(empty["companionPersonalities"], serde_json::json!({}));
+        let config = Config {
+            companion_personalities: personalities(&[
+                ("cutegirl", "tough"),
+                ("plu", "tsundere"),
+                ("user-my-model", "annoying"),
+            ]),
+            ..Config::default()
+        };
+        let json = serde_json::to_value(&config)?;
+        assert_eq!(
+            json["companionPersonalities"],
+            serde_json::json!({
+                "cutegirl": "tough",
+                "plu": "tsundere",
+                "user-my-model": "annoying",
+            })
+        );
+        assert!(json.get("companion_personalities").is_none());
+        let back: Config = serde_json::from_value(json)?;
+        assert_eq!(back.sanitized(), config);
+        Ok(())
+    }
+
+    #[test]
+    fn an_old_config_should_give_everyone_her_own_personality() -> Result<(), serde_json::Error> {
+        // A file from 0.1.61, before personalities.
+        let older: Config = serde_json::from_str(
+            r#"{"companions":true,"companionCharacters":["plu","kuro","cutegirl","chloe"],"companionSocial":false}"#,
+        )?;
+        let older = older.sanitized();
+        assert!(older.companion_personalities.is_empty());
+        assert_eq!(older.companion_personality("cutegirl"), "spunky");
+        assert_eq!(older.companion_personality("chloe"), "tsundere");
+        assert_eq!(older.companion_personality("plu"), "sweet");
+        assert!(
+            older.companions && !older.companion_social,
+            "the rest is kept"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_hand_edited_personality_should_not_break_the_rest_of_the_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Values that are not text are dropped; the others are kept.
+        let mixed: Config = serde_json::from_str(
+            r#"{"companions":true,"companionHop":false,"companionActivity":80,
+                "companionPersonalities":{"chloe":3,"plu":"shy","cutegirl":null,
+                "user-a":["tough"],"user-b":{"x":"y"},"user-c":true,"user-d":"Flirty"}}"#,
+        )?;
+        let mixed = mixed.sanitized();
+        assert_eq!(
+            mixed.companion_personalities,
+            personalities(&[("plu", "shy"), ("user-d", "flirty")])
+        );
+        assert_eq!(mixed.companion_personality("chloe"), "tsundere");
+        assert!(mixed.companions && !mixed.companion_hop);
+        assert_eq!(mixed.companion_activity, 80);
+        // Anything but a map reads as no choices.
+        for wrong in [r#""shy""#, r#"["plu","shy"]"#, "null", "7", "true"] {
+            let text = format!(
+                r#"{{"companions":true,"companionChattiness":90,"companionPersonalities":{wrong}}}"#
+            );
+            let config: Config = serde_json::from_str(&text)?;
+            assert!(config.companion_personalities.is_empty(), "{wrong}");
+            assert!(config.companions, "{wrong}");
+            assert_eq!(config.companion_chattiness, 90, "{wrong}");
+        }
+        // Read from the file as the Dock and the companions read it, and saved
+        // again by a change in Settings: nothing is set aside as corrupt.
+        let folder = std::env::temp_dir().join(format!(
+            "muelle-test-{}-bad-personalities",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"companions":true,"companionSize":50,"companionPersonalities":{"chloe":3,"plu":"tough"}}"#,
+        )?;
+        let loaded = crate::load(&path)?.ok_or("the file was written")?;
+        assert!(loaded.companions);
+        assert_eq!(loaded.companion_size, 50);
+        assert_eq!(loaded.companion_personality("plu"), "tough");
+        assert_eq!(loaded.companion_personality("chloe"), "tsundere");
+        let patch = serde_json::json!({ "companionHop": false });
+        let saved =
+            crate::update_preferences(&path, patch.as_object().cloned().unwrap_or_default())?;
+        assert!(saved.companions && !saved.companion_hop);
+        assert_eq!(saved.companion_size, 50);
+        assert_eq!(
+            saved.companion_personalities,
+            personalities(&[("plu", "tough")])
+        );
+        assert!(!path.with_extension("json.corrupt").exists());
+        // A patch from Settings with a wrong shape clears the choices only.
+        let patch = serde_json::json!({ "companionPersonalities": "shy" });
+        let saved =
+            crate::update_preferences(&path, patch.as_object().cloned().unwrap_or_default())?;
+        assert!(saved.companion_personalities.is_empty());
+        assert_eq!(saved.companion_size, 50);
+        assert!(!path.with_extension("json.corrupt").exists());
+        let _ = std::fs::remove_dir_all(&folder);
+        Ok(())
+    }
+
+    #[test]
+    fn personality_choices_from_settings_should_be_saved_clean()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder =
+            std::env::temp_dir().join(format!("muelle-test-{}-personalities", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join("config.json");
+        std::fs::write(&path, r#"{"companions":true,"companionHop":false}"#)?;
+        // As Settings sends it: the whole map, in one patch.
+        let patch = serde_json::json!({
+            "companionPersonalities": {
+                "cutegirl": "yandere",
+                "chloe": "Flirty",
+                "kuro": "tough",
+                "plu": "nope",
+                "user-a": "shy",
+            },
+        });
+        let saved =
+            crate::update_preferences(&path, patch.as_object().cloned().unwrap_or_default())?;
+        assert_eq!(
+            saved.companion_personalities,
+            personalities(&[
+                ("chloe", "flirty"),
+                ("cutegirl", "yandere"),
+                ("user-a", "shy")
+            ])
+        );
+        assert_eq!(saved.companion_personality("plu"), "sweet");
+        assert!(saved.companions && !saved.companion_hop, "the rest is kept");
+        let again = crate::load(&path)?.ok_or("the file was written")?;
+        assert_eq!(again, saved);
+        let text = std::fs::read_to_string(&path)?;
+        assert!(text.contains(r#""companionPersonalities": {"#), "{text}");
+        // A later patch replaces the map: back to her own.
+        let patch = serde_json::json!({ "companionPersonalities": { "chloe": "tough" } });
+        let saved =
+            crate::update_preferences(&path, patch.as_object().cloned().unwrap_or_default())?;
+        assert_eq!(saved.companion_personality("cutegirl"), "spunky");
+        assert_eq!(saved.companion_personality("chloe"), "tough");
+        let _ = std::fs::remove_dir_all(&folder);
         Ok(())
     }
 }

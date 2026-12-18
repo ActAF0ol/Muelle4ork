@@ -1,7 +1,9 @@
 //! The companions' settings as each window gets them (`CompanionSettings`
 //! in `apps/mate/src/desktop.ts`), from the configuration.
 
-use muelle_config::Config;
+use std::collections::BTreeMap;
+
+use muelle_config::{Config, companion_has_personality};
 use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -28,6 +30,9 @@ pub struct CompanionSettings {
     /// 0 once in a while … 1 all the time.
     play_amount: f64,
     avoid_typing: bool,
+    /// Each character out's personality by id (0.1.62), defaults applied;
+    /// none for the cat (`personalityOf` in `apps/mate/src/personality.ts`).
+    personalities: BTreeMap<String, String>,
 }
 
 pub fn frame_rate(config: &Config) -> u32 {
@@ -57,7 +62,19 @@ pub fn settings_of(config: &Config) -> CompanionSettings {
         social: config.companion_social,
         play_amount: share(config.companion_play_amount),
         avoid_typing: config.companion_avoid_typing,
+        personalities: personalities_of(config),
     }
+}
+
+/// The personality of every character out but the cat: the one chosen in
+/// Settings, else her own.
+fn personalities_of(config: &Config) -> BTreeMap<String, String> {
+    config
+        .companion_characters
+        .iter()
+        .filter(|id| companion_has_personality(id))
+        .map(|id| (id.clone(), config.companion_personality(id).to_owned()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -86,6 +103,7 @@ mod tests {
                 "social": true,
                 "playAmount": 0.5,
                 "avoidTyping": true,
+                "personalities": { "cutegirl": "spunky" },
             })
         );
     }
@@ -124,5 +142,54 @@ mod tests {
             serde_json::from_str(r#"{"companionTuckWhenMaximized":true}"#).unwrap();
         let json = serde_json::to_value(settings_of(&config.sanitized())).unwrap();
         assert_eq!(json["tuckWhenMaximized"], false);
+    }
+
+    #[test]
+    fn each_woman_out_gets_her_personality_and_the_cat_none() -> Result<(), serde_json::Error> {
+        let mut config: Config = serde_json::from_str(
+            r#"{
+                "companions": true,
+                "companionCharacters": ["kuro", "plu", "user-my-model", "chloe"],
+                "companionPersonalities": {
+                    "plu": "yandere",
+                    "kuro": "tough",
+                    "cutegirl": "shy",
+                    "user-my-model": "Annoying"
+                }
+            }"#,
+        )?;
+        config = config.sanitized();
+        let json = serde_json::to_value(settings_of(&config))?;
+        // Lizzy is not out; Chloe has her own; the cat has none.
+        assert_eq!(
+            json["personalities"],
+            serde_json::json!({
+                "plu": "yandere",
+                "user-my-model": "annoying",
+                "chloe": "tsundere",
+            })
+        );
+        // Another choice makes other settings, which `reload` sends to every
+        // window out without restarting it.
+        let before = settings_of(&config);
+        config
+            .companion_personalities
+            .insert("chloe".to_owned(), "flirty".to_owned());
+        let after = settings_of(&config);
+        assert_ne!(before, after);
+        assert_eq!(
+            serde_json::to_value(after)?["personalities"]["chloe"],
+            "flirty"
+        );
+        // Nobody out: nobody to tell.
+        let none = Config {
+            companion_characters: Vec::new(),
+            ..config
+        };
+        assert_eq!(
+            serde_json::to_value(settings_of(&none))?["personalities"],
+            serde_json::json!({})
+        );
+        Ok(())
     }
 }

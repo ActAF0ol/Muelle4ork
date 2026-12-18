@@ -26,9 +26,10 @@ import {
 import type { ChatterInput, Remark } from "../../src/chatter";
 import { gameLine, chatScript, reactLine } from "../../src/chatter";
 import * as social from "../../src/social";
+import { heldItem } from "../../src/mealdraw";
 import { DANCES, DANCE_BPM, DANCE_PHRASE_BEATS, RPS_REVEAL, type Body, type Frame, type Motion, type Point } from "../../src/types";
 
-export { Brain, DEFAULT_SETTINGS, social, gameLine, chatScript, reactLine, DANCES, DANCE_BPM, DANCE_PHRASE_BEATS, RPS_REVEAL };
+export { Brain, DEFAULT_SETTINGS, social, gameLine, chatScript, reactLine, heldItem, DANCES, DANCE_BPM, DANCE_PHRASE_BEATS, RPS_REVEAL };
 
 // ------------------------------------------------------------------ random
 
@@ -470,6 +471,8 @@ export interface WorldOptions {
   brainSeed?: number;
   /** Her life with the others: the app's unless a test brings its own (0.1.61). */
   life?: LifeLike;
+  /** Her `companion_id`, for her personality in `settings.personalities` (0.1.62); none: sweet. */
+  id?: string;
 }
 
 /** Where the wall clock starts in the tests (any fixed time will do). */
@@ -495,6 +498,8 @@ export class World {
   readonly index: number;
   readonly kind: "vrm" | "cat";
   readonly name: string;
+  /** Her `companion_id`, told to the others in `peers` (0.1.62). */
+  readonly id: string | undefined;
 
   constructor(opts: WorldOptions) {
     seedRandom(opts.seed ?? 7);
@@ -502,6 +507,7 @@ export class World {
     this.kind = this.body.kind;
     this.index = opts.index ?? 0;
     this.name = opts.name ?? (this.kind === "cat" ? "Kuro" : `Mate${this.index}`);
+    this.id = opts.id;
     this.desktop = new FakeDesktop(opts.screens, opts.windows ?? []);
     this.desktop.latest = { ...opts.replay };
     this.settings = { ...DEFAULT_SETTINGS, ...opts.settings };
@@ -514,6 +520,7 @@ export class World {
       chatter,
       seed: opts.brainSeed ?? 1000 + 17 * this.index + (opts.seed ?? 7),
       life: opts.life,
+      id: opts.id,
     });
     this.desktop.clock = () => this.in.time;
     this.fx.clock = () => this.in.time;
@@ -863,6 +870,8 @@ export interface MemberOptions {
   saved?: SavedPlace | null;
   chatter?: ChatterLike | "real";
   life?: LifeLike;
+  /** Her `companion_id` (0.1.62, personalities). */
+  id?: string;
 }
 
 export interface GroupOptions {
@@ -916,6 +925,7 @@ export class Group {
           name: m.name,
           chatter: m.chatter,
           life: m.life,
+          id: m.id,
           settings: { ...opts.settings, ...m.settings },
           clock: () => this.clockMs,
         }),
@@ -990,7 +1000,7 @@ export class Group {
         const st = o.desktop.lastStatus;
         if (!st || o.brain.hidden) continue;
         const { t: _t, ...status } = st;
-        peers.push({ ...status, index: o.index, kind: o.kind, name: o.name });
+        peers.push({ ...status, index: o.index, kind: o.kind, name: o.name, ...(o.id ? { id: o.id } : {}) });
       }
       w.desktop.emit("peers", peers);
     }

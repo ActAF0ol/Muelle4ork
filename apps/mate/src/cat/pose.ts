@@ -79,9 +79,11 @@ export interface Ctx {
   ledge: number;
 }
 
-// The last four are not bases: "bow" is the stretch, "chin", "lie" and
-// "pounce" are whole-body idle gestures (chin, kick on a ledge, bounce).
-export const FAMILIES = ["stand", "walk", "sit", "floorSit", "air", "dangle", "peek", "bow", "chin", "lie", "pounce"] as const;
+// The last seven are not bases: "bow" is the stretch (and catStretch),
+// "chin", "lie" and "pounce" are whole-body idle gestures (chin, kick on a
+// ledge, bounce), and "leap", "roll" and "bread" are her cat habits (0.1.62:
+// the pounce, rolling over, a loaf with the paws tucked in).
+export const FAMILIES = ["stand", "walk", "sit", "floorSit", "air", "dangle", "peek", "bow", "chin", "lie", "pounce", "leap", "roll", "bread"] as const;
 export type Family = (typeof FAMILIES)[number];
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -331,6 +333,157 @@ function pounce(o: Float64Array, c: Ctx): void {
   o[BOUNCE] = -12 * hop;
 }
 
+// ------------------------------------------------------------- cat habits (0.1.62)
+
+/** Seconds a pounce takes, wiggle to wiggle. */
+export const POUNCE_CYCLE = 2.5;
+/** Seconds of one roll over: over onto her back, a happy wiggle, back up. */
+export const ROLL_CYCLE = 6;
+/** Seconds of one big stretch and its yawn. */
+export const STRETCH_CYCLE = 5;
+/** Seconds of a tail chase: two turns, a dizzy sit, calm again. */
+export const CHASE_CYCLE = 5.4;
+/** Seconds of a grooming round: licking the paw, then washing face and ear twice. */
+export const GROOM_CYCLE = 3.4;
+/** Seconds of a head bump and its cheek rub. */
+export const BUMP_CYCLE = 2.4;
+/** Seconds of a batting round: three quick swats and a look. */
+export const BAT_CYCLE = 1.6;
+/** Seconds between slow blinks ("slowBlink"). */
+export const BLINK_CYCLE = 3.4;
+
+/** How far over she is (0 upright … 1 on her back) in the roll-over loop. */
+export function rollCurve(gt: number): number {
+  const p = gt % ROLL_CYCLE;
+  return smooth01((p - 0.1) / 0.75) * (1 - smooth01((p - 4.5) / 0.85));
+}
+
+/** How deep into the bow she is in the catStretch loop (0 … 1). */
+export function stretchCurve(gt: number): number {
+  const p = gt % STRETCH_CYCLE;
+  return smooth01((p - 0.05) / 0.7) * (1 - smooth01((p - 2.5) / 0.7));
+}
+
+/** The little yawn after each big stretch (0 … 1). */
+export function stretchYawn(gt: number): number {
+  const p = gt % STRETCH_CYCLE;
+  return smooth01((p - 2.55) / 0.45) * (1 - smooth01((p - 3.55) / 0.5));
+}
+
+/** Dizzy after the tail chase (0 … 1). */
+export function chaseDizzy(gt: number): number {
+  const p = gt % CHASE_CYCLE;
+  return smooth01((p - 2.45) / 0.25) * (1 - smooth01((p - 4.2) / 0.6));
+}
+
+/** Washing (1) rather than licking the paw (0) in the grooming loop. */
+export function groomWash(gt: number): number {
+  const p = gt % GROOM_CYCLE;
+  return smooth01((p - 1.2) / 0.22) * (1 - smooth01((p - 2.85) / 0.3));
+}
+
+/** Seconds per loop of "lap" (lapping, then a look up licking her lips) and "nibble" (nibbling, then a chew with her head up). */
+export const LAP_CYCLE = 5.2;
+export const NIBBLE_CYCLE = 4.4;
+/** Tongue flicks, nibbles and chews per loop (whole numbers, so each loop is the same). */
+const LAP_FLICKS = 16, NIBBLE_BITES = 10, NIBBLE_CHEWS = 11;
+/** 0 … 1: her head up from the saucer, licking her lips, through each loop of "lap". */
+export function lapUp(gt: number): number {
+  const p = gt % LAP_CYCLE;
+  return smooth01((p - 3.55) / 0.35) * (1 - smooth01((p - 4.75) / 0.4));
+}
+/** 0 … 1: her head up from the treat, chewing, through each loop of "nibble". */
+export function nibbleUp(gt: number): number {
+  const p = gt % NIBBLE_CYCLE;
+  return smooth01((p - 2.75) / 0.3) * (1 - smooth01((p - 3.85) / 0.35));
+}
+
+// Key poses of the pounce, blended in `leap`.
+const KEY_CROUCH = new Float64Array(POSE_SIZE);
+const KEY_FLY = new Float64Array(POSE_SIZE);
+const KEY_PIN = new Float64Array(POSE_SIZE);
+
+/**
+ * The pounce, side on toward +x (the brain turns her to the pointer):
+ * crouched low with her rear and tail tip wiggling, a spring at 1.2 s, both
+ * paws pinning it down at 1.55 s, and a creep back; every POUNCE_CYCLE s.
+ */
+function leap(o: Float64Array, c: Ctx): void {
+  const g = c.gt;
+  const cyc = g % POUNCE_CYCLE;
+  const wig = smooth01(cyc / 0.45) * (1 - smooth01((cyc - 1.02) / 0.16));
+  const wx = 6 * Math.sin(g * 16) * wig;
+  const tread = Math.sin(g * 16);
+  const a = KEY_CROUCH;
+  head(a, 62, -84, -0.02, 0.55);
+  torso(a, 24, -36, 40, 27, -28 + wx, -66, 42, 31);
+  leg(a, FN, 34, -34, 52, -8, -0.55);
+  leg(a, FF, 22, -34, 40, -8, -0.55);
+  leg(a, HN, -26 + wx, -54, -18, -8 - 3 * Math.max(0, tread) * wig, 0.6);
+  leg(a, HF, -38 + wx, -54, -32, -8 - 3 * Math.max(0, -tread) * wig, 0.6);
+  tail(a, -66 + wx, -66, -2.0, 0.05, 0.7, 0.18 + 0.3 * wig, g * 10);
+  rest(a, -0.12, 1.06);
+  // In flight: stretched out, front paws reaching for it, hind legs pushing off.
+  const b = KEY_FLY;
+  head(b, 84, -128, -0.1, 0.55);
+  torso(b, 46, -70, 44, 26, -12, -72, 40, 28);
+  leg(b, FN, 60, -72, 166, -52, -0.2, 0.6, 0.8);
+  leg(b, FF, 50, -72, 156, -44, -0.2, 0.6, 0.8);
+  leg(b, HN, -20, -64, -70, -42, 0.15);
+  leg(b, HF, -30, -64, -78, -36, 0.15);
+  tail(b, -48, -70, -1.6, 0.03, 0.25, 0.08, g * 6);
+  rest(b, -0.05, 0.9);
+  // Landed on it: paws together holding it down, head low over them, rear up, tail swishing.
+  const p = KEY_PIN;
+  head(p, 90, -94, 0.14, 0.6);
+  torso(p, 58, -36, 40, 27, 8, -60, 42, 31);
+  leg(p, FN, 70, -36, 132, -9, -0.35, 0.15);
+  leg(p, FF, 60, -36, 121, -9, -0.35, 0.15);
+  leg(p, HN, 6, -52, 14, -8, 0.55);
+  leg(p, HF, -6, -52, -2, -8, 0.55);
+  tail(p, -30, -64, -1.0, 0.07, 0.6, 0.35, g * 11);
+  rest(p, -0.08, 1.04);
+  const up = smooth01((cyc - 1.2) / 0.18);
+  const down = smooth01((cyc - 1.4) / 0.16);
+  const back = smooth01((cyc - 1.9) / 0.55);
+  const kf = up * (1 - down);
+  const kp = down * (1 - back);
+  const kc = 1 - kf - kp;
+  for (let i = 0; i < POSE_SIZE; i++) o[i] = a[i] * kc + b[i] * kf + p[i] * kp;
+  o[BOUNCE] = -26 * Math.sin(clamp((cyc - 1.2) / 0.36, 0, 1) * Math.PI);
+}
+
+/** On her back, side on, head toward +x tipped back, all four paws up showing their beans: a happy wiggle. */
+function roll(o: Float64Array, c: Ctx): void {
+  const g = c.gt;
+  const wig = Math.sin(g * 3.3);
+  const pad = Math.sin(g * 6.6);
+  head(o, 66, -68 + 2 * wig, 1.45 + 0.1 * wig, 0.3, 0.97);
+  torso(o, 14, -36, 48, 31, -42, -37, 50, 33);
+  leg(o, FN, 30, -54, 46 + 3 * pad, -100 - 5 * pad, 0.7, 1, 1);
+  leg(o, FF, 16, -54, 18 - 3 * pad, -96 + 5 * pad, -0.6, 1, 1);
+  leg(o, HN, -34, -54, -28 - 3 * pad, -98 + 4 * pad, 0.6, 1, 1);
+  leg(o, HF, -52, -52, -64 + 3 * pad, -92 - 4 * pad, -0.5, 1, 1);
+  tail(o, -86, -20, -1.75, 0.03, 0.5, 0.35, c.t * 3.2);
+  rest(o, 0.3, 0.95);
+  o[LEAN] = 0.04 * wig;
+}
+
+/** A content loaf, paws tucked out of sight, head sunk into her shoulders; on a ledge the tail hangs over the edge. */
+function bread(o: Float64Array, c: Ctx): void {
+  const t = c.t;
+  const l = c.ledge;
+  const br = Math.sin(t * 1.3);
+  head(o, 24, -98 + br * 0.6, 0.05 + 0.03 * Math.sin(c.gt * 0.45), 0.18, 0.97);
+  torso(o, 12, -37 + br * 0.3, 60, 37 + br * 0.8, -34, -39 + br * 0.2, 57, 38 + br * 0.9);
+  leg(o, FN, 42, -16, 44, -12, 0, 0, 0, 0, 0);
+  leg(o, FF, 18, -16, 20, -12, 0, 0, 0, 0, 0);
+  leg(o, HN, -40, -34, -44, -18, 0, 0, 0, 0);
+  leg(o, HF, -50, -34, -54, -18, 0, 0, 0, 0);
+  tail(o, lerp(-84, -80, l), lerp(-17, -10, l), lerp(-4.45, -2.95, l), lerp(-0.07, -0.03, l), lerp(-0.45, 0.3, l), lerp(0.05, 0.12, l), t);
+  rest(o, 0.1);
+}
+
 export const POSES: Record<Family, (o: Float64Array, c: Ctx) => void> = {
   stand,
   walk,
@@ -343,6 +496,9 @@ export const POSES: Record<Family, (o: Float64Array, c: Ctx) => void> = {
   chin,
   lie,
   pounce,
+  leap,
+  roll,
+  bread,
 };
 
 /** Families drawn side on (the far front leg goes behind the body). */
@@ -358,6 +514,9 @@ export const SIDE_ON: Record<Family, boolean> = {
   chin: false,
   lie: false,
   pounce: true,
+  leap: true,
+  roll: true,
+  bread: false,
 };
 
 // ------------------------------------------------------------- gestures
@@ -367,6 +526,8 @@ export const GESTURES = [
   "heart", "fingerHeart", "peace", "waveBoth", "hug", "sway", "bounce", "kick", "chin", "tilt", "search", "yawn",
   "danceStep", "danceSpin", "danceWave", "danceHop", "danceIdol", "danceRobot",
   "pattyCake", "rps", "highFive", "clap", "listen", "purr",
+  "groom", "knead", "pounce", "bat", "slowBlink", "rollOver", "loaf", "catStretch", "tailChase", "headBump",
+  "lap", "nibble",
 ] as const satisfies readonly Gesture[];
 export type CatGesture = (typeof GESTURES)[number];
 /** Where each gesture's weight sits in GESTURES. */
@@ -460,7 +621,7 @@ function overEye(o: Float64Array, i: number, ex: number, w: number, bend: number
  */
 export function gestures(
   o: Float64Array, weights: Float64Array, t: number, gt: number, lookX: number, lookY: number, loaf: number, ledge: number,
-  variant = 0,
+  variant = 0, clock?: Float64Array,
 ): void {
   const fn = LEGS + FN * LEG_SIZE;
   const ff = LEGS + FF * LEG_SIZE;
@@ -523,6 +684,8 @@ export function gestures(
   }
   idle(o, weights, t, gt, lookX, loaf, ledge);
   moves(o, weights, t, gt, lookX, lookY, loaf, ledge, variant);
+  habits(o, weights, t, gt, lookX, lookY, loaf, ledge, clock);
+  meals(o, weights, t, gt, loaf, clock);
 }
 
 /** The idle gestures that layer on a resting base. */
@@ -1171,6 +1334,302 @@ function legTo(o: Float64Array, i: number, rx: number, ry: number, px: number, p
   o[b + LINE] = lerp(o[b + LINE], 1, w);
 }
 
+/**
+ * Her cat habits (0.1.62) layered on the pose. The pounce, rolling over, the
+ * loaf and the bow of the big stretch are families of their own (see body);
+ * here go the paws, head, ears and tail of each, and the tail chase's spin.
+ */
+function habits(
+  o: Float64Array, weights: Float64Array, t: number, gt0: number, lookX: number, lookY: number, loaf: number, ledge: number,
+  clock?: Float64Array,
+): void {
+  const groom = weights[G.groom];
+  const knead = weights[G.knead];
+  const bat = weights[G.bat];
+  const blink = weights[G.slowBlink];
+  const stretch = weights[G.catStretch];
+  const chase = weights[G.tailChase];
+  const bump = weights[G.headBump];
+  const lying = weights[G.rollOver];
+  if (groom + knead + bat + blink + stretch + chase + bump + lying < 0.001) return;
+  const fn = LEGS + FN * LEG_SIZE;
+  const ff = LEGS + FF * LEG_SIZE;
+  const hn = LEGS + HN * LEG_SIZE;
+  const hf = LEGS + HF * LEG_SIZE;
+  const up = 1 - loaf;
+  const full = clamp(1 - loaf - ledge, 0, 1);
+  const look = Number.isFinite(lookX);
+
+  if (groom > 0.001) {
+    const gt = clock ? clock[G.groom] : gt0;
+    // Licking her near front paw, then washing over her face and ear with it,
+    // twice, head ducked into the paw; back to licking.
+    const w = groom;
+    const p = gt % GROOM_CYCLE;
+    const wash = groomWash(gt);
+    const stroke = 0.5 - 0.5 * Math.cos(clamp((p - 1.3) / 0.75, 0, 2) * Math.PI);
+    const lick = Math.max(0, Math.sin(gt * 12)) * (1 - wash);
+    o[HY] += (3 + 2 * lick + 4 * wash) * w;
+    o[TILT] += (0.06 + wash * (0.12 + 0.12 * stroke)) * w;
+    o[EAR_OUT] += 0.16 * wash * stroke * w;
+    o[EAR_FLAT] = lerp(o[EAR_FLAT], 0.9, wash * stroke * w);
+    shoulder(o, FN, 4, -(16 + 14 * wash) * up - 12 * loaf, w);
+    // Licking: just beside the mouth, bobbing with the tongue. Washing: cheek, over the eye, behind the ear.
+    const lx = 19 + o[TURN] * 14;
+    const ly = 47 - 3 * lick;
+    const s1 = 1 - stroke;
+    const wx = s1 * s1 * 36 + 2 * stroke * s1 * 22 + stroke * stroke * 44;
+    const wy = s1 * s1 * 34 + 2 * stroke * s1 * -10 + stroke * stroke * -30;
+    headPoint(o, lerp(lx, wx + o[TURN] * 10, wash), lerp(ly, wy, wash));
+    paw(o, FN, onHead.x, onHead.y, w, -0.7, 1, 0.7 * (1 - wash));
+    over(o, w, 0);
+  }
+
+  if (knead > 0.001) {
+    const gt = clock ? clock[G.knead] : gt0;
+    // Making biscuits: front paws pressing in turn, her weight rocking with
+    // them, the tail curled round her paws, its tip curling slowly.
+    const w = knead;
+    const settle = smooth01(gt / 0.6);
+    const a = gt * 4.4;
+    const s = Math.sin(a);
+    const k1 = Math.max(0, s);
+    const k2 = Math.max(0, -s);
+    const lift = (17 - 3 * loaf) * w * settle;
+    o[fn + PY] -= lift * k1;
+    o[ff + PY] -= lift * k2;
+    o[fn + PX] += 2.5 * (k1 - 0.5 * k2) * w;
+    o[ff + PX] -= 2.5 * (k2 - 0.5 * k1) * w;
+    o[fn + RAISE] = lerp(o[fn + RAISE], 0.5, k1 * w);
+    o[ff + RAISE] = lerp(o[ff + RAISE], 0.5, k2 * w);
+    // The pressing paw spreads its toes.
+    o[fn + PAW] *= 1 + 0.08 * k2 * w;
+    o[ff + PAW] *= 1 + 0.08 * k1 * w;
+    o[CY] += 1.5 * (k1 + k2) * up * w;
+    o[LEAN] += 0.025 * s * (1 - 0.5 * loaf) * w;
+    o[HY] += (2 + 1.5 * Math.abs(s)) * w;
+    o[TILT] += (0.07 + 0.04 * s) * w;
+    o[EAR_OUT] += 0.14 * w;
+    tailTo(o, w * up, -42, -12, -4.0 - 0.5 * ledge, -0.09 + 0.05 * ledge, -1.4, 0.05, t * 1.2);
+    tailWave(o, 0, 0, 0.3 * Math.sin(gt * 1.6) * w);
+  }
+
+  if (bat > 0.001) {
+    const gt = clock ? clock[G.bat] : gt0;
+    // Sitting up, ears forward, the paw on its side batting at it: three
+    // quick swats, a look, again.
+    const w = bat;
+    sitUp(o, 0.7 * w * up);
+    const i = !look || lookX >= o[HX] ? FN : FF;
+    const r = LEGS + i * LEG_SIZE;
+    const side = i === FN ? 1 : -1;
+    let dx = 0.82 * side;
+    let dy = -0.57;
+    if (look) {
+      dx = lookX - o[r + RX];
+      dy = clamp(lookY - o[r + RY], -Math.abs(dx) * 0.9 - 20, Math.abs(dx) * 0.3);
+      const d = Math.hypot(dx, dy) || 1;
+      dx /= d;
+      dy /= d;
+    }
+    const cyc = gt % BAT_CYCLE;
+    let swat = 0;
+    for (let k = 0; k < 3; k++) {
+      const d = (cyc - 0.22 - 0.22 * k) / 0.075;
+      swat = Math.max(swat, Math.exp(-d * d));
+    }
+    const ready = smooth01(gt / 0.3) * w;
+    const reach = 28 + 48 * swat;
+    shoulder(o, i, 5 * side, -14 * up, w);
+    paw(o, i, o[r + RX] + dx * reach, o[r + RY] + dy * reach - 6 * (1 - swat), ready, dx > 0 ? -0.6 : 0.6, 0.5 + 0.5 * swat, swat);
+    if (i === FN) over(o, w, 0);
+    else over(o, 0, w);
+    o[BOUNCE] -= 2.5 * swat * w;
+    o[LEAN] += 0.04 * Math.sign(dx) * swat * (1 - loaf) * w;
+    o[HX] += 4 * Math.sign(dx) * w;
+    o[EAR_OUT] -= 0.15 * w;
+    o[EAR_FLAT] *= 1 + 0.08 * w;
+    tailWave(o, 0.2 * w, gt * 8, 0.5 * Math.sin(gt * 11) * w);
+  }
+
+  if (blink > 0.001) {
+    const gt = clock ? clock[G.slowBlink] : gt0;
+    // Soft and still for the slow blink (the blink itself is the body's):
+    // facing the viewer, head a little tilted, ears relaxed.
+    const w = blink;
+    o[TILT] += 0.08 * w;
+    o[TURN] *= 1 - 0.8 * w;
+    o[HY] += 2 * w;
+    o[EAR_OUT] += 0.1 * w;
+    o[SQUISH] = lerp(o[SQUISH], 0.98, w);
+    tailWave(o, 0.12 * w, gt * 1.2, 0);
+  }
+
+  if (lying > 0.001) {
+    const gt = clock ? clock[G.rollOver] : gt0;
+    // On her back (the roll family): paws paddling at the air, ears relaxed.
+    const w = lying * rollCurve(gt);
+    o[EAR_OUT] += 0.1 * w;
+  }
+
+  if (stretch > 0.001) {
+    const gt = clock ? clock[G.catStretch] : gt0;
+    // The big stretch is the bow; at its deepest her rear trembles a little
+    // and her toes spread, then the head goes back for the yawn.
+    const b = stretchCurve(gt) * stretch;
+    const deep = smooth01((b - 0.85) / 0.15);
+    o[BY] += 0.9 * Math.sin(t * 38) * deep;
+    o[TAIL_A + TAIL_SEGMENTS - 1] += 0.15 * Math.sin(t * 30) * deep;
+    o[fn + PAW] *= 1 + 0.1 * deep;
+    o[ff + PAW] *= 1 + 0.1 * deep;
+    const y = stretchYawn(gt) * stretch;
+    o[HY] -= 5 * y;
+    o[SQUISH] *= 1 + 0.05 * y;
+    o[TILT] -= 0.06 * y;
+    o[EAR_OUT] += 0.3 * y;
+    o[EAR_FLAT] *= 1 - 0.1 * y;
+    o[CY] -= 3 * up * y;
+  }
+
+  if (chase > 0.001) {
+    const gt = clock ? clock[G.tailChase] : gt0;
+    // Off after her own tail: two turns on the spot nose first, then sitting,
+    // a little dizzy (head wobbling round). On a ledge or in a loaf she looks
+    // round at her tail and bats at it instead.
+    const w = chase;
+    const turnW = w * full;
+    const seated = w - turnW;
+    const p = gt % CHASE_CYCLE;
+    const on = smooth01(p / 0.35) * (1 - smooth01((p - 2.15) / 0.3));
+    let a = (2 * TAU * smooth01(p / 2.45)) % TAU;
+    if (a > Math.PI) a -= TAU;
+    if (turnW > 0.001) {
+      const psi = Math.atan2(o[SPIN_S], o[SPIN_C]) + a * turnW;
+      o[SPIN_C] = Math.cos(psi);
+      o[SPIN_S] = Math.sin(psi);
+      // The head turns with the body, leading with her nose.
+      o[TURN] += 0.9 * Math.sin(a * turnW) + 0.3 * on * turnW;
+      o[HY] += 6 * on * turnW;
+      o[TILT] += 0.1 * on * turnW;
+      tailTo(o, on * turnW, -40, -18, -1.5, 0.14, 0.8, 0.22, gt * 9);
+      o[TAIL_Z] = lerp(o[TAIL_Z], -1.1, on * turnW);
+      const trot = Math.sin(gt * 13);
+      o[fn + PY] -= 8 * Math.max(0, trot) * on * turnW;
+      o[ff + PY] -= 8 * Math.max(0, -trot) * on * turnW;
+      o[hn + PY] -= 5 * Math.max(0, -trot) * on * turnW;
+      o[hf + PY] -= 5 * Math.max(0, trot) * on * turnW;
+    }
+    if (seated > 0.001) {
+      const s = on * seated;
+      o[TURN] -= 0.55 * s;
+      o[TILT] -= 0.1 * s;
+      o[HX] -= 6 * s;
+      const swat = Math.sin(gt * 9);
+      paw(o, FF, o[ff + PX] - 22 - 6 * swat, o[ff + PY] - 24 + 8 * Math.cos(gt * 9), s, 0.5, 1, 1);
+      tailWave(o, 0.45 * s, gt * 7, 0.6 * s);
+    }
+    const dz = chaseDizzy(gt) * w;
+    if (dz > 0.001) {
+      const wob = gt * 5.5;
+      o[TILT] += 0.16 * Math.sin(wob) * dz;
+      o[HX] += 5 * Math.cos(wob) * dz;
+      o[HY] += 3 * dz;
+      o[LEAN] += 0.035 * Math.sin(wob + 0.6) * full * dz;
+      o[EAR_OUT] += 0.22 * dz;
+      o[EAR_FLAT] *= 1 - 0.06 * dz;
+    }
+  }
+
+  if (bump > 0.001) {
+    const gt = clock ? clock[G.headBump] : gt0;
+    // A head bonk toward `look` (a friend's leg or the pointer), then rubbing
+    // her cheek along it, the body following, tail up with its tip hooked.
+    const w = bump;
+    const dir = look ? clamp((lookX - o[HX]) / 50, -1, 1) : 1;
+    const ph = gt % BUMP_CYCLE;
+    const bonk = Math.exp(-(((ph - 0.3) / 0.13) ** 2));
+    const rub = smooth01((ph - 0.35) / 0.3) * (1 - smooth01((ph - 1.75) / 0.45));
+    const settle = smooth01(gt / 0.4);
+    o[HX] += dir * (6 + 12 * bonk + 9 * rub) * settle * w;
+    o[HY] += (2 + 3 * bonk - 2 * rub) * w;
+    o[TILT] += dir * (0.1 + 0.08 * bonk + 0.26 * rub * (0.6 + 0.4 * Math.sin((ph - 0.35) * 4.5))) * w;
+    o[SQUISH] = lerp(o[SQUISH], 0.94, bonk * w);
+    o[LEAN] += dir * (0.03 + 0.02 * bonk + 0.06 * rub) * full * w;
+    o[EAR_OUT] += (0.15 + 0.3 * bonk + 0.15 * rub) * w;
+    o[EAR_FLAT] = lerp(o[EAR_FLAT], 0.9, bonk * w);
+    o[CY] -= 2 * rub * full * w;
+    o[BY] -= 3 * rub * full * w;
+    tailTo(o, w * up * settle, -40, -16, -0.8, 0.07, 0.6 + 0.5 * rub, 0.12, t * 1.4);
+  }
+}
+
+/**
+ * Kuro at a meal (0.1.62), sitting on the floor: her saucer of milk and a
+ * fish treat lie on the floor just in front of her paws (the meal layer
+ * draws them, in front of her). Lapping: head down to the saucer, elbows
+ * out, tongue flicking, then a look up licking her lips. Nibbling: sitting
+ * up a little with the treat held in both paws under her chin (the meal
+ * layer draws it between them, at hands()), nibbling at it, then chewing.
+ */
+function meals(o: Float64Array, weights: Float64Array, t: number, gt0: number, loaf: number, clock?: Float64Array): void {
+  const lap = weights[G.lap];
+  const nibble = weights[G.nibble];
+  if (lap + nibble < 0.001) return;
+  const fn = LEGS + FN * LEG_SIZE;
+  const ff = LEGS + FF * LEG_SIZE;
+  const up = 1 - loaf;
+
+  if (lap > 0.001) {
+    const gt = clock ? clock[G.lap] : gt0;
+    const w = lap;
+    const lu = lapUp(gt);
+    const down = (1 - lu) * w;
+    // A quick little flick of the tongue, the head dipping with it.
+    const flick = Math.max(0, Math.sin((gt * TAU * LAP_FLICKS) / LAP_CYCLE)) ** 2 * (1 - lu);
+    o[HY] += ((66 + 3 * flick) * (1 - lu) + 24 * lu) * (1 - 0.35 * loaf) * w;
+    o[SQUISH] = lerp(o[SQUISH], 0.93, down);
+    o[TILT] += (0.03 * Math.sin(gt * 2.1) * (1 - lu) + 0.1 * lu) * w;
+    // Chest down behind the head, shoulders hunched.
+    o[CY] += 15 * down * up;
+    o[CRX] += 4 * down;
+    o[CRY] -= 3 * down * up;
+    // Front paws a little apart on the floor, elbows out.
+    legTo(o, FN, 23, -50, 31, -9, w * up);
+    legTo(o, FF, -23, -50, -31, -9, w * up);
+    o[fn + BEND] = lerp(o[fn + BEND], -0.75, w * up);
+    o[ff + BEND] = lerp(o[ff + BEND], 0.75, w * up);
+    o[EAR_OUT] += (-0.06 * (1 - lu) + 0.1 * lu) * w;
+    // Tail up behind her, its tip curling, happy.
+    tailTo(o, w * up, -42, -16, -1.0, 0.1, 0.9 + 0.25 * Math.sin(gt * 1.3), 0.1, t * 1.5);
+  }
+
+  if (nibble > 0.001) {
+    const gt = clock ? clock[G.nibble] : gt0;
+    // Sitting up a little, the treat held in both paws under her chin: a
+    // nibble every half second or so (head down to it, paws up to meet it),
+    // then a happy chew with her head up.
+    const w = nibble;
+    const nu = nibbleUp(gt);
+    const bite = Math.max(0, Math.sin((gt * TAU * NIBBLE_BITES) / NIBBLE_CYCLE)) ** 2 * (1 - nu);
+    const chew = Math.sin((gt * TAU * NIBBLE_CHEWS) / NIBBLE_CYCLE) * nu;
+    sitUp(o, (0.5 + 0.3 * nu) * w * up);
+    o[HY] += (3 * bite - 6 * nu) * w;
+    o[TILT] += (0.12 + 0.05 * bite + 0.04 * chew + 0.06 * nu) * w;
+    o[SQUISH] = lerp(o[SQUISH], 0.96, bite * w);
+    o[EAR_OUT] += (0.08 + 0.06 * nu) * w;
+    shoulder(o, FN, 3, -10 * up, w);
+    shoulder(o, FF, -3, -10 * up, w);
+    // Under the mouth, the paws close round the treat (lower while she chews).
+    headPoint(o, o[TURN] * 16, 64 - 6 * bite + 12 * nu);
+    const x = onHead.x;
+    const y = onHead.y;
+    paw(o, FN, x + 13, y, w, -0.45, 0.35, 0);
+    paw(o, FF, x - 13, y, w, 0.45, 0.35, 0);
+    over(o, w, w);
+    tailWave(o, 0.18 * w, t * 1.6, 0.25 * w);
+  }
+}
+
 // ------------------------------------------------------------- face
 
 // Eye styles (weights): open, happy ^^, closed (asleep), cross ><.
@@ -1411,6 +1870,128 @@ function idleFace(f: Float64Array, gesture: Gesture, gt: number): void {
       f[F_BLUSH] = 0.95;
       f[F_OPEN_M] = 0.1 + 0.06 * Math.sin(gt * 2.4);
       break;
+    // Cat habits (0.1.62).
+    case "groom": {
+      // Eyes half closed (nearly shut while washing), the tongue out licking the paw.
+      const wash = groomWash(gt);
+      const lick = Math.max(0, Math.sin(gt * 12)) * (1 - wash);
+      style(f, wash > 0.5 ? F_HAPPY : F_OPEN);
+      f[F_LID] = 0.42;
+      f[F_LID_TILT] = -0.14;
+      f[F_ROUND] = 0.2;
+      f[F_OPEN_M] = (0.55 + 0.3 * lick) * (1 - wash);
+      f[F_WIDE_M] = 0.5;
+      f[F_MOUTH_W] = wash;
+      f[F_BLUSH] = 0.35;
+      break;
+    }
+    case "knead":
+      // Squinting happily, purring.
+      style(f, F_HAPPY);
+      f[F_BLUSH] = 0.85;
+      f[F_EAR_OUT] = 0.1;
+      break;
+    case "pounce":
+      // Hunting eyes: wide, pupils huge, ears forward; a little open mouth as she springs.
+      style(f, F_OPEN);
+      f[F_ROUND] = 1;
+      f[F_WIDE] = 0.12;
+      f[F_EAR_OUT] = -0.15;
+      f[F_OPEN_M] = 0.3 * Math.sin(clamp(((gt % POUNCE_CYCLE) - 1.15) / 0.6, 0, 1) * Math.PI);
+      f[F_WIDE_M] = 0.6;
+      break;
+    case "bat":
+      style(f, F_OPEN);
+      f[F_ROUND] = 0.95;
+      f[F_WIDE] = 0.08;
+      f[F_EAR_OUT] = -0.12;
+      f[F_OPEN_M] = 0.18;
+      f[F_WIDE_M] = 0.5;
+      f[F_MOUTH_W] = 0.4;
+      break;
+    case "slowBlink":
+      // Soft, sleepy-sweet eyes; the slow blinks are the body's.
+      style(f, F_OPEN);
+      f[F_LID] = 0.3;
+      f[F_LID_TILT] = -0.14;
+      f[F_ROUND] = 0.5;
+      f[F_BLUSH] = 0.6;
+      break;
+    case "rollOver":
+      // Big round eyes and a happy little "mew", upside down.
+      style(f, F_OPEN);
+      f[F_ROUND] = 0.9;
+      f[F_WIDE] = 0.05;
+      f[F_OPEN_M] = 0.35;
+      f[F_WIDE_M] = 0.75;
+      f[F_BLUSH] = 0.7;
+      break;
+    case "loaf":
+      // Content: eyes half closed, a soft blush.
+      style(f, F_OPEN);
+      f[F_LID] = 0.45;
+      f[F_LID_TILT] = -0.15;
+      f[F_ROUND] = 0.3;
+      f[F_BLUSH] = 0.4;
+      f[F_EAR_OUT] = 0.08;
+      break;
+    case "catStretch": {
+      // Eyes squeezed shut in the stretch, then the little yawn with the fangs out.
+      const b = stretchCurve(gt);
+      const y = stretchYawn(gt);
+      style(f, y > 0.25 ? F_CROSS : b > 0.45 ? F_HAPPY : F_OPEN);
+      f[F_LID] = y > 0.25 || b > 0.45 ? 0 : 0.3;
+      f[F_LID_TILT] = -0.1;
+      f[F_OPEN_M] = 1.4 * y;
+      f[F_WIDE_M] = 1 + 0.2 * y;
+      f[F_FANGS] = y;
+      f[F_MOUTH_W] = 1 - y;
+      f[F_EAR_OUT] = 0.1 + 0.25 * y;
+      f[F_BLUSH] = 0.3;
+      break;
+    }
+    case "tailChase": {
+      // Wide-eyed after her tail, then a dizzy little "o" (the pupils circle: the body).
+      const dz = chaseDizzy(gt);
+      style(f, F_OPEN);
+      f[F_ROUND] = lerp(1, 0.6, dz);
+      f[F_WIDE] = 0.1 * (1 - dz);
+      f[F_OPEN_M] = 0.3 + 0.08 * dz;
+      f[F_WIDE_M] = 0.55;
+      f[F_MOUTH_W] = 0.2;
+      f[F_BLUSH] = 0.3 + 0.3 * dz;
+      break;
+    }
+    case "headBump":
+      style(f, F_HAPPY);
+      f[F_BLUSH] = 0.9;
+      f[F_EAR_OUT] = 0.12;
+      break;
+    // At a meal (0.1.62).
+    case "lap": {
+      // Eyes shut in delight, a little tongue lapping; looking up, licking her lips twice.
+      const lu = lapUp(gt);
+      const p = gt % LAP_CYCLE;
+      const flick = Math.max(0, Math.sin((gt * TAU * LAP_FLICKS) / LAP_CYCLE));
+      const lick = Math.max(0, Math.sin(clamp((p - 3.75) / 0.8, 0, 1) * 2 * Math.PI)) ** 0.6;
+      style(f, lu > 0.5 ? F_OPEN : F_HAPPY);
+      f[F_ROUND] = 0.75;
+      f[F_BLUSH] = 0.8;
+      f[F_OPEN_M] = (0.32 + 0.3 * flick) * (1 - lu) + 0.5 * lick * lu;
+      f[F_WIDE_M] = 0.55;
+      f[F_MOUTH_W] = lu * (1 - lick);
+      break;
+    }
+    case "nibble": {
+      // A happy squint, chewing.
+      const chew = Math.max(0, Math.sin((gt * TAU * NIBBLE_CHEWS) / NIBBLE_CYCLE));
+      style(f, F_HAPPY);
+      f[F_BLUSH] = 0.9;
+      f[F_OPEN_M] = 0.08 + 0.22 * chew;
+      f[F_WIDE_M] = 0.7;
+      f[F_MOUTH_W] = 0.5;
+      break;
+    }
   }
 }
 

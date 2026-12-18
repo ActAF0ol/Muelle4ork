@@ -6,13 +6,22 @@ import {
   DANCES,
   EMBRACE_FACING,
   EMBRACE_GAP,
+  FEED_AT,
   KISS_FACING,
   KISS_GAP,
+  MEALS,
+  MEAL_CAT_OFFSET,
+  MEAL_GAP,
+  MEAL_TABLE_TOP,
+  MEAL_TABLE_WIDTH,
   PET_GAP,
   restingMotion,
   type Body,
   type Dance,
   type Gesture,
+  type HandItem,
+  type Meal,
+  type MealTable,
   type Motion,
   type Mood,
   type Point,
@@ -32,9 +41,38 @@ import type {
   Typing,
 } from "./desktop";
 import type { Effects } from "./fx";
-import { Chatter, gameLine, reactLine, type ChatterInput, type Kind, type LifeEvent, type Remark, type Speaker } from "./chatter";
-import { buildPlan, canPlay, gamesFor, isDance, isGame, plays, PHRASE_SECONDS, sideBySide, Social, type GameKind, type Meet, type Plan, type Session } from "./social";
+import { Chatter, gameLine, reactLine, type ChatterInput, type GameMoment, type Kind, type LifeEvent, type Remark, type Speaker } from "./chatter";
+import {
+  actAt,
+  buildMealPlan,
+  buildPlan,
+  canPlay,
+  gamesFor,
+  isDance,
+  isGame,
+  MEAL_INVITES,
+  MEET_WAIT,
+  mealTable,
+  plays,
+  PHRASE_SECONDS,
+  planLength,
+  servedItem,
+  sideBySide,
+  Social,
+  START_LEAD,
+  type Act,
+  type GameKind,
+  type Meet,
+  type Phase,
+  type Plan,
+  type Session,
+} from "./social";
 import { Life, type LifeInput, type LifeIntent } from "./life";
+import { MEAL_FADE_OUT } from "./meal/geometry";
+import { personalityOf, type Personality } from "./personality";
+import { profileOf, type Profile } from "./profiles";
+import { pickPhrase, voiceOf, type PhraseKey } from "./voices";
+import { catState, greeting, LIVELY, nextHabit, PLAY, PLAY_REACH, QUICK, urgent, type CatState } from "./cat/habits";
 
 /** The part of a window's top edge she can use (visible, on a screen, not at its very top). */
 interface Spot {
@@ -80,8 +118,12 @@ type Mode =
   | "tucked"
   | "hidden";
 
-/** Why she is tucked away: a maximized window, the menu, or the user typing where she was (0.1.60). */
-type TuckReason = "maximized" | "asked" | "typing";
+/**
+ * Why she is tucked away: a maximized window, the menu, the user typing
+ * where she was (0.1.60), or a shy one peeking in from the edge for a
+ * while (0.1.62; she comes back by herself).
+ */
+type TuckReason = "maximized" | "asked" | "typing" | "shy";
 
 type Step =
   | {
@@ -120,11 +162,15 @@ export interface ChatterLike {
   next(input: ChatterInput): Remark | null;
   now(input: ChatterInput): Remark;
   spoke(now: number): void;
+  /** Her personality changed in the settings (0.1.62). */
+  setPersonality?(personality: Personality): void;
 }
 
 export interface BrainOptions {
   /** Her name, for her remarks and her chats with the others. */
   name?: string;
+  /** Her `companion_id` (a built-in name or `user-…`): her personality is `settings.personalities[id]` (0.1.62). */
+  id?: string;
   /** The wall clock in ms, the same for every companion on the machine (`Date.now`); shared game starts use it. */
   clock?: () => number;
   /** What she says on her own; a `Chatter` when left out. */
@@ -135,24 +181,44 @@ export interface BrainOptions {
   life?: LifeLike;
 }
 
+/** A meal on now, for the page to draw (0.1.62): the table, what each place holds, and what she holds. */
+export interface MealView {
+  table: MealTable;
+  /** What each place (left to right) holds now: off the table while in a hand. */
+  held: (HandItem | null)[];
+  /** What she holds (drawn at her hands), and her gesture and its time (for a bite on the fork, a cup's tilt). */
+  item: HandItem | null;
+  gesture: Gesture;
+  gestureTime: number;
+  /** Her own height on screen, physical pixels (sizes what she holds; Kuro is smaller than her window's H). */
+  height: number;
+  /** Seconds into the gesture before `item` shows (Kuro's treat, handed over at FEED_AT); 0 or left out: at once. */
+  itemFrom?: number;
+  /** 1 or left out; less while the table of a meal cut short fades out (the whole layer). */
+  fade?: number;
+}
+
 /** What the brain needs of `Life` (tests bring their own). */
 export interface LifeLike {
   next(input: LifeInput): LifeIntent;
-  did(kind: "game" | "chat" | "visit" | "react", now: number, partner?: number, game?: GameKind): void;
+  did(kind: "game" | "chat" | "visit" | "react" | "meal", now: number, partner?: number, game?: GameKind): void;
   saw(event: LifeEvent, about: number, now: number): void;
 }
 
 /** The moments companions tell each other about (chatter.ts LifeEvent). */
-const MOMENTS: readonly LifeEvent[] = ["arrive", "back", "wake", "nap", "dance", "held", "dropped", "patted", "petted", "won", "remark", "leave"];
+const MOMENTS: readonly LifeEvent[] = ["arrive", "back", "wake", "nap", "dance", "held", "dropped", "patted", "petted", "won", "remark", "leave", "meal"];
+/**
+ * A moment of hers only the brains use (0.1.62): the user started playing
+ * with her (chasing the pointer). With "patted" and "held" it makes a
+ * jealous one look over. Sent as a "moment" like the others; Life ignores it.
+ */
+type Attention = "played";
 
 type Weighted = readonly (readonly [Gesture, number])[];
 
-// Idle gestures by where she is, and when the pointer is near (0.1.59).
-const STAND_IDLES: Weighted = [["sway", 3], ["bounce", 2], ["heart", 1.4], ["peace", 1.4], ["tilt", 2], ["search", 1.2]];
-const EDGE_IDLES: Weighted = [["kick", 3.5], ["chin", 2.2], ["sway", 2], ["tilt", 1.6]];
-const FLOOR_IDLES: Weighted = [["chin", 3], ["hug", 1.6], ["sway", 2.4]];
-const NEAR_IDLES: Weighted = [["waveBoth", 2], ["fingerHeart", 1.6], ["peace", 1.6]];
-/** Her little phrases: now and then while calm, welcome back, curious, patted a lot. Kuro has a cat's. */
+// Idle gestures by where she is, and when the pointer is near: her
+// personality's (profiles.ts; sweet's are today's, 0.1.59).
+/** Today's little phrases: now and then while calm, welcome back, curious, patted a lot. Kuro has a cat's. Her personality's voice may have its own. */
 const PHRASES = {
   vrm: { idle: ["Kawaii ne~", "Ehehe~", "♪~", "Kawaii!"], back: "Okaeri~!", curious: "Mmm~?", patted: "Meccha kawaii!", alone: "No one to play with~" },
   cat: { idle: ["Nya~", "Nyaa~♪", "Purr~"], back: "Okaeri nya~!", curious: "Mrrp?", patted: "Purrrr~♪", alone: "Mrrp…" },
@@ -230,6 +296,46 @@ const VAGUE_TALL = 0.45;
 const ZONE_SETTLE = 0.35;
 /** Tucking away is for typing that goes on (a click or Alt+Tab can look like a few keys). */
 const TUCK_AFTER = 1.2;
+// Personalities (0.1.62).
+/** A jealous look at another one getting the user's attention, at most this often (seconds). */
+const JEALOUS_GAP = 12;
+/** She minds only when the other one is this close (her heights), on her screen. */
+const JEALOUS_NEAR = 8;
+/** Apps she keeps quiet for (as the chatter does): her little phrases too. */
+const QUIET_APPS: ReadonlySet<string> = new Set(["meeting", "video", "game"]);
+
+/** A meal she asked "whoever" to, called off this way, she eats on her own (not when the user asked her for something else, or she was picked up). */
+function aloneAfter(why: string): boolean {
+  return why === "declined" || why === "no answer" || why === "late" || why === "route" || why === "gone" || why === "plan" || why === "typing" || why.startsWith("partner");
+}
+/**
+ * Moves a ledge meet's spots as its window moved from `meet.edge` to
+ * [left, right] (a move shifts both ends alike; a resize, one: then the spots
+ * stay, as she does), and makes that the edge they're set against. The shift.
+ */
+function lineUp(meet: Meet, left: number, right: number): number {
+  const e = meet.edge;
+  if (!e) return 0;
+  const dl = left - e.left;
+  const dr = right - e.right;
+  const dx = Math.abs(dl - dr) <= 2 ? (dl + dr) / 2 : 0;
+  meet.x0 += dx;
+  meet.x1 += dx;
+  meet.edge = { left, right };
+  return dx;
+}
+
+/**
+ * The window's whole top edge under her, where she knows it: reported since
+ * she landed, or the piece she landed on with neither end cut by something in
+ * front (then it is the whole edge, and any move since would have been reported).
+ */
+function wholeEdge(s: Support & { kind: "ledge" }): { left: number; right: number } | null {
+  return s.edgeKnown || (!s.cutLeft && !s.cutRight) ? { left: s.edgeLeft, right: s.edgeRight } : null;
+}
+
+/** What a woman says as she sits down alone after all. */
+const ALONE_LINES = ["Guess it's just me~", "Table for one, then~ ♪", "Just me today~"];
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const finite = (...values: number[]) => values.every(Number.isFinite);
@@ -252,6 +358,13 @@ function kindOf(p: Peer): Kind {
 }
 
 /** How far she turns to her partner for a gesture of a game (Motion.facing magnitude). */
+/** How far she turns to her partner at a meal: mostly forward while eating, more to clink, feed or be fed. */
+function mealFacing(g: Gesture): number {
+  if (g === "cheers" || g === "feedBite" || g === "takeBite") return 0.55;
+  if (g === "lap" || g === "nibble" || g === "groom") return 0.25;
+  return 0.22;
+}
+
 function facingFor(g: Gesture): number {
   if (isDance(g)) return 0.4;
   if (g === "embrace") return EMBRACE_FACING;
@@ -273,7 +386,7 @@ function stream(seed: number): () => number {
 
 const overlaps = (l: number, t: number, r: number, b: number, z: Rect) => l < z.right && r > z.left && t < z.bottom && b > z.top;
 
-/** A weighted pick from a table that never repeats `not` (no allocation). */
+/** A weighted pick from a table (her personality's, `Profile.stand` and so on) that never repeats `not` (no allocation). */
 function pickGesture(table: Weighted, not: Gesture): Gesture {
   let total = 0;
   for (let i = 0; i < table.length; i++) if (table[i][0] !== not) total += table[i][1];
@@ -302,6 +415,14 @@ function idleSpan(g: Gesture): number {
       return 2.4 + Math.random() * 2;
     case "yawn":
       return 2.2;
+    // Personality gestures held a while (0.1.62).
+    case "armsCrossed":
+    case "handsOnHips":
+    case "stare":
+    case "tapFoot":
+    case "fidget":
+    case "hairTwirl":
+      return 3 + Math.random() * 3;
     default:
       return 2 + Math.random() * 1.8;
   }
@@ -317,6 +438,14 @@ function idleMood(g: Gesture): Mood {
       return "neutral";
     case "yawn":
       return "sleepy";
+    case "armsCrossed":
+    case "tapFoot":
+    case "fidget":
+      return "neutral";
+    case "hairTwirl":
+      return "relaxed";
+    case "pout":
+      return "angry";
     default:
       return "happy";
   }
@@ -461,6 +590,9 @@ export class Brain {
   private noteAt = -1;
   private nextNoteAt = 20;
   private patTime = 0;
+  /** Kuro's habits (0.1.62, cat/habits.ts): what her planner goes by, filled in place, and what she noticed. */
+  private readonly catNow: CatState = catState();
+  private readonly kuro = { napping: false, wokeAt: -1000, stretched: true, pettedAt: -1000, stroke: 0, quickAt: -1000, playedAt: -1000 };
 
   // Curiosity: what she looks at, in screen pixels.
   private attn: Attn = "ahead";
@@ -528,7 +660,7 @@ export class Brain {
   /** The game she last told Life about (its id). */
   private lifeDid = "";
   /** When she last told the others of each of her moments (brain time). */
-  private readonly momentAt = new Map<LifeEvent, number>();
+  private readonly momentAt = new Map<LifeEvent | Attention, number>();
   /** Told the others she is out (once there were others). */
   private arrived0 = false;
   private lastScreen = -1;
@@ -551,6 +683,30 @@ export class Brain {
   /** "Play" from the menu while she was in the air: once she is down (-1 the nearest one, -2 none). */
   private pendingPlay = -2;
   private pendingGame: GameKind | undefined = undefined;
+  /**
+   * Meals (0.1.62). `mealWanted`: the meal of an invite of hers (the plan
+   * she makes serves it). `solo`: a meal on her own, run here like a
+   * session with nobody (partner -1). `heldItem`: what she holds now
+   * (Motion.item); `mealLook`: the table in front of her while she eats.
+   */
+  private mealWanted: Meal = "cafe";
+  private solo: Session | null = null;
+  private soloCount = 0;
+  private heldItem: HandItem | null = null;
+  private mealLook: Point | null = null;
+  private readonly mealAt: Point = { x: 0, y: 0 };
+  private mealView: MealView | null = null;
+  private mealTableOf = "";
+  private mealTableNow: MealTable | null = null;
+  /** Seconds into the step's gesture before what she holds shows (a treat handed to Kuro). */
+  private heldFrom = 0;
+  /** A meal that ended before its time: its table fades out (wall ms it is gone by). */
+  private mealFading: MealView | null = null;
+  private mealFadeUntil = 0;
+  /** A meal she asked "whoever" to (a woman): alone if nobody comes. */
+  private mealAlone: Meal | null = null;
+  /** …then: she eats on her own from this time (her clock). */
+  private soloLater: { meal: Meal; at: number } | null = null;
   /** Hearts during a hug or while purring, and the one heart of a peck, in the step playing. */
   private gameHeartIn = 0;
   private popShown = false;
@@ -607,6 +763,22 @@ export class Brain {
   /** Since when the user has been at the computer without a break of 5 minutes (-1: away now). */
   private activeSince = 0;
   private readonly chatterInput: ChatterInput;
+  // Personality (0.1.62).
+  /** Her `companion_id`, to find her personality in the settings ("" when not known: sweet). */
+  private readonly id: string;
+  /** Her personality (always sweet for Kuro) and how it behaves. */
+  private personality: Personality = "sweet";
+  private prof: Profile;
+  /** Being patted, the frame before (for what she does once the pats stop). */
+  private wasPatted = false;
+  /** Chasing the pointer, the frame before (the user playing with her: the others hear of it). */
+  private wasChasing = false;
+  /** When she was put down or thrown (-1: not since landing), for what she does on landing. */
+  private droppedAt = -1;
+  /** A shy peek from a screen's edge lasts until then. */
+  private peekUntil = 0;
+  /** When she last minded another one getting the user's attention. */
+  private jealousAt = -100;
 
   constructor(
     private readonly body: Body,
@@ -619,11 +791,14 @@ export class Brain {
     this.settings = settings;
     this.kind = body.kind;
     this.name = options.name ?? (body.kind === "cat" ? "Kuro" : "Mate");
+    this.id = typeof options.id === "string" ? options.id : "";
+    this.personality = this.personalityIn(settings);
+    this.prof = profileOf(this.personality, this.kind);
     this.clock = options.clock ?? Date.now;
     this.wall = this.clock();
     const seed = options.seed ?? (this.wall % 2147483647) + 7919 * (index + 1);
     this.rand = stream(seed);
-    this.chatter = options.chatter ?? new Chatter(this.kind, this.name, index, this.rand);
+    this.chatter = options.chatter ?? new Chatter(this.kind, this.name, index, this.rand, this.personality);
     // Life has a stream of its own, so the rest of her doesn't change with it.
     this.life = options.life ?? new Life(index, this.kind, stream(seed + 4241));
     this.lifeInput = {
@@ -635,6 +810,7 @@ export class Brain {
       userHere: false,
       typing: false,
       height: 0,
+      appetite: this.prof,
     };
     this.chatterInput = {
       now: 0,
@@ -652,6 +828,7 @@ export class Brain {
       send: (to, message) => this.desktop.social(to, message),
       willPlay: (game, from, meet, picked) => this.willPlay(game, from, meet, picked),
       goTo: (meet, role) => this.goMeet(meet, role),
+      settle: (meet) => this.settleMeet(meet),
       plan: (game, partner) => this.makePlan(game, partner),
       ended: (why, session) => this.gameEnded(why, session),
     });
@@ -765,9 +942,13 @@ export class Brain {
   private relayout(screen?: Screen): void {
     const index = screen ? this.surfaces.screens.indexOf(screen) : this.windowScreen();
     const s = screen ?? this.surfaces.screens[index] ?? fallbackScreen();
+    const was = this.H;
+    const moved = index !== this.layoutScreen;
     this.layoutScreen = index;
     this.scale = s.scale;
     this.H = this.sizeOn(s);
+    // At the table already, she no longer fits it (the size setting, the work area): the meal ends, the table fades.
+    if (this.H !== was) this.mealOutgrown(moved);
     this.win.w = Math.round(this.H * WINDOW_WIDTH);
     this.win.h = Math.round(this.H * WINDOW_HEIGHT);
     const k = 1 / this.scale;
@@ -1098,8 +1279,9 @@ export class Brain {
     this.ambient = true;
     this.lastAmbient = name;
     if (this.moodUntil < this.time) this.mood(face, seconds);
-    // Now and then a heart for the loving ones, a note for the humming.
-    if ((name === "heart" || name === "fingerHeart" || name === "hug") && this.time >= this.nextHeartAt && Math.random() < 0.65) {
+    // Now and then a heart for the loving ones (as her personality has them), a note for the humming.
+    const loving = name === "heart" || name === "fingerHeart" || name === "hug" || name === "stare" || name === "blowKiss";
+    if (loving && this.time >= this.nextHeartAt && Math.random() < 0.65 * this.prof.hearts) {
       this.heartAt = this.time + Math.min(seconds * 0.5, name === "hug" ? 1.3 : 0.9);
     } else if (name === "sway" && this.time >= this.nextNoteAt && Math.random() < 0.5) {
       this.noteAt = this.time + Math.min(seconds * 0.5, 1.4);
@@ -1116,9 +1298,82 @@ export class Brain {
     this.moodUntil = this.time + seconds;
   }
 
-  /** 0 lazy … 1 wild. */
+  /** 0 lazy … 1 wild: the "lively" slider, as her personality takes it (spunky livelier, shy calmer). */
   private activity(): number {
-    return share(this.settings.activity, 0.5);
+    return clamp(share(this.settings.activity, 0.5) * this.prof.activity, 0, 1);
+  }
+
+  // ---------------------------------------------------------------- personality (0.1.62)
+
+  /** Her personality as the settings name it (her built-in one, else sweet); Kuro is always sweet. */
+  private personalityIn(s: CompanionSettings): Personality {
+    if (this.kind === "cat") return "sweet";
+    return personalityOf(s && typeof s.personalities === "object" ? s.personalities : undefined, this.id);
+  }
+
+  /** Settings came: a new personality takes over at once (her current idle gesture gives way). */
+  private followPersonality(s: CompanionSettings): void {
+    const next = this.personalityIn(s);
+    if (next === this.personality) return;
+    this.personality = next;
+    this.prof = profileOf(next, this.kind);
+    this.lifeInput.appetite = this.prof;
+    this.chatter.setPersonality?.(next);
+    if (this.ambient && this.gestureUntil > this.time) this.gestureUntil = this.time;
+    this.ambientIn = Math.min(this.ambientIn, 0.6);
+  }
+
+  /**
+   * A little phrase in her own words: her voice's for `key` when it has
+   * some (now and then today's instead), else today's `fallback`, drawn as
+   * it always was (so sweet draws the same numbers). Null: nothing to say.
+   */
+  private words(key: PhraseKey, fallback: readonly string[] | string | null, name?: string): string | null {
+    if (this.kind === "cat" || !voiceOf(this.personality).phrase?.[key]?.length) {
+      if (fallback === null || typeof fallback === "string") return fallback;
+      return fallback.length ? fallback[Math.floor(Math.random() * fallback.length)] : null;
+    }
+    return pickPhrase(this.personality, key, fallback, Math.random, name);
+  }
+
+  /** A line for a game moment in her own words (`partner`: the other one's name, where the line uses it). */
+  private gameWords(moment: GameMoment, partner?: string): string {
+    return gameLine(moment, this.kind, this.rand, this.personality, partner);
+  }
+
+  /** Herself as the chats and reactions know her. */
+  private speaker(): Speaker {
+    return this.kind === "cat" ? { kind: "cat", name: this.name } : { kind: "vrm", name: this.name, personality: this.personality };
+  }
+
+  /**
+   * Another one as the chats and reactions know her: with her personality
+   * when the peer names her `companion_id` (`id`, should the mate process
+   * relay it), else without (the lines then take her as sweet).
+   */
+  private speakerOf(p: Peer): Speaker {
+    const kind = kindOf(p);
+    const name = String(p.name ?? "");
+    const id = (p as Peer & { id?: unknown }).id;
+    if (kind === "vrm" && typeof id === "string" && id) return { kind, name, personality: personalityOf(this.settings.personalities, id) };
+    return { kind, name };
+  }
+
+  /** Her own take on a free pose (the win cheer, the loser's pout, the pose after a dance). */
+  private own(g: Gesture): Gesture {
+    return this.prof.swap[g] ?? g;
+  }
+
+  /** Whether the app in front is one she keeps quiet for (a meeting, a video, a game). */
+  private quietApp(): boolean {
+    const app = this.context?.app;
+    return typeof app === "string" && QUIET_APPS.has(app);
+  }
+
+  /** Whether a point (screen px) is on her screen. */
+  private onHerScreen(p: Point): boolean {
+    const s = this.surfaces.screens[this.screenAt(this.pos.x, this.pos.y)];
+    return !!s && p.x >= s.bounds.left && p.x <= s.bounds.right && p.y >= s.bounds.top && p.y <= s.bounds.bottom;
   }
 
   /** Time scale from `activity`: 4 lazy (slower decisions, longer lounging) … 1 … 0.25 wild. */
@@ -1215,7 +1470,7 @@ export class Brain {
       // pat, picking her up, "wake" or an alarm (the mouse moving or typing
       // used to end it too).
       if (!this.napAsked && back) {
-        this.wake();
+        this.wake(false, was >= AWAY);
         if (was >= AWAY) this.welcomeAt = this.time + 2.4;
       }
       return;
@@ -1238,10 +1493,11 @@ export class Brain {
   /** The user is back after a while away: a happy greeting. */
   private welcomeBack(): void {
     if (!this.support || !(this.mode === "idle" || this.mode === "sit" || this.mode === "rest") || !this.free()) return;
-    this.ambientGesture(this.lastAmbient === "waveBoth" ? "fingerHeart" : Math.random() < 0.6 ? "waveBoth" : "fingerHeart", 2.6, "happy");
+    const [first, second] = this.prof.back;
+    this.ambientGesture(this.lastAmbient === first ? second : Math.random() < 0.6 ? first : second, 2.6, "happy");
     this.mood("happy", 2.6);
     this.pointerInterest = 1;
-    this.phrase(PHRASES[this.body.kind].back, true);
+    this.phrase(this.words("back", PHRASES[this.body.kind].back), true);
   }
 
   private onLedge(l: Ledge | null): void {
@@ -1294,9 +1550,47 @@ export class Brain {
     for (const step of this.plan) if (step.kind === "walk") step.x += dx;
     const game = this.social.session;
     if (game && game.meet.on === "ledge" && game.meet.window === s.window) {
-      this.meetX += dx;
+      // Spots set against a known edge follow the window from that edge: the same in
+      // both windows, whichever heard of a move first (the invite on its way or not).
+      const lined = game.meet.edge !== undefined;
+      const mdx = lined ? lineUp(game.meet, l.left, l.right) : dx;
+      this.meetX += mdx;
       game.meet.y = next.top;
+      if (game.game === "meal") this.shiftMeal(game, mdx, next.top, !lined);
     }
+    const solo = this.solo;
+    if (solo && solo.meet.on === "ledge" && solo.meet.window === s.window) {
+      this.meetX += dx;
+      this.shiftMeal(solo, dx, next.top);
+    }
+  }
+
+  /**
+   * The window a meal is on moved: the table rides along with it. Both diners
+   * stand on that window and hear of the same move, so each window shifts its
+   * spots and its table alike (a table made after the move starts from the
+   * shifted spots: the same).
+   */
+  private shiftMeal(s: Session, dx: number, top: number, spots = true): void {
+    if (spots) {
+      s.meet.x0 += dx;
+      s.meet.x1 += dx;
+    }
+    s.meet.y = top;
+    const t = this.mealTableNow;
+    if (t && this.mealTableOf === s.id) this.mealTableNow = { ...t, x: t.x + dx, ground: top };
+  }
+
+  /**
+   * An invite's spots on the window she stands on, lined up with that window's
+   * edge as she knows it (it may have moved since the inviter set them, or she
+   * may not have heard of a move the inviter had).
+   */
+  private settleMeet(meet: Meet): void {
+    const s = this.support;
+    if (meet.on !== "ledge" || !meet.edge || s?.kind !== "ledge" || s.window !== meet.window) return;
+    const edge = wholeEdge(s);
+    if (edge) lineUp(meet, edge.left, edge.right);
   }
 
   private onFullscreen(covered: boolean): void {
@@ -1332,7 +1626,8 @@ export class Brain {
       // Things that changed while she was away.
       if (mode === "tucked" && this.tuckReason === "maximized" && (!this.maximized || !this.settings.tuckWhenMaximized)) this.comeBack();
       else if (mode === "tucked" && this.tuckReason === "typing" && !this.typingOn) this.comebackAt = Math.min(this.comebackAt, this.time + 2);
-      else if (mode !== "tucked" && this.maximized && this.settings.tuckWhenMaximized) this.tuckAway("maximized");
+      else if (mode === "tucked" && this.tuckReason === "shy" && this.keptTucked()) this.tuckReason = "maximized";
+      else if (mode !== "tucked" && this.keptTucked()) this.tuckAway("maximized");
       const alarm = this.pendingAlarm;
       this.pendingAlarm = null;
       if (alarm && this.time - alarm.at < 600) this.onAlarm(alarm.label);
@@ -1342,13 +1637,20 @@ export class Brain {
   private onMaximized(covered: boolean): void {
     this.maximized = covered;
     if (!this.settings.tuckWhenMaximized || this.mode === "hidden") return;
-    if (covered && this.mode !== "tucked") this.tuckAway("maximized");
-    else if (!covered && this.mode === "tucked" && this.tuckReason === "maximized") this.comeBack();
+    // Peeking (shy) already: she stays tucked for the window now.
+    if (covered) this.tuckAway("maximized");
+    else if (this.mode === "tucked" && this.tuckReason === "maximized") this.comeBack();
+  }
+
+  /** A maximized window in front, and she tucks away for those (the setting). */
+  private keptTucked(): boolean {
+    return this.maximized && this.settings.tuckWhenMaximized;
   }
 
   private onSettings(s: CompanionSettings): void {
     const before = this.settings;
     this.settings = s;
+    this.followPersonality(s);
     if (s.size !== before.size || !this.started) this.relayout();
     if (!s.tuckWhenMaximized && this.mode === "tucked" && this.tuckReason === "maximized") this.comeBack();
     else if (s.tuckWhenMaximized && !before.tuckWhenMaximized && this.maximized && this.mode !== "hidden") this.tuckAway("maximized");
@@ -1373,6 +1675,11 @@ export class Brain {
     else if (typeof name === "string" && name.startsWith("play:")) {
       const m = /^play:(\d{1,4})(?::(\w{1,24}))?$/.exec(name);
       if (m) this.playWith(Number(m[1]), m[2]);
+    }
+    else if (typeof name === "string" && (name === "meal" || name.startsWith("meal:"))) {
+      // "Eat together": a surprise, a meal, or a meal with someone (her own index: on her own).
+      const m = /^meal(?::(cafe|meal|dessert)(?::(\d{1,4}))?)?$/.exec(name);
+      if (m) this.mealCommand(m[1] as Meal | undefined, m[2] === undefined ? -1 : Number(m[2]));
     }
     else if (name === "dance") this.danceNow(DANCES[Math.min(DANCES.length - 1, Math.floor(this.rand() * DANCES.length))]);
     else if (typeof name === "string" && name.startsWith("dance:")) {
@@ -1430,6 +1737,11 @@ export class Brain {
   /** Her height on screen, physical pixels. */
   get height(): number {
     return this.H;
+  }
+
+  /** A meal on now, for the page to draw (0.1.62); null otherwise (cheap: a field). */
+  get meal(): MealView | null {
+    return this.mode === "hidden" ? null : this.mealView;
   }
 
   /** Whether the pointer should stay caught (held, or over the character). */
@@ -1504,29 +1816,42 @@ export class Brain {
     // Clicked a lot while playing: she has had enough of the game.
     if (n > 2) this.endEngaged("clicked");
     if (n <= 2) {
-      this.mood("surprised", 0.7);
+      // Her personality's answer to a poke: today's startled hop, or a gesture of her own.
+      const poke = this.prof.poked;
+      this.mood(poke.mood, 0.7);
       this.fx.bang({ x: head.x + head.r * 0.9, y: head.y - head.r * 1.4 });
       // Busy playing or dancing, a startle is all.
       if (this.support && (this.mode === "idle" || this.mode === "walk") && !this.engaged()) {
-        // A little startled hop, which ends whatever she was on her way to do.
+        // Whatever she was on her way to do ends: a little startled hop (today's), or her gesture.
         this.plan = [];
         this.inspecting = -1;
         this.settleFloor();
-        this.vel.x = 0;
-        this.vel.y = -1.5 * this.H;
-        this.setSupport(null);
-        this.enter("air");
+        if (poke.gesture === null) {
+          this.vel.x = 0;
+          this.vel.y = -1.5 * this.H;
+          this.setSupport(null);
+          this.enter("air");
+        } else {
+          // She stops and answers with a gesture instead.
+          if (this.mode === "walk") this.enter("idle");
+          this.ideaIn = Math.max(this.ideaIn, 2.4);
+          this.gesture(poke.gesture, 2);
+          this.mood(poke.mood, 2);
+        }
       }
+      this.phrase(this.words("poked", null), true);
     } else if (n <= 4) {
       this.mood("angry", 2.2);
       this.gesture("none", 0);
       this.facing = this.cursor.x > this.pos.x ? -0.5 : 0.5;
     } else {
-      this.mood("angry", 3);
-      this.gesture("shy", 2.6);
+      const lots = this.prof.pokedLots;
+      this.mood(lots.mood, 3);
+      this.gesture(lots.gesture ?? "shy", 2.6);
       this.clicks = [];
-      // Then walk away from the pointer.
-      if (this.support) {
+      this.phrase(this.words("pokedLots", null), true);
+      // Then walk away from the pointer (not those who love the attention).
+      if (this.support && lots.leave) {
         const away = this.pos.x + (this.cursor.x > this.pos.x ? -1 : 1) * this.H * 1.4;
         this.plan = [{ kind: "walk", x: clamp(away, this.support.left, this.support.right) }];
         if (this.mode === "walk") this.enter("idle");
@@ -1537,6 +1862,8 @@ export class Brain {
 
   private pickUp(): void {
     if (this.mode === "hidden" || this.mode === "held") return;
+    // A word as she is lifted (not out of a nap, not while the user types).
+    this.phrase(this.words("pickedUp", null), true);
     this.endEngaged("held");
     this.pendingDance = null;
     this.pendingPlay = -2;
@@ -1560,7 +1887,7 @@ export class Brain {
     this.sitAfterLanding = false;
     this.enter("held");
     this.gesture("none", 0);
-    this.mood("surprised", 0.7);
+    this.mood(this.prof.pickedUp, 0.7);
     this.endVisit();
     this.moment("held");
   }
@@ -1580,6 +1907,7 @@ export class Brain {
     }
     const speed = Math.hypot(this.vel.x, this.vel.y);
     this.placedByHand = speed < GENTLE_DROP * this.H;
+    this.droppedAt = this.time;
     this.enter("air");
     this.moment("dropped");
     void this.refresh(true);
@@ -1627,6 +1955,8 @@ export class Brain {
     this.inspecting = -1;
     this.dozeAt = -1;
     this.welcomeAt = -1;
+    // Asked to nap: a sleepy word as she lies down (a nap from idling comes with nobody there).
+    if (asked) this.phrase(this.words("sleepy", null), true);
     this.enter("nap");
     this.napAsked = asked;
     this.napUntil = asked ? this.time + NAP_LONGEST * (1 + Math.random()) : Infinity;
@@ -1634,8 +1964,11 @@ export class Brain {
     this.moment("nap");
   }
 
-  /** `drowsy`: up only to get out of the way, the nap to go on (no start, no stretch). */
-  private wake(drowsy = false): void {
+  /**
+   * `drowsy`: up only to get out of the way, the nap to go on (no start, no
+   * stretch). `quiet`: no word of her own (a welcome back follows).
+   */
+  private wake(drowsy = false, quiet = false): void {
     if (this.mode !== "nap") return;
     this.enter(this.support?.kind === "ledge" ? "sit" : "idle");
     this.ideaIn = 3;
@@ -1648,6 +1981,7 @@ export class Brain {
     this.mood("surprised", 0.5);
     this.gesture("stretch", 2.3);
     this.moment("wake");
+    if (!quiet) this.phrase(this.words("woken", null), true);
   }
 
   private tellTime(): void {
@@ -1758,7 +2092,8 @@ export class Brain {
 
   /** A line of a game or a chat, unless it would cover where the user types. */
   private gameSay(text: string, seconds: number, kind: "game" | "chat"): void {
-    if (!text) return;
+    // Quiet in meetings, videos and games (as her little phrases are): the motions go on, without bubbles.
+    if (!text || this.quietApp()) return;
     this.say(text, null, seconds, kind);
     if (this.typingOn && this.bubbleOverZone()) this.say(null, null, 0);
   }
@@ -1768,13 +2103,15 @@ export class Brain {
    * computer, never over the time or an alarm, never asleep or tucked away.
    * `prompted` ones answer the user (welcome back, pats) and may come sooner.
    */
-  private phrase(text: string, prompted: boolean): boolean {
+  private phrase(text: string | null, prompted: boolean): boolean {
+    if (!text) return false;
     const m = this.mode;
     if (m === "hidden" || m === "nap" || m === "tucked" || m === "held" || this.bubbleUntil >= this.time) return false;
-    // Never while the user types, nor in the middle of a game.
-    if (this.typingOn || this.social.session) return false;
+    // Never while the user types, nor in the middle of a game; quiet in meetings, videos and games.
+    if (this.typingOn || this.social.session || this.quietApp()) return false;
     if (this.time - this.inputAt > 20) return false;
-    if (this.time - this.phraseAt < (prompted ? REPLY_GAP : PHRASE_GAP)) return false;
+    // A chatty personality's own words come a little sooner, a shy one's later.
+    if (this.time - this.phraseAt < (prompted ? REPLY_GAP : PHRASE_GAP / this.prof.talk)) return false;
     // A little word of her own not right after something else she said.
     if (!prompted && this.time - this.saidAt < PHRASE_AFTER) return false;
     // Not the moment she appears, either (several companions not all at once).
@@ -1797,7 +2134,8 @@ export class Brain {
     this.pendingPlay = -2;
     if (this.mode === "tucked") {
       // Asked while already tucked for a maximized window: stay, for the stronger reason.
-      if (reason === "asked") this.tuckReason = reason;
+      // Peeking (shy) when a window is maximized: she stays for the window, not for a peek's while.
+      if (reason === "asked" || (reason === "maximized" && this.tuckReason === "shy")) this.tuckReason = reason;
       return;
     }
     const i = this.screenAt(this.pos.x, this.pos.y);
@@ -1859,19 +2197,34 @@ export class Brain {
     const hop = this.settings.hop && this.hopCooldown <= 0 && !this.typingOn ? this.hopTarget() : null;
     // In front of a maximized window she mostly hangs out at the bottom.
     const busy = this.maximized ? 0.6 : 1;
-    const choice = pick<string>(
+    // Her personality: some hop more (spunky), some less (shy); one who follows the
+    // pointer (annoying, yandere) wanders off less while it is about on her screen.
+    const hops = this.prof.hop;
+    const lured = this.prof.follow > 0 && !this.typingOn && this.pointerAbout();
+    const roam = lured ? 1 / (1 + this.prof.follow) : 1;
+    const choices: [string, number][] =
       s.kind === "ledge"
-        ? [["sit", 2 + 3 * (1 - a)], ["walk", room > this.H ? 2.5 * move : 0], ["hop", hop ? 2.6 * move : 0], ["stay", 1.5], ["stretch", 0.3]]
+        ? [["sit", 2 + 3 * (1 - a)], ["walk", room > this.H ? 2.5 * move * roam : 0], ["hop", hop ? 2.6 * move * hops : 0], ["stay", 1.5], ["stretch", 0.3]]
         : [
-            ["walk", 3.5 * move * busy],
-            ["hop", hop ? 2.4 * move * busy : 0],
+            ["walk", 3.5 * move * busy * roam],
+            ["hop", hop ? 2.4 * move * busy * hops : 0],
             ["rest", 0.8 + 2.4 * (1 - a) + (this.idleSeconds > 60 ? 2 : 0) + (this.maximized ? 1.5 : 0)],
             ["stay", 1.4],
             ["travel", this.typingOn ? 0 : this.wanderlust()],
             ["stretch", 0.3],
-          ],
-    );
-    if (choice === "sit") {
+          ];
+    // Ideas only some personalities have (none for sweet): over to the pointer, a peek from the screen's edge.
+    const follow = lured ? this.followX(s) : NaN;
+    if (Number.isFinite(follow)) choices.push(["follow", 1.5 * this.prof.follow * move]);
+    if (this.prof.peek > 0 && s.kind === "floor" && !this.typingOn && !this.maximized && !this.pendingDance) choices.push(["peek", this.prof.peek]);
+    const choice = pick<string>(choices);
+    if (choice === "follow") {
+      // Hurrying when it is far.
+      this.plan = [{ kind: "walk", x: follow, fast: Math.abs(follow - this.pos.x) > this.H * 2.5 }];
+      this.pointerInterest = 1;
+    } else if (choice === "peek") {
+      this.tuckAway("shy");
+    } else if (choice === "sit") {
       this.enter("sit");
       this.ideaIn = (10 + Math.random() * 25) * Math.pow(pace, 0.8);
     } else if (choice === "rest") {
@@ -1892,6 +2245,26 @@ export class Brain {
     } else if (choice === "stretch") {
       this.gesture("stretch", 2.3);
     }
+  }
+
+  /**
+   * Where she would walk to be near the pointer (beside it, on her side, on
+   * what she stands on); NaN when it is not on her screen, still a while, or
+   * she is near it already. Only ever reads the pointer.
+   */
+  private followX(s: Support): number {
+    const c = this.cursor;
+    if (!this.pointerAbout()) return NaN;
+    const side = c.x < this.pos.x ? 1 : -1;
+    const to = clamp(c.x + side * this.H * 0.55, s.left, s.right);
+    if (Math.abs(to - this.pos.x) < this.H * 0.6) return NaN;
+    const end = this.besidePeers(to, s);
+    return Math.abs(end - this.pos.x) < this.H * 0.4 ? NaN : end;
+  }
+
+  /** The pointer is on her screen and moved within the last few seconds. */
+  private pointerAbout(): boolean {
+    return this.cursor.x > -1e5 && this.time - this.cursorMovedAt <= 6 && this.onHerScreen(this.cursor);
   }
 
   /** How much she wants to visit another monitor now: 0 never (one monitor, or `travel` 0). */
@@ -2079,6 +2452,8 @@ export class Brain {
     } else if (step.kind === "tuck") {
       this.tuckSide = step.side;
       this.tuckReason = step.reason;
+      // A shy peek: a little while, then she comes back by herself.
+      if (step.reason === "shy") this.peekUntil = this.time + (7 + this.rand() * 13) * Math.sqrt(this.pace());
       this.crossing = false;
       const i = this.screenAt(this.pos.x, this.pos.y);
       const screen = this.surfaces.screens[i] ?? fallbackScreen();
@@ -2322,6 +2697,21 @@ export class Brain {
     this.enter("land");
     this.jumpTarget = null;
     this.relayoutIfScreenChanged();
+    if (this.droppedAt >= 0) {
+      const put = this.time - this.droppedAt < 4;
+      this.droppedAt = -1;
+      if (put) this.landedFromHand(impact);
+    }
+  }
+
+  /** Down again after the user carried or threw her: her personality's way of taking it (sweet: nothing). */
+  private landedFromHand(impact: number): void {
+    const d = this.prof.dropped;
+    if (d) {
+      if (d.gesture) this.gesture(d.gesture, 2.2);
+      if (impact <= 3.2) this.mood(d.mood, 2.2);
+    }
+    this.phrase(this.words("dropped", null), true);
   }
 
   private stepHeld(dt: number): void {
@@ -2489,6 +2879,14 @@ export class Brain {
         // A nap from the menu ends by itself only after a long while.
         if (this.time >= this.napUntil) this.wake();
         break;
+      case "tucked":
+        // Peeked long enough (shy): back out (unless the user types where she would come out).
+        if (this.tuckReason === "shy" && this.time >= this.peekUntil) {
+          // Not out over a maximized window she tucks away for: she stays for it instead.
+          if (this.keptTucked()) this.tuckReason = "maximized";
+          else this.comeBack();
+        }
+        break;
       default:
         break;
     }
@@ -2560,7 +2958,8 @@ export class Brain {
     if (nearBody) {
       // The pointer comes by after a while: a happy little greeting aimed at it.
       if (this.time - this.lastNearAt > 60 && this.calm() && this.mode !== "walk" && this.free() && this.time - this.pokedAt > 1) {
-        this.ambientGesture(pickGesture(NEAR_IDLES, this.lastAmbient), 2 + Math.random(), "happy");
+        if (this.kind === "cat") this.catGreet();
+        else this.ambientGesture(pickGesture(this.prof.near, this.lastAmbient), 2 + Math.random(), "happy");
         this.pointerInterest = 1;
       }
       this.lastNearAt = this.time;
@@ -2596,7 +2995,7 @@ export class Brain {
       if (this.mode === "nap") this.wake();
       // Busy playing or dancing, she takes the pat without stopping.
       if (!this.engaged()) this.gesture("pat", 0.4);
-      this.mood("happy", 1.6);
+      this.mood(this.prof.patted, 1.6);
       this.pokedAt = this.time;
       this.heartIn -= dt;
       if (this.heartIn <= 0) {
@@ -2606,8 +3005,11 @@ export class Brain {
       }
       // Patted a lot: she says so.
       this.patTime += dt;
-      if (this.patTime > 3.5 && this.phrase(PHRASES[this.body.kind].patted, true)) this.patTime = 0;
+      if (this.patTime > 3.5 && this.phrase(this.words("patted", PHRASES[this.body.kind].patted), true)) this.patTime = 0;
     } else this.patTime = Math.max(0, this.patTime - dt * 0.5);
+    // The pats stopped: her personality's little something after them (a tsundere's pout).
+    if (this.wasPatted && !patting) this.afterPat();
+    this.wasPatted = patting;
 
     // Playing: a pointer wiggled fast near her makes her chase it along her support.
     const speed = Math.hypot(this.cursorVel.x, this.cursorVel.y);
@@ -2625,6 +3027,10 @@ export class Brain {
       this.ideaIn = 3;
       this.mood("happy", 1);
     }
+    const chasing = !!(canPlay && this.chaseCooldown <= 0 && this.excitement > 0.6 && this.support);
+    // The user started playing with her: the others hear of it (a jealous one may look over).
+    if (chasing && !this.wasChasing) this.moment("played");
+    this.wasChasing = chasing;
     if (canPlay && this.chaseCooldown <= 0 && this.excitement > 0.6 && this.support) {
       const s = this.support;
       this.plan = [];
@@ -2679,6 +3085,16 @@ export class Brain {
     }
   }
 
+  /** Once the pats stop: her personality's little something (sweet: nothing). */
+  private afterPat(): void {
+    const a = this.prof.afterPat;
+    if (!a || this.engaged() || !this.support) return;
+    const m = this.mode;
+    if (m !== "idle" && m !== "sit" && m !== "rest") return;
+    if (a.gesture) this.gesture(a.gesture, 2.4);
+    this.mood(a.mood, 2.4);
+  }
+
   // ------------------------------------------------------------- curiosity
 
   /** Curiosity: what catches her eye, and glancing from one thing to the next. */
@@ -2696,6 +3112,8 @@ export class Brain {
       if (t - this.clickedAt < 0.1) this.pointerInterest = 1;
       near = Math.abs(c.x - this.pos.x) < H * 2 && Math.abs(c.y - (this.pos.y - H * 0.5)) < H * 1.5;
       if (near && t - this.cursorMovedAt < 0.5) this.pointerInterest = Math.max(this.pointerInterest, 0.65);
+      // Her personality: some keep an eye on the pointer however still it is (yandere), on her screen.
+      if (this.prof.watch > 0 && this.onHerScreen(c)) this.pointerInterest = Math.max(this.pointerInterest, this.prof.watch);
     }
     // Something sudden gets a quick look right away.
     const sudden =
@@ -2711,7 +3129,8 @@ export class Brain {
     const bored = 0.35;
     let best: Attn = "ahead";
     let bestScore = 0.12 + Math.random() * 0.25 - (this.attn === "ahead" ? bored : 0);
-    let score = this.cursor.x > -1e5 ? this.pointerInterest * (0.7 + 0.6 * Math.random()) - (this.attn === "pointer" ? bored : 0) : -1;
+    // Her personality scales the pointer's pull (yandere and annoying more, shy less).
+    let score = this.cursor.x > -1e5 ? this.pointerInterest * (0.7 + 0.6 * Math.random()) * this.prof.pointer - (this.attn === "pointer" ? bored : 0) : -1;
     if (score > bestScore) {
       best = "pointer";
       bestScore = score;
@@ -2818,12 +3237,13 @@ export class Brain {
     }
     if (close || !this.settled()) return;
     if (this.screenAt((news.left + news.right) / 2, news.top) !== here) return;
-    // Something new: a curious tilt, and now and then a closer look.
-    if (this.free() && this.lastAmbient !== "tilt") {
-      this.ambientGesture("tilt", 1.8 + Math.random() * 0.8);
+    // Something new: a curious tilt (her personality's look), and now and then a closer look.
+    const look = this.prof.curious;
+    if (this.free() && this.lastAmbient !== look) {
+      this.ambientGesture(look, 1.8 + Math.random() * 0.8);
       const head = this.headCss();
       this.fx.wonder({ x: head.x + head.r * 1.1, y: head.y - head.r * 1.3 });
-      if (Math.random() < 0.4) this.phrase(PHRASES[this.body.kind].curious, false);
+      if (Math.random() < 0.4 * this.prof.talk) this.phrase(this.words("curious", PHRASES[this.body.kind].curious), false);
     }
     if (Math.random() < 0.15 + 0.35 * this.activity() && !this.typingOn && !this.engaged() && !this.pendingDance) this.inspect(news);
   }
@@ -2919,11 +3339,17 @@ export class Brain {
         this.nextNoteAt = t + 15 + Math.random() * 20;
       }
     }
+    if (this.kind === "cat") this.catNotice(dt);
     if (!this.settled()) {
       // Moving on (walking, held, about to jump): an idle gesture stops.
       const m = this.mode;
       const calm = (m === "idle" && !this.plan.length) || m === "sit" || m === "rest";
       if (this.ambient && this.gestureUntil > t && !calm) this.gestureUntil = t;
+      return;
+    }
+    // Kuro has a cat's habits instead (0.1.62).
+    if (this.kind === "cat") {
+      this.catIdle(dt);
       return;
     }
     if (this.gestureUntil >= t) return;
@@ -2937,16 +3363,159 @@ export class Brain {
     }
     const c = this.cursor;
     const near = t - this.cursorMovedAt < 4 && Math.abs(c.x - this.pos.x) < this.H * 2.2 && Math.abs(c.y - (this.pos.y - this.H * 0.5)) < this.H * 1.6;
-    const table = near && Math.random() < 0.5 ? NEAR_IDLES : this.mode === "sit" ? EDGE_IDLES : this.mode === "rest" ? FLOOR_IDLES : STAND_IDLES;
+    // Her personality's gestures (sweet's are today's).
+    const prof = this.prof;
+    const table = near && Math.random() < 0.5 ? prof.near : this.mode === "sit" ? prof.edge : this.mode === "rest" ? prof.floor : prof.stand;
     const g = pickGesture(table, this.lastAmbient);
-    this.ambientGesture(g, Math.min(idleSpan(g), room - 0.3), table === NEAR_IDLES ? "happy" : idleMood(g));
-    if (table === NEAR_IDLES) this.pointerInterest = Math.max(this.pointerInterest, 0.9);
+    this.ambientGesture(g, Math.min(idleSpan(g), room - 0.3), table === prof.near ? "happy" : idleMood(g));
+    if (table === prof.near) this.pointerInterest = Math.max(this.pointerInterest, 0.9);
     // A pause after it, breathing and looking around.
     this.ambientIn = (1.5 + Math.random() * 3.5) * Math.sqrt(this.pace());
-    if (idleMood(g) === "happy" && Math.random() < 0.3) {
-      const idle = PHRASES[this.body.kind].idle;
-      this.phrase(idle[Math.floor(Math.random() * idle.length)], false);
+    if (idleMood(g) === "happy" && Math.random() < 0.3 * prof.talk) this.phrase(this.words("idle", PHRASES[this.body.kind].idle), false);
+  }
+
+  // ------------------------------------------------------------- Kuro's habits (0.1.62)
+
+  /** Every frame: what her habits go by (waking, pats, a quick pointer going by). Lively ones stop when the user types. */
+  private catNotice(dt: number): void {
+    const k = this.kuro;
+    const t = this.time;
+    if (this.mode === "nap") k.napping = true;
+    else if (k.napping) {
+      k.napping = false;
+      k.wokeAt = t;
+      k.stretched = false;
     }
+    const g = this.gestureName;
+    if (g === "stretch" || g === "catStretch") k.stretched = true;
+    const speed = Math.hypot(this.cursorVel.x, this.cursorVel.y);
+    if (this.patUntil > t) {
+      // How fast the strokes go, over this petting.
+      k.stroke = t - k.pettedAt > 3 ? speed : k.stroke + (speed - k.stroke) * (1 - Math.exp(-4 * dt));
+      k.pettedAt = t;
+      // She answers it soon after (a wash, or belly up).
+      this.ambientIn = Math.min(this.ambientIn, 1);
+    } else if (g === "purr" && this.gestureUntil > t) {
+      // A friend's gentle hand.
+      k.stroke = 0;
+      k.pettedAt = t;
+    }
+    if (speed > QUICK * this.H && this.catPointer() < PLAY_REACH) k.quickAt = t;
+    if (this.typingOn && this.ambient && this.gestureUntil > t && LIVELY.includes(g)) this.gestureUntil = t;
+  }
+
+  /** Settled and left alone: her next habit when the last one is over, or at once for something to play with. */
+  private catIdle(dt: number): void {
+    const t = this.time;
+    const s = this.catFacts();
+    const now = urgent(s) && (this.ambient || this.gestureUntil < t);
+    if (this.gestureUntil >= t && !now) return;
+    this.ambientIn -= dt;
+    if (this.ambientIn > 0 && !now) return;
+    const pick = nextHabit(s, Math.random);
+    this.ambientIn = pick.pause;
+    if (!pick.gesture) return;
+    // A petting is answered once.
+    if (s.pettedAgo < 8) this.kuro.pettedAt = -1000;
+    if (pick.at) this.catAim(pick.gesture, pick.at, pick.seconds);
+    this.ambientGesture(pick.gesture, pick.seconds, pick.mood);
+    if (PLAY.includes(pick.gesture)) this.kuro.playedAt = t + pick.seconds;
+    // Play doesn't wait: her own plans wait for it.
+    this.ideaIn = Math.max(this.ideaIn, pick.seconds + 0.3);
+    if (pick.mood === "happy" && Math.random() < 0.2) this.phrase(this.words("idle", PHRASES.cat.idle), false);
+  }
+
+  /** How things are for her planner. */
+  private catFacts(): CatState {
+    const s = this.catNow;
+    const k = this.kuro;
+    const t = this.time;
+    s.pose = this.mode === "sit" ? "sit" : this.mode === "rest" ? "rest" : "stand";
+    s.room = this.ideaIn;
+    s.pointerDist = this.catPointer();
+    s.pointerStill = t - this.cursorMovedAt;
+    s.quickAgo = t - k.quickAt;
+    s.pettedAgo = t - k.pettedAt;
+    s.gentle = k.stroke < 2.5 * this.H;
+    s.wokeAgo = t - k.wokeAt;
+    s.stretched = k.stretched;
+    // The nap that idling brings, while the idle reports keep coming.
+    const napAfter = this.settings.napMinutes * 60;
+    s.napIn = napAfter > 0 && t - this.idleAt < 3 ? napAfter - (this.idleSeconds + (t - this.idleAt)) : Infinity;
+    s.womanNear = this.womanBeside() !== null;
+    s.play = this.settings.play;
+    s.activity = this.activity();
+    s.typing = this.typingOn;
+    s.quiet = this.quietApp();
+    s.last = this.lastAmbient;
+    s.playedAgo = t - k.playedAt;
+    s.ahead = this.catAhead();
+    return s;
+  }
+
+  /**
+   * Her support ahead of a pounce at the pointer, in heights: from her centre
+   * to the screen floor's end or the window's edge (a piece cut by a window in
+   * front ends where she may stand); both ways for a pointer right above her.
+   */
+  private catAhead(): number {
+    const s = this.support;
+    const c = this.cursor;
+    if (!s || c.x < -1e5) return Infinity;
+    const work = s.kind === "floor" ? this.surfaces.screens[s.screen]?.work : null;
+    const lo = s.kind === "ledge" ? (s.cutLeft ? s.left : s.edgeLeft) : work ? work.left : s.left;
+    const hi = s.kind === "ledge" ? (s.cutRight ? s.right : s.edgeRight) : work ? work.right : s.right;
+    const x = this.pos.x;
+    const dx = c.x - x;
+    const ahead = Math.abs(dx) > this.H * 0.05 ? (dx > 0 ? hi - x : x - lo) : Math.min(hi - x, x - lo);
+    return Math.max(0, ahead) / this.H;
+  }
+
+  /** The pointer's distance from her middle, in heights (Infinity when there is none). */
+  private catPointer(): number {
+    const c = this.cursor;
+    if (c.x < -1e5) return Infinity;
+    return Math.hypot(c.x - this.pos.x, c.y - (this.pos.y - this.H * CAT_SHARE * 0.5)) / this.H;
+  }
+
+  /** A woman free and right beside her on the same floor or window, for a head bump (with `social` on); or null. */
+  private womanBeside(): Peer | null {
+    const s = this.support;
+    if (!s || !this.settings.social) return null;
+    for (const p of this.peers) {
+      if (p.kind !== "vrm" || !p.free || p.on !== s.kind || Math.abs(p.y - this.pos.y) > this.H * 0.05) continue;
+      if (s.kind === "ledge" && p.window !== s.window) continue;
+      if (Math.abs(p.x - this.pos.x) < Math.max(p.height, this.H) * 0.45) return p;
+    }
+    return null;
+  }
+
+  /** Looks at what a habit is for (the pointer, or a friend's shin), turned to it for a pounce. */
+  private catAim(g: Gesture, at: "pointer" | "woman", seconds: number): void {
+    const t = this.time;
+    let x = this.cursor.x;
+    if (at === "woman") {
+      const p = this.womanBeside();
+      if (!p) return;
+      this.attnAt.x = p.x;
+      this.attnAt.y = p.y - p.height * 0.22;
+      this.attn = "spot";
+      x = p.x;
+    } else {
+      this.pointerInterest = 1;
+      this.attn = "pointer";
+    }
+    this.attnSince = t;
+    this.attnUntil = t + seconds;
+    // The pounce is drawn side on, toward where she faces.
+    if (g === "pounce" && Math.abs(x - this.pos.x) > this.H * 0.05) this.facing = Math.sign(x - this.pos.x) * 0.45;
+  }
+
+  /** Her hello for the pointer coming by after a while: a slow blink, or a head rub when it is right beside her. */
+  private catGreet(): void {
+    const g = greeting({ pointerDist: this.catPointer(), last: this.lastAmbient }, Math.random);
+    this.catAim(g, "pointer", 2.8);
+    this.ambientGesture(g, 2.8, "happy");
   }
 
   private compose(): void {
@@ -2989,12 +3558,17 @@ export class Brain {
     m.gestureTime = this.time - this.gestureAt;
     // The last hand stays after rock-paper-scissors, so it does not turn into a fist while the gesture fades out.
     m.variant = this.variant;
-    if (this.time > this.moodUntil) this.moodName = this.mode === "nap" ? "sleepy" : "neutral";
+    if (this.time > this.moodUntil) this.moodName = this.mode === "nap" ? "sleepy" : this.prof.rest;
     m.mood = this.moodName;
     m.eyesClosed = this.mode === "nap" && this.moodName !== "surprised";
+    // At a meal (0.1.62): what she holds, drawn by the meal layer.
+    if (this.heldItem !== null || m.item) m.item = this.heldItem;
     let at: Point | null = null;
     const mode = this.mode;
-    if (this.lookPeer && (mode === "idle" || mode === "sit" || mode === "rest")) {
+    if (this.mealLook && mode === "idle") {
+      // Eating: her plate or saucer in front of her.
+      at = this.mealLook;
+    } else if (this.lookPeer && (mode === "idle" || mode === "sit" || mode === "rest")) {
       // Playing, waiting to play or watching a dance: the other one's face.
       at = this.peerHead;
     } else if (mode === "idle" || mode === "sit" || mode === "rest" || (mode === "walk" && this.inspecting >= 0)) {
@@ -3104,14 +3678,16 @@ export class Brain {
 
   /** Playing, on her way to play, dancing or watching someone dance. */
   private engaged(): boolean {
-    return this.social.session !== null || this.danceName !== null || this.watchFrom >= 0;
+    return this.social.session !== null || this.danceName !== null || this.watchFrom >= 0 || this.solo !== null;
   }
 
-  /** Ends whatever she is doing with the others (and a dance), telling a partner. */
+  /** Ends whatever she is doing with the others (and a dance, a meal on her own), telling a partner. */
   private endEngaged(why: string): void {
     this.social.cancel(why);
     this.stopDance();
     this.stopWatch();
+    this.endSolo(why);
+    this.soloLater = null;
   }
 
   /**
@@ -3175,6 +3751,9 @@ export class Brain {
       this.social.tick();
       if (this.social.session) this.runSession(this.social.session);
     }
+    if (this.solo) this.runSolo(this.solo);
+    if (this.soloLater && this.time >= this.soloLater.at) this.aloneAfterAll();
+    this.updateMealView();
     if (this.danceName) this.runDance();
     else if (this.pendingDance && (!this.plan.length || this.danceAsked) && (this.mode === "idle" || this.mode === "sit" || this.mode === "rest")) {
       const id = this.pendingDance;
@@ -3187,7 +3766,8 @@ export class Brain {
       const who = this.pendingPlay;
       const game = this.pendingGame;
       this.pendingPlay = -2;
-      if (who >= 0) this.playWith(who, game);
+      if (game === "meal") this.mealCommand(this.mealWanted, who);
+      else if (who >= 0) this.playWith(who, game);
       else this.play(game);
     }
     if (this.visitWith >= 0) this.runVisit();
@@ -3260,6 +3840,8 @@ export class Brain {
   private readyToPlay(): void {
     if (this.mode === "nap") this.wake();
     if (this.mode === "tucked") this.comeBack(true);
+    this.endSolo("menu");
+    this.soloLater = null;
     this.stopDance();
     this.stopWatch();
     this.endVisit();
@@ -3270,7 +3852,7 @@ export class Brain {
   /** `game` if the two of them play it, else one they do (a game, not a chat). */
   private pickGame(p: Peer, game?: GameKind): GameKind {
     const games = gamesFor(this.kind, kindOf(p));
-    if (game && games.includes(game)) return game;
+    if (game && canPlay(this.kind, kindOf(p), game)) return game;
     const n = games.includes("chat") ? games.length - 1 : games.length;
     let i = Math.min(n - 1, Math.floor(this.rand() * n));
     if (games[i] === "chat") i = 0;
@@ -3305,20 +3887,25 @@ export class Brain {
     const screen = this.screenAt(this.pos.x, this.pos.y);
     const far = p.screen !== screen;
     const H = this.H;
-    const gap = this.gapFor(p, game);
+    const gap = this.gapFor(p, game, far);
+    // A meal's table reaches past the spots by this much: it must fit on the floor or window too.
+    const room = game === "meal" ? (MEAL_TABLE_WIDTH / 2) * (gap / (this.kind === "vrm" && p.kind !== "cat" ? MEAL_GAP : MEAL_CAT_OFFSET)) : 0;
     if (!far && s.kind === "ledge" && p.on === "ledge" && p.window === s.window && Math.abs(p.y - s.top) <= 2 && p.x >= s.left - H * 0.3 && p.x <= s.right + H * 0.3) {
-      const spots = sideBySide(this.pos.x, p.x, s.left, s.right, gap);
+      const spots = sideBySide(this.pos.x, p.x, s.left + room, s.right - room, gap);
       if (spots) {
-        const [x0, x1] = this.clearOfOthers(spots, p.index, "ledge", screen, s.window, s.top, s.left, s.right);
-        return { on: "ledge", screen, window: s.window, y: s.top, x0, x1 };
+        const [x0, x1] = this.clearOfOthers(spots, p.index, "ledge", screen, s.window, s.top, s.left + room, s.right - room);
+        const meet: Meet = { on: "ledge", screen, window: s.window, y: s.top, x0, x1 };
+        const edge = wholeEdge(s);
+        if (edge) meet.edge = edge;
+        return meet;
       }
     }
     if (this.floorless(screen)) return null;
     const f = this.floorOf(screen);
     const px = far ? (p.x < this.pos.x ? f.left : f.right) : p.x;
-    const spots = sideBySide(this.pos.x, px, f.left, f.right, gap);
+    const spots = sideBySide(this.pos.x, px, f.left + room, f.right - room, gap);
     if (!spots) return null;
-    const [x0, x1] = this.clearOfOthers(spots, p.index, "floor", screen, 0, f.top, f.left, f.right);
+    const [x0, x1] = this.clearOfOthers(spots, p.index, "floor", screen, 0, f.top, f.left + room, f.right - room);
     return { on: "floor", screen, window: 0, y: f.top, x0, x1 };
   }
 
@@ -3352,13 +3939,18 @@ export class Brain {
   }
 
   /** How far apart the two of them stand for a game (screen px). */
-  private gapFor(p: Peer, game: GameKind): number {
+  private gapFor(p: Peer, game: GameKind, far = false): number {
     const cat = this.kind === "cat" || p.kind === "cat";
-    const tall = Math.max(this.ownHeight(), p.height);
+    // One on another monitor comes over and takes this screen's size: her height
+    // there, not on hers (a 4K screen at 200 % would make the table twice too big).
+    const theirs = far ? (p.kind === "cat" ? this.H * CAT_SHARE : this.H) : p.height;
+    const tall = Math.max(this.ownHeight(), theirs);
+    // At a meal: two women MEAL_GAP of the taller apart; Kuro MEAL_CAT_OFFSET of the woman's height from her (the table's size follows from it).
+    if (game === "meal") return cat ? MEAL_CAT_OFFSET * (this.kind === "cat" ? theirs : this.ownHeight()) : MEAL_GAP * tall;
     if (game === "hug") return EMBRACE_GAP * tall;
     if (game === "kiss") return KISS_GAP * tall;
     // The woman's centre from the cat's.
-    if (game === "pet") return PET_GAP * (this.kind === "cat" ? p.height : this.ownHeight());
+    if (game === "pet") return PET_GAP * (this.kind === "cat" ? theirs : this.ownHeight());
     const share = game === "dance" ? (cat ? DANCE_GAP_CAT : DANCE_GAP) : cat ? PLAY_GAP_CAT : PLAY_GAP;
     return Math.max(share * tall, 0.3 * this.H);
   }
@@ -3389,7 +3981,7 @@ export class Brain {
     this.faceTarget = Math.sign(p.x - this.pos.x || 1) * FACE_PARTNER;
     this.gesture("wave", 1.4);
     this.mood("happy", 2);
-    this.gameSay(gameLine("invite", this.kind, this.rand), 2.2, "game");
+    this.gameSay(this.gameWords(game === "meal" ? MEAL_INVITES[this.mealWanted] : "invite", String(p.name ?? "")), 2.2, "game");
     return true;
   }
 
@@ -3399,7 +3991,8 @@ export class Brain {
     this.forcedPlay = false;
     if (this.free() || this.gestureName === "stretch") this.gesture("tilt", 1.6);
     this.mood("sad", 1.6);
-    if (!this.typingOn && !(this.bubbleUntil >= this.time && this.bubbleKind === "time")) this.say(PHRASES[this.kind].alone, null, 2.4, "phrase");
+    const alone = this.words("alone", PHRASES[this.kind].alone);
+    if (alone && !this.typingOn && !(this.bubbleUntil >= this.time && this.bubbleKind === "time")) this.say(alone, null, 2.4, "phrase");
   }
 
   /**
@@ -3415,8 +4008,8 @@ export class Brain {
     if (picked) {
       if (this.mode === "nap" && !this.napAsked) this.wake();
       const m = this.mode;
-      if (m === "nap" || m === "tucked" || m === "held" || this.danceName || this.pendingDance || this.social.session) {
-        this.sayBusy(m === "nap" ? "sleepy" : "busy");
+      if (m === "nap" || m === "tucked" || m === "held" || this.danceName || this.pendingDance || this.social.session || this.solo) {
+        this.sayBusy(m === "nap" ? "sleepy" : "busy", p);
         return false;
       }
       ok = (m === "idle" || m === "walk" || m === "sit" || m === "rest") && this.support !== null && !this.pressed && !this.crossing;
@@ -3428,15 +4021,22 @@ export class Brain {
     // While the user types: only where it's clear of where they type.
     if (ok && this.typingOn) ok = meet.screen === this.screenAt(this.pos.x, this.pos.y) && !this.bodyIn(meet.x1, meet.y, TYPING_TRIGGER) && !this.walkConflicts(meet.x1);
     if (ok) ok = this.reachable(meet, meet.x1);
-    if (!ok && picked) this.sayBusy("busy");
+    if (!ok && picked) this.sayBusy("busy", p);
     return ok;
   }
 
-  /** Picked from the menu but can't: a short word (even asleep, mumbled). */
-  private sayBusy(moment: "busy" | "sleepy"): void {
+  /** Picked from the menu but can't: a short word (even asleep, mumbled) to the one who asked. */
+  private sayBusy(moment: "busy" | "sleepy", asker?: Peer): void {
     if (this.mode === "hidden") return;
     if (this.mode !== "nap" && this.free()) this.gesture("tilt", 1.4);
-    this.gameSay(gameLine(moment, this.kind, this.rand), 2.4, "game");
+    this.gameSay(this.gameWords(moment, asker ? String(asker.name ?? "") : undefined), 2.4, "game");
+  }
+
+  /** The name of the one she plays with now, if any (for her lines). */
+  private partnerName(): string | undefined {
+    const s = this.social.session;
+    const p = s ? this.peer(s.partner) : null;
+    return p ? String(p.name ?? "") : undefined;
   }
 
   /** Whether she can get to a spot of a meeting: her own floor, or the window she is on. */
@@ -3474,7 +4074,7 @@ export class Brain {
     const far = meet.screen !== this.screenAt(this.pos.x, this.pos.y);
     this.route(meet);
     // Asked, she says yes (a no stays quiet); from another monitor, she's coming.
-    if (role === 1 && !this.typingOn) this.gameSay(gameLine(far ? "coming" : "accept", this.kind, this.rand), 1.8, "game");
+    if (role === 1 && !this.typingOn) this.gameSay(this.gameWords(far ? "coming" : "accept", this.partnerName()), 1.8, "game");
     return true;
   }
 
@@ -3537,7 +4137,9 @@ export class Brain {
     if (!p) return null;
     const theirs: Kind = p.kind === "cat" ? "cat" : "vrm";
     if (!plays(this.kind, game) || !plays(theirs, game)) return null;
-    return buildPlan(game, { kind: this.kind, name: this.name }, { kind: theirs, name: String(p.name ?? "") }, this.context, this.rand);
+    // A meal: what she asked for, served from about when it starts (each window maps it from the real start).
+    if (game === "meal") return buildMealPlan(this.mealWanted, this.speaker(), this.speakerOf(p), this.rand, this.clock() + START_LEAD);
+    return buildPlan(game, this.speaker(), this.speakerOf(p), this.context, this.rand);
   }
 
   /** A session going on, every frame: getting to her spot, waiting, playing. */
@@ -3591,7 +4193,9 @@ export class Brain {
     if (s.role === 0 && s.plan && this.playAnnounced !== `${s.id}:play`) this.announcePlay(s, "play", s.start + s.length * 1000);
     if (this.lifeDid !== s.id) {
       this.lifeDid = s.id;
-      this.life.did(s.game === "chat" ? "chat" : "game", this.time, s.partner, s.game);
+      this.life.did(s.game === "chat" ? "chat" : s.game === "meal" ? "meal" : "game", this.time, s.partner, s.game);
+      // Sitting down to a meal: the others nearby may say something (told by a woman, the one who asked first).
+      if (s.game === "meal" && this.kind === "vrm" && (s.role === 0 || partner?.kind === "cat")) this.moment("meal");
     }
     if (partner) this.kneelPlay = this.kind === "vrm" && partner.kind === "cat" && (s.game === "pattyCake" || s.game === "highFive");
     this.faceTarget = face;
@@ -3618,27 +4222,40 @@ export class Brain {
       if (this.playStep < plan.steps.length) this.stepEnd += plan.steps[this.playStep].d;
     }
     if (this.playStep >= plan.steps.length) {
-      this.social.finish();
+      if (s.partner < 0) this.endSolo("done");
+      else this.social.finish();
       return;
     }
     const act = plan.steps[this.playStep].a[s.role];
     const into = Math.max(0, e - this.stepStart);
     const left = this.stepEnd - e;
+    const meal = plan.game === "meal" && plan.meal ? plan.meal : null;
     // Dancing together, they turn less to each other (a dance is for whoever watches); hands that meet need ±0.7.
-    if (Number.isFinite(this.faceTarget)) this.faceTarget = Math.sign(this.faceTarget || 1) * facingFor(act.g);
+    // At a meal they face mostly forward, a little toward each other (alone: forward).
+    if (meal) this.faceTarget = s.partner < 0 ? 0 : Math.sign(this.faceTarget || 1) * mealFacing(act.g);
+    else if (Number.isFinite(this.faceTarget)) this.faceTarget = Math.sign(this.faceTarget || 1) * facingFor(act.g);
+    if (meal) this.mealGaze(s, act);
     if (this.playShown !== this.playStep) {
       // A chat line ends exactly where the next one starts.
       if (this.playShown >= 0 && this.bubbleText && this.bubbleKind === "chat") this.say(null, null, 0);
       this.playShown = this.playStep;
       this.lineShown = false;
       // A gesture that goes on keeps its time (the hand stays shown); a new one starts with the step.
-      if (!act.cont || this.gestureName !== act.g) this.gestureFrom = this.stepStart;
-      this.gestureName = act.g;
+      // A free pose (the win cheer, the loser's pout) is her personality's own.
+      const g = this.own(act.g);
+      if (!act.cont || this.gestureName !== g) this.gestureFrom = this.stepStart;
+      this.gestureName = g;
       this.ambient = false;
       this.heartAt = -1;
       this.noteAt = -1;
       if (act.g === "rps" || act.g === "embrace" || act.g === "cheekKiss") this.variant = act.v ?? 0;
       if (act.m) this.mood(act.m, left + 0.3);
+      // At a meal: the utensil or cup in her hand, as served at this table.
+      if (meal) {
+        this.heldItem = servedItem(act.item, meal, s.start);
+        // Kuro's treat from a woman's hand: in her paws once it is handed over, not before (the woman holds it till then).
+        this.heldFrom = act.say === "fed" && act.item ? FEED_AT : 0;
+      }
       this.noteIn = 0.6 + this.rand() * 1.2;
       // A hug, a kiss, petting: whoever must be drawn in front asks for it.
       if (act.raise) this.desktop.raise();
@@ -3663,8 +4280,15 @@ export class Brain {
       // Moments the others may say something about.
       if (act.say === "win") this.moment("won");
       else if (act.say === "petted" && this.kind === "cat") this.moment("petted");
-      const text = act.text ?? (act.say ? gameLine(act.say, this.kind, this.rand) : "");
-      if (text) this.gameSay(text, act.for ?? Math.max(0.8, left), plan.game === "chat" ? "chat" : "game");
+      if (s.partner < 0 && !s.picked) {
+        // A meal of her own nobody asked for: quiet, but for an "itadakimasu" as one of her little phrases (as rare as they are).
+        if (act.say === "itadakimasu") this.phrase(this.gameWords(act.say), false);
+      } else if (s.told && this.playStep === 0) {
+        // Alone after all: she said so already.
+      } else {
+        const text = act.text ?? (act.say ? this.gameWords(act.say, this.partnerName()) : "");
+        if (text) this.gameSay(text, act.for ?? Math.max(0.8, left), plan.game === "chat" ? "chat" : "game");
+      }
     }
     // The gesture keeps the shared time, whatever her own frames did.
     this.gestureAt = this.time - Math.max(0, e - this.gestureFrom);
@@ -3684,12 +4308,28 @@ export class Brain {
   /** A session ended, played to the end or not: back to her own life. */
   private gameEnded(why: string, s: Session): void {
     const done = why === "done";
+    // A meal cut short while they ate: its table fades out where it stood (eaten up, it faded already).
+    const v = this.mealView;
+    if (!done && v && v !== this.mealFading && this.mealTableOf === s.id) {
+      this.mealFading = { ...v, held: v.held.map(() => null), item: null, fade: 1 };
+      this.mealFadeUntil = this.wall + MEAL_FADE_OUT * 1000;
+      this.mealView = this.mealFading;
+    }
+    this.heldFrom = 0;
+    // "Eat together" with whoever, and whoever said no, never came or could not: she eats on her own.
+    const alone = this.mealAlone;
+    this.mealAlone = null;
+    if (alone && s.game === "meal" && s.partner >= 0 && s.role === 0 && s.phase !== "playing" && s.phase !== "starting" && aloneAfter(why)) {
+      this.soloLater = { meal: alone, at: this.time + 0.9 };
+    }
     // Called off after telling the others where: the spot is free again.
     if (!done && s.role === 0 && (this.playAnnounced === `${s.id}:meet` || this.playAnnounced === `${s.id}:play`)) this.announcePlay(s, "off", this.wall);
     this.kneelPlay = false;
     this.playStep = -1;
     this.playShown = -1;
     this.meetX = NaN;
+    this.heldItem = null;
+    this.mealLook = null;
     this.lookPeer = this.watchFrom >= 0;
     this.faceTarget = NaN;
     if (!done) {
@@ -3721,6 +4361,283 @@ export class Brain {
     } else if (shrug) this.shrug();
   }
 
+  // ---------------------------------------------------------------- meals (0.1.62)
+
+  /**
+   * "Eat together" from the menu: `meal` (a surprise when left out) with
+   * whoever is free nearby, else on her own (`index` -1); on her own (her
+   * own index); or with that one (she comes over from another monitor; busy
+   * or asleep, she says so). Kuro never eats alone: with no woman free, a
+   * little sad mrrp.
+   */
+  private mealCommand(meal: Meal | undefined, index: number): void {
+    if (this.mode === "hidden" || this.mode === "held") return;
+    const kind: Meal = meal ?? MEALS[Math.min(MEALS.length - 1, Math.floor(this.rand() * MEALS.length))];
+    const alone = index === this.index;
+    const p = index >= 0 && !alone ? this.peer(index) : null;
+    // Someone not out now: nothing at all (as for games).
+    if (index >= 0 && !alone && !p) return;
+    if (p && !canPlay(this.kind, kindOf(p), "meal")) {
+      this.mealDecline();
+      return;
+    }
+    const s = this.social.session;
+    if (p && s && s.partner === index && s.game === "meal") return;
+    if (s) this.social.cancel("menu");
+    this.readyToPlay();
+    this.mealWanted = kind;
+    if (this.mode === "air" || this.mode === "land" || this.mode === "crouch") {
+      // Once she is down.
+      this.pendingPlay = index;
+      this.pendingGame = "meal";
+      return;
+    }
+    if (p) {
+      if (!this.settings.social || !this.support) this.shrug();
+      else this.inviteTo(p, "meal", true, true);
+      return;
+    }
+    if (!alone && this.settings.social && this.support) {
+      const q = this.nearestFree("meal");
+      if (q && this.inviteTo(q, "meal", false)) {
+        // Turned down after all: Kuro, a little sad mrrp; a woman eats on her own.
+        if (this.kind === "cat") this.forcedPlay = true;
+        else this.mealAlone = kind;
+        return;
+      }
+    }
+    if (this.kind === "cat") this.mealDecline();
+    else if (!this.startSolo(kind, true)) this.shrug();
+  }
+
+  /** The one she asked to eat with said no (or never came): she sits down on her own, with a light word. */
+  private aloneAfterAll(): void {
+    const later = this.soloLater;
+    this.soloLater = null;
+    if (!later || this.social.session || !this.startSolo(later.meal, true) || !this.solo) return;
+    // Her invite was said already: the meal's own opening line stays quiet.
+    this.solo.told = true;
+    this.gameSay(pickPhrase(this.personality, "mealAlone", ALONE_LINES, this.rand) ?? ALONE_LINES[0], 2.2, "game");
+  }
+
+  /**
+   * Her size changed with a meal on (`moved`: she went over to another monitor):
+   * at the table she no longer fits it, and on the way there its spots were set
+   * for her old size, so it ends, a little surprised, and a table fades. Coming
+   * over from another monitor to eat is the one size change it waits through.
+   */
+  private mealOutgrown(moved: boolean): void {
+    const ss = this.social.session;
+    const at = (p: Phase) => p === "starting" || p === "playing" || !moved;
+    const pair = !!ss && ss.game === "meal" && at(ss.phase);
+    const solo = !!this.solo && at(this.solo.phase);
+    if (!pair && !solo) return;
+    if (pair) this.social.cancel("resized");
+    if (solo) this.endSolo("resized");
+    if (this.mode === "idle") this.mood("surprised", 1.2);
+  }
+
+  /** Kuro asked to eat with nobody free (or two cats): a little sad mrrp, and nothing else. */
+  private mealDecline(): void {
+    if (this.mode === "hidden" || this.mode === "held") return;
+    this.forcedPlay = false;
+    if (this.free()) this.gesture("tilt", 1.4);
+    this.mood("sad", 1.6);
+    this.gameSay(this.gameWords("busy"), 2.2, "game");
+  }
+
+  /**
+   * A meal on her own (a woman): where she stands, or a step along her
+   * floor or window to where the table has room, clear of the others and of
+   * where the user types. Whether she set off.
+   */
+  private startSolo(meal: Meal, asked: boolean): boolean {
+    const sup = this.support;
+    if (this.kind !== "vrm" || !sup || this.solo || this.social.session || this.danceName || this.watchFrom >= 0) return false;
+    const m = this.mode;
+    if (m !== "idle" && m !== "walk" && m !== "sit" && m !== "rest") return false;
+    const H = this.H;
+    const half = (MEAL_TABLE_WIDTH / 2) * this.ownHeight();
+    const left = sup.left + half;
+    const right = sup.right - half;
+    if (!(right >= left)) return false;
+    const screen = this.screenAt(this.pos.x, this.pos.y);
+    const window = sup.kind === "ledge" ? sup.window : 0;
+    const [x] = this.clearOfOthers([clamp(this.pos.x, left, right), clamp(this.pos.x, left, right)], -1, sup.kind, screen, window, sup.top, left, right);
+    if (this.typingOn && (this.bodyIn(x, sup.top, TYPING_TRIGGER) || this.walkConflicts(x))) return false;
+    const now = this.clock();
+    const meet: Meet = { on: sup.kind, screen, window, y: sup.top, x0: x, x1: x };
+    this.solo = {
+      id: `m${this.index}.${++this.soloCount}.${Math.round(now) % 1e9}`,
+      game: "meal",
+      role: 0,
+      partner: -1,
+      meet,
+      phase: "meeting",
+      since: now,
+      readyMe: false,
+      readyThem: true,
+      start: 0,
+      plan: null,
+      length: 0,
+      wait: MEET_WAIT,
+      picked: asked,
+    };
+    this.mealWanted = meal;
+    this.endVisit();
+    this.pendingDance = null;
+    this.forcedPlay = false;
+    this.pickedPlay = false;
+    this.meetX = x;
+    this.routeTries = 0;
+    this.playStep = -1;
+    this.playShown = -1;
+    this.inspecting = -1;
+    if (Math.abs(this.pos.x - x) > H * 0.12) this.route(meet);
+    else {
+      this.plan = [];
+      if (m === "walk") {
+        this.enter("idle");
+        this.settleFloor();
+      }
+      if (m === "sit" || m === "rest") this.enter("idle");
+    }
+    return true;
+  }
+
+  /** A meal on her own, every frame: to her spot, then the plan from its start. */
+  private runSolo(s: Session): void {
+    const m = this.mode;
+    if (m === "held" || m === "hidden" || m === "nap" || m === "tucked") {
+      this.endSolo("busy");
+      return;
+    }
+    const now = this.wall;
+    if (s.phase === "meeting") {
+      if (m === "walk" || m === "air" || m === "crouch" || m === "land" || this.plan.length) return;
+      if (this.atSpot(s.meet)) {
+        if (m === "sit" || m === "rest") this.enter("idle");
+        const start = now + 400;
+        const plan = buildMealPlan(this.mealWanted, this.speaker(), null, this.rand, start);
+        s.plan = plan;
+        s.length = planLength(plan);
+        s.start = start;
+        s.phase = "starting";
+        s.since = now;
+        this.faceTarget = 0;
+        // The others keep out of her table's way.
+        this.announcePlay(s, "play", start + s.length * 1000);
+        return;
+      }
+      if (now - s.since > s.wait || this.routeTries >= 3 || !this.reachable(s.meet, this.meetX)) {
+        this.endSolo("route");
+        return;
+      }
+      this.routeTries++;
+      this.route(s.meet);
+      return;
+    }
+    if (m !== "idle") {
+      this.endSolo("moved");
+      return;
+    }
+    this.faceTarget = 0;
+    this.lookPeer = false;
+    if (s.phase === "starting") {
+      if (now < s.start) return;
+      s.phase = "playing";
+      s.since = now;
+      this.life.did("meal", this.time);
+      this.moment("meal");
+    }
+    if (s.plan) this.playPlan(s, s.plan);
+  }
+
+  /** A meal on her own ends (eaten up, or she was picked up, asked for something else…). */
+  private endSolo(why: string): void {
+    const s = this.solo;
+    if (!s) return;
+    this.solo = null;
+    this.gameEnded(why, s);
+  }
+
+  /** Where she looks at a meal: her plate (Kuro her saucer) while she eats, else her partner (alone, wherever she likes). */
+  private mealGaze(s: Session, act: Act): void {
+    const eating = (act.g === "eat" || act.g === "lap" || act.g === "nibble") && act.say === undefined;
+    if (!eating) {
+      this.mealLook = null;
+      return;
+    }
+    const t = this.mealTableNow;
+    const at = this.mealAt;
+    if (this.kind === "cat") {
+      at.x = this.pos.x;
+      at.y = s.meet.y;
+    } else {
+      at.x = this.pos.x + (t ? clamp(t.x - this.pos.x, -0.08 * this.H, 0.08 * this.H) : 0);
+      at.y = t ? t.ground - MEAL_TABLE_TOP * t.scale : s.meet.y - MEAL_TABLE_TOP * this.H;
+    }
+    this.mealLook = at;
+  }
+
+  /** The meal on now, for the page (the table both windows draw alike, and who holds what); every frame, cheap without one. */
+  private updateMealView(): void {
+    const ss = this.social.session;
+    const s = ss && ss.game === "meal" ? ss : this.solo;
+    if (!s || s.phase !== "playing" || !s.plan || !s.plan.meal) {
+      // A meal cut short: its table fades where it stood, then nothing.
+      const f = this.mealFading;
+      const left = f ? (this.mealFadeUntil - this.wall) / (MEAL_FADE_OUT * 1000) : 0;
+      if (f && left > 0) f.fade = Math.min(1, left);
+      else this.mealFading = null;
+      this.mealView = this.mealFading;
+      return;
+    }
+    if (this.mealFading) {
+      this.mealFading = null;
+      this.mealView = null;
+    }
+    const plan = s.plan;
+    const meal = s.plan.meal;
+    if (this.mealTableOf !== s.id) {
+      const p = s.partner >= 0 ? this.peer(s.partner) : null;
+      if (s.partner >= 0 && !p) {
+        this.mealView = null;
+        return;
+      }
+      const theirs: Kind | null = p ? kindOf(p) : null;
+      this.mealTableNow =
+        theirs === null
+          ? mealTable(s.meet, this.kind, null, plan, s.start, this.ownHeight())
+          : mealTable(s.meet, s.role === 0 ? this.kind : theirs, s.role === 0 ? theirs : this.kind, plan, s.start);
+      this.mealTableOf = s.id;
+    }
+    const t = this.mealTableNow;
+    if (!t) {
+      this.mealView = null;
+      return;
+    }
+    const v = this.mealView ?? { table: t, held: [], item: null, gesture: "none", gestureTime: 0, height: 0, itemFrom: 0, fade: 1 };
+    this.mealView = v;
+    v.table = t;
+    v.held.length = t.places.length;
+    if (s.partner < 0) v.held[0] = this.heldItem;
+    else {
+      const mine = s.role === 0 ? s.meet.x0 : s.meet.x1;
+      const other = s.role === 0 ? s.meet.x1 : s.meet.x0;
+      const i = mine <= other ? 0 : 1;
+      v.held[i] = this.heldItem;
+      const act = actAt(plan, (this.wall - s.start) / 1000, s.role === 0 ? 1 : 0);
+      v.held[1 - i] = act ? servedItem(act.item, meal, s.start) : null;
+    }
+    v.item = this.heldItem;
+    v.gesture = this.gestureName;
+    v.gestureTime = this.time - this.gestureAt;
+    v.height = this.ownHeight();
+    v.itemFrom = this.heldFrom;
+    v.fade = 1;
+  }
+
   // ---------------------------------------------------------------- dances
 
   /**
@@ -3731,6 +4648,8 @@ export class Brain {
   private danceNow(id: Dance): void {
     if (this.mode === "held" || this.mode === "hidden") return;
     this.social.cancel("dance");
+    this.endSolo("dance");
+    this.soloLater = null;
     this.stopWatch();
     this.stopDance();
     if (this.mode === "nap") this.wake();
@@ -3793,7 +4712,7 @@ export class Brain {
     this.danceLength = length;
     this.danceWith = withIndex;
     this.posing = false;
-    this.dancePose = this.rand() < 0.5 ? "peace" : "cheer";
+    this.dancePose = this.own(this.rand() < 0.5 ? "peace" : "cheer");
     this.noteIn = 1 + this.rand() * 1.5;
     this.plan = [];
     this.inspecting = -1;
@@ -3808,7 +4727,7 @@ export class Brain {
     this.noteAt = -1;
     this.mood("happy", 2);
     if (prompted && !this.typingOn) {
-      this.say(gameLine("dance", this.kind, this.rand), null, 2.2, "phrase");
+      this.say(this.gameWords("dance"), null, 2.2, "phrase");
       this.phraseAt = this.time;
     }
     if (withIndex < 0) {
@@ -3992,7 +4911,7 @@ export class Brain {
     this.aimAt(p);
     this.lookPeer = true;
     this.faceTarget = Math.sign(p.x - this.pos.x || 1) * 0.5;
-    this.gameSay(gameLine("applause", this.kind, this.rand), 2.2, "game");
+    this.gameSay(this.gameWords("applause", String(p.name ?? "")), 2.2, "game");
   }
 
   private runWatch(): void {
@@ -4004,7 +4923,7 @@ export class Brain {
     this.aimAt(p);
     if (this.time >= this.watchUntil) {
       this.stopWatch();
-      this.gesture("cheer", 1.2);
+      this.gesture(this.own("cheer"), 1.2);
     }
   }
 
@@ -4036,7 +4955,8 @@ export class Brain {
   private maybeDance(): void {
     if (this.typingOn || this.time < this.danceNextAt || this.time - this.inputAt > USER_HERE || !this.available() || !this.settled()) return;
     const mean = DANCE_EVERY * Math.pow(this.pace(), 0.7);
-    if (this.rand() >= 1 / mean) return;
+    // Her personality: some dance more (spunky), some less (shy).
+    if (this.rand() >= this.prof.dance / mean) return;
     this.danceNextAt = this.time + 90;
     this.startDance(DANCES[Math.min(DANCES.length - 1, Math.floor(this.rand() * DANCES.length))], this.rand() < 0.5 ? 2 : 3, false);
   }
@@ -4063,6 +4983,9 @@ export class Brain {
     L.userHere = this.userHere();
     L.typing = this.typingOn;
     L.height = this.ownHeight();
+    L.appetite = this.prof;
+    // Meals: not in a meeting, a video or a game (typing, Life already knows).
+    L.meals = !this.quietApp();
     const intent = this.life.next(L);
     if (intent) this.carryOut(intent);
   }
@@ -4072,6 +4995,19 @@ export class Brain {
     if (intent.kind === "react") {
       const p = this.peer(intent.about);
       if (p) this.react(intent.event, p);
+      return;
+    }
+    if (intent.kind === "meal") {
+      // A meal: never while the user types or in a meeting, a video or a game; free, and room for the table.
+      if (!this.available() || this.typingOn || this.quietApp()) return;
+      if (intent.with < 0 || intent.with === this.index) {
+        this.startSolo(intent.meal, false);
+        return;
+      }
+      const q = this.peer(intent.with);
+      if (!q || q.on === "none") return;
+      this.mealWanted = intent.meal;
+      this.inviteTo(q, "meal", false);
       return;
     }
     const p = this.peer(intent.with);
@@ -4100,8 +5036,8 @@ export class Brain {
     }
   }
 
-  /** One of her moments, told to the others so their Life can see it (each kind at most every few seconds). */
-  private moment(event: LifeEvent): void {
+  /** One of her moments, told to the others so their Life (and a jealous one) can see it (each kind at most every few seconds). */
+  private moment(event: LifeEvent | Attention): void {
     if (!this.settings.social || !this.peers.length) return;
     const last = this.momentAt.get(event);
     if (last !== undefined && this.time - last < MOMENT_GAP && this.time >= last) return;
@@ -4113,8 +5049,32 @@ export class Brain {
   /** Another companion's moment. */
   private onMoment(from: number, message: SocialMessage): void {
     const event = message.event;
-    if (typeof event !== "string" || !(MOMENTS as readonly string[]).includes(event) || from === this.index) return;
+    if (from === this.index) return;
+    // The user patted, picked up or played with her: a jealous one minds.
+    if (event === "patted" || event === "held" || event === "played") this.jealous(from);
+    if (typeof event !== "string" || !(MOMENTS as readonly string[]).includes(event)) return;
     this.life.saw(event as LifeEvent, from, this.time);
+  }
+
+  /**
+   * Another one nearby got the user's attention: a jealous personality turns
+   * to look, with a stare or a pout and a word (as a phrase: never while the
+   * user types, in a game, in a meeting or a video). Sweet never minds.
+   */
+  private jealous(from: number): void {
+    const prof = this.prof;
+    const show = prof.otherGotAttention;
+    if (!show || prof.jealousy <= 0 || this.kind === "cat" || !this.settings.social) return;
+    const p = this.peer(from);
+    const m = this.mode;
+    if (!p || !this.support || (m !== "idle" && m !== "sit" && m !== "rest") || this.plan.length || this.engaged() || this.pressed) return;
+    if (p.screen !== this.screenAt(this.pos.x, this.pos.y) || Math.abs(p.x - this.pos.x) > this.H * JEALOUS_NEAR) return;
+    if (this.time - this.jealousAt < JEALOUS_GAP || this.rand() >= prof.jealousy) return;
+    this.jealousAt = this.time;
+    this.turnTo(p, 3);
+    if (show.gesture) this.gesture(show.gesture, 2.8);
+    this.mood(show.mood, 2.8);
+    this.phrase(this.words("otherGotAttention", null, String(p.name ?? "")), true);
   }
 
   /** Someone came over to hang out with her: she turns to her with a wave. */
@@ -4143,7 +5103,7 @@ export class Brain {
     const m = this.mode;
     if (m === "hidden" || m === "nap" || m === "tucked" || m === "held" || m === "air" || this.engaged()) return false;
     if (this.bubbleUntil >= this.time) return false;
-    const line = reactLine(event, { kind: this.kind, name: this.name }, { kind: kindOf(p), name: String(p.name ?? "") }, this.context, this.rand);
+    const line = reactLine(event, this.speaker(), this.speakerOf(p), this.context, this.rand);
     if (!line) return false;
     this.gameSay(line, 3.2, "chat");
     if (this.bubbleText === null || this.bubbleKind !== "chat") return false;

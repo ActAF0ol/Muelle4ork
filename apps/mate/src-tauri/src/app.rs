@@ -213,6 +213,7 @@ pub fn share_peers(app: &AppHandle, also: Option<&str>) {
                     index: slot.index,
                     kind: slot.character.kind,
                     name: &slot.character.name,
+                    id: &slot.character.id,
                     on_screen: slot.ready && slot.on_screen(),
                     status: slot.status,
                 })
@@ -576,7 +577,7 @@ pub fn spanish(app: &AppHandle) -> bool {
 /// program (Settings) now takes the focus.
 pub fn menu_choice(app: &AppHandle, index: usize, choice: Choice, at: (i32, i32)) -> bool {
     match choice {
-        Choice::Tell(_) | Choice::Play { .. } => {
+        Choice::Tell(_) | Choice::Play { .. } | Choice::Meal { .. } => {
             let label = app
                 .state::<Mate>()
                 .lock()
@@ -597,7 +598,7 @@ pub fn menu_choice(app: &AppHandle, index: usize, choice: Choice, at: (i32, i32)
     }
 }
 
-/// Who may play with companion `index`, for her menu: every other
+/// Who may play or eat with companion `index`, for her menu: every other
 /// companion out, on any screen, by index; one can be asked once her
 /// window listens and she is on screen.
 pub fn company(app: &AppHandle, index: usize) -> Company {
@@ -609,6 +610,7 @@ pub fn company(app: &AppHandle, index: usize) -> Company {
             .iter()
             .find(|slot| slot.index == index)
             .map_or(Kind::Vrm, |slot| slot.character.kind),
+        index,
         social: inner.config.companion_social,
         partners: inner
             .slots

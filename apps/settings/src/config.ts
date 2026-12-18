@@ -304,6 +304,10 @@ export interface Config {
   /** They keep clear of where the user is typing; keys are never read. On by default. */
   companionAvoidTyping?: boolean;
   companionAlarms?: CompanionAlarm[];
+  /** Each woman's personality by character id (`PERSONALITIES`); empty until
+   * the user picks, which gives each her default (`personalityOf`). Never
+   * holds a cat. A value from a later version may show up: it counts as unset. */
+  companionPersonalities?: Record<string, string>;
 }
 
 /** Mirrors `muelle_config::CompanionAlarm`. */
@@ -337,6 +341,39 @@ export const COMPANIONS = {
   everyDay: 0x7f,
   default: "cutegirl",
 } as const;
+
+/** How a woman companion acts and talks, in the order Settings offers them
+ * (`apps/mate/src/personality.ts`, `muelle_config`'s personalities). Cats
+ * have none: Kuro is always a sweet, playful cat. */
+export const PERSONALITIES = ["sweet", "spunky", "flirty", "tough", "tsundere", "yandere", "shy", "annoying"] as const;
+export type Personality = (typeof PERSONALITIES)[number];
+/** Anyone without a choice saved, and every character the user adds. */
+export const DEFAULT_PERSONALITY: Personality = "sweet";
+/** The built-in women's own until the user picks another. */
+export const BUILT_IN_PERSONALITY: Readonly<Record<string, Personality>> = {
+  cutegirl: "spunky", // Lizzy
+  chloe: "tsundere",
+  plu: "sweet", // Ashley
+};
+
+export function isPersonality(value: unknown): value is Personality {
+  return typeof value === "string" && (PERSONALITIES as readonly string[]).includes(value);
+}
+
+/** The personality a saved value names, whatever its case and the spaces
+ * around it, as `muelle_config::parse_companion_personality` reads it. */
+export function parsePersonality(value: unknown): Personality | undefined {
+  const name = typeof value === "string" ? value.trim().toLowerCase() : undefined;
+  return isPersonality(name) ? name : undefined;
+}
+
+/** A character's personality: the one saved for her, else her built-in
+ * default, else sweet. A value this version doesn't know counts as unsaved. */
+export function personalityOf(saved: Readonly<Record<string, string>> | undefined, id: string): Personality {
+  const chosen = parsePersonality(saved && Object.hasOwn(saved, id) ? saved[id] : undefined);
+  if (chosen) return chosen;
+  return Object.hasOwn(BUILT_IN_PERSONALITY, id) ? BUILT_IN_PERSONALITY[id] : DEFAULT_PERSONALITY;
+}
 
 /** A character Settings can put out (`companions::CompanionEntry`). */
 export interface CompanionEntry {

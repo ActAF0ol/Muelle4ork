@@ -4,7 +4,9 @@
 // scene=preview059 plays the 0.1.59 showcase instead (see the end of this file's set-up);
 // scene=preview060 the 0.1.60 one (games together, dances, chat, remarks, typing);
 // scene=preview061 the 0.1.61 one (living together: chats, a hug, a cheek kiss, petting Kuro,
-// the menu's partner pick and dance, games of their own, remarks, typing, a wave).
+// the menu's partner pick and dance, games of their own, remarks, typing, a wave);
+// scene=preview062 the 0.1.62 one (personalities, one changed live in Settings; eating
+// together from the menu: a dessert for two, a café with Kuro).
 // The companions hear of each other as in the app: statuses and messages are relayed.
 
 import { Brain, type LifeLike } from "../brain";
@@ -27,6 +29,8 @@ import {
   type Surfaces,
 } from "../desktop";
 import type { Remark } from "../chatter";
+import { MealPainter } from "../mealdraw";
+import { PERSONALITIES, type Personality } from "../personality";
 import { buildPlan, type GameKind, type Plan } from "../social";
 import { DANCES, PAIR_GAMES, type Body, type Dance, type Game, type Point } from "../types";
 
@@ -34,9 +38,16 @@ const q = new URLSearchParams(location.search);
 const preview = q.get("scene") === "preview059";
 const preview060 = q.get("scene") === "preview060";
 const preview061 = q.get("scene") === "preview061";
+const preview062 = q.get("scene") === "preview062";
+/**
+ * native=1: the desktop drawn 1:1 (record at 1765x993 and scale the video
+ * down after): every companion window then lands on whole pixels, as on a real
+ * screen, so the meal table's two halves meet without a scaled seam.
+ */
+const NATIVE = q.get("native") === "1";
 /** The wall clock the brains see: simulated, so a recording plays the same every time. */
 const EPOCH = Date.UTC(2026, 11, 16, 16, 41);
-const NAMES: Record<string, string> = { cutegirl: "Cute Girl", chloe: "Chloe", plu: "Plu", kuro: "Kuro" };
+const NAMES: Record<string, string> = { cutegirl: "Lizzy", chloe: "Chloe", plu: "Ashley", kuro: "Kuro" };
 
 // Repeatable "random" choices.
 let seed = Number(q.get("seed") ?? 7) || 7;
@@ -128,6 +139,27 @@ const CAST061: Record<string, { across: number; settings: Partial<CompanionSetti
   kuro: { across: 0.82, settings: SET061 },
 };
 
+// ------------------------------------------------------------------ scene=preview062 set-up
+// About 70 s on one monitor, driven only as the app drives them (settings, menu
+// commands, the pointer): each woman's personality, one changed live in
+// Settings, then a dessert for two and a café with Kuro, both from the menu.
+
+/** Each woman's personality at the start, by character id (Settings changes Ashley's). */
+const PERSONALITIES062: Record<string, Personality> = { cutegirl: "spunky", chloe: "tsundere", plu: "shy" };
+const SET062: Partial<CompanionSettings> = {
+  activity: 0.25,
+  travel: 0,
+  hop: false,
+  play: false,
+  napMinutes: 0,
+  playAmount: 0,
+  talk: true,
+  social: true,
+  personalities: PERSONALITIES062,
+};
+/** Where each one starts (share of the monitor's width): two pairs, each with room for a table. */
+const ACROSS062: Record<string, number> = { cutegirl: 0.22, chloe: 0.39, plu: 0.63, kuro: 0.83 };
+
 /** A life that never asks for anything (preview060, as 0.1.60 was). */
 const NO_LIFE: LifeLike = { next: () => null, did() {}, saw() {} };
 
@@ -160,7 +192,7 @@ class SceneLife implements LifeLike {
     const r = this.real.next(input);
     return r?.kind === "react" ? r : null;
   }
-  did(kind: "game" | "chat" | "visit" | "react", now: number, partner?: number, game?: Game): void {
+  did(kind: Parameters<LifeLike["did"]>[0], now: number, partner?: number, game?: GameKind): void {
     this.real.did(kind, now, partner, game);
   }
   saw(event: Parameters<LifeLike["saw"]>[0], about: number, now: number): void {
@@ -301,6 +333,7 @@ function previewCompanion(index: number, name: string, body: Body, desktop: Fake
 if (preview) previewStage();
 if (preview060) stage060();
 if (preview061) stage061();
+if (preview062) stage062();
 
 interface FakeWindow {
   id: number;
@@ -417,6 +450,10 @@ interface Companion {
   /** Holds her body, moved by the brain's stage offset (as main.ts does). */
   look?: HTMLElement;
   stageAt?: Point;
+  /** A meal's table and what she holds (as main.ts draws them). */
+  meals?: MealPainter;
+  /** Her settings as the Dock last sent them (preview062 changes them live). */
+  settings?: CompanionSettings;
 }
 
 const companions: Companion[] = [];
@@ -437,7 +474,8 @@ function relay(): void {
     for (const o of companions) {
       const st = o.desktop.lastStatus;
       if (o === c || !st || o.brain.hidden) continue;
-      peers.push({ ...st, index: o.desktop.index, kind: o.desktop.kind, name: o.desktop.name });
+      // preview062: her character id too (the 0.1.62 mate process sends it), for her personality.
+      peers.push({ ...st, index: o.desktop.index, kind: o.desktop.kind, name: o.desktop.name, ...(preview062 && o.name ? { id: o.name } : {}) });
     }
     c.desktop.emit("peers", peers);
   }
@@ -462,9 +500,10 @@ function desktopFor(index: number, name: string, body: Body): FakeDesktop {
   return d;
 }
 
-/** The options every brain gets here: her name, the simulated clock, her own random stream. */
-function brainOptions(index: number, name: string): { name: string; clock: () => number; seed: number } {
-  return { name: NAMES[name] ?? name, clock: () => EPOCH + simMs, seed: 1 + ((seed * 7919 + index * 104729) % 2147483000) };
+/** The options every brain gets here: her name, the simulated clock, her own random stream (preview062: her id, for her personality). */
+function brainOptions(index: number, name: string): { name: string; clock: () => number; seed: number; id?: string } {
+  const options = { name: NAMES[name] ?? name, clock: () => EPOCH + simMs, seed: 1 + ((seed * 7919 + index * 104729) % 2147483000) };
+  return preview062 ? { ...options, id: name } : options;
 }
 
 // Kuro is bundled when her body exists.
@@ -482,16 +521,16 @@ async function makeBody(name: string): Promise<Body> {
 
 const winA = preview
   ? addWindow(1, 90, 390, 620, 410, "Browser — muelle.app")
-  : preview060 || preview061
+  : preview060 || preview061 || preview062
     ? addWindow(1, 40, 110, 440, 320, "Browser — muelle.app")
     : addWindow(1, 150, 330, 700, 470, "Browser — muelle.app");
-if (preview060 || preview061) addWindow(2, 920, 90, 320, 240, "Notes", true);
+if (preview060 || preview061 || preview062) addWindow(2, 920, 90, 320, 240, "Notes", true);
 else if (preview) {
   addWindow(2, 1000, 560, 400, 240, "Notes", true);
   addWindow(4, 2250, 440, 480, 360, "Music");
 } else addWindow(2, 980, 470, 460, 330, "Notes", true);
 
-const names = (q.get("models") ?? (preview060 || preview061 ? "cutegirl,chloe,kuro" : "cutegirl")).split(",").filter(Boolean);
+const names = (q.get("models") ?? (preview062 ? "cutegirl,chloe,plu,kuro" : preview060 || preview061 ? "cutegirl,chloe,kuro" : "cutegirl")).split(",").filter(Boolean);
 const startSeed = seed;
 for (const [index, name] of names.entries()) {
   const body = await makeBody(name);
@@ -503,13 +542,17 @@ for (const [index, name] of names.entries()) {
   }
   const look = document.createElement("div");
   look.append(body.element);
+  // The meal layer's canvas goes in here, in front of her body (as main.ts does).
+  look.style.position = "relative";
   desktop.container.append(look, fx.element);
   const settings: CompanionSettings = preview060
     ? { ...DEFAULT_SETTINGS, ...CAST060[name]?.settings }
     : preview061
       ? { ...DEFAULT_SETTINGS, ...(CAST061[name]?.settings ?? SET061) }
-      : { ...DEFAULT_SETTINGS };
-  if (preview060 || preview061) {
+      : preview062
+        ? { ...DEFAULT_SETTINGS, ...SET062 }
+        : { ...DEFAULT_SETTINGS };
+  if (preview060 || preview061 || preview062) {
     // What she says, for the dry-run log.
     const bubble = fx.bubble.bind(fx);
     fx.bubble = (text, detail, at, style) => {
@@ -518,10 +561,11 @@ for (const [index, name] of names.entries()) {
     };
   }
   // preview060 is the 0.1.60 showcase: no life of their own (it came in 0.1.61).
-  // preview061: their own life, but what they start themselves comes when the scene says.
-  const life: LifeLike | undefined = preview060 ? NO_LIFE : preview061 ? new SceneLife(index, desktop.kind) : undefined;
+  // preview061: their own life, but what they start themselves comes when the scene says
+  // (preview062 asks it for nothing: only its reactions come through).
+  const life: LifeLike | undefined = preview060 ? NO_LIFE : preview061 || preview062 ? new SceneLife(index, desktop.kind) : undefined;
   const brain = new Brain(body, desktop, fx, settings, index, { ...brainOptions(index, name), life });
-  companions.push({ brain, body, desktop, name, look });
+  companions.push({ brain, body, desktop, name, look, meals: new MealPainter(look, body, brain), settings });
   body.element.style.filter = "drop-shadow(-16px 6px 7px rgb(0 0 0 / .3))";
 }
 void startSeed;
@@ -538,6 +582,8 @@ if (preview) {
   for (const c of companions) await c.brain.start({ screen: 0, across: CAST060[c.name ?? ""]?.across ?? 0.5 });
 } else if (preview061) {
   for (const [i, c] of companions.entries()) await c.brain.start({ screen: 0, across: CAST061[c.name ?? ""]?.across ?? across[i] ?? 0.5 });
+} else if (preview062) {
+  for (const [i, c] of companions.entries()) await c.brain.start({ screen: 0, across: ACROSS062[c.name ?? ""] ?? across[i] ?? 0.5 });
 } else await Promise.all(companions.map((c, i) => c.brain.start({ screen: 0, across: across[i] ?? 0.5 })));
 
 // ------------------------------------------------------------------ script
@@ -730,7 +776,7 @@ function openWindow(id: number, x: number, y: number, w: number, h: number, titl
 }
 
 // Camera: the desktop framed above the caption strip, or pulled back on both monitors.
-const FRAMED = { s: 0.9067, tx: 75, ty: 10 };
+const FRAMED = NATIVE ? { s: 1, tx: 83, ty: 11 } : { s: 0.9067, tx: 75, ty: 10 };
 const WIDE = { s: 1520 / 2800, tx: 40, ty: (830 - (900 * 1520) / 2800) / 2 };
 let camFrom = FRAMED;
 let camTo = FRAMED;
@@ -984,7 +1030,7 @@ function stage060(version = "0.1.60"): void {
   const style = document.createElement("style");
   style.textContent = `
     html, body { background: radial-gradient(90% 120% at 50% 0%, #1b2246 0%, #0b0e1f 70%); }
-    #desk { transform-origin: 0 0; transform: translate(75px, 10px) scale(0.9067); border-radius: 14px;
+    #desk { transform-origin: 0 0; transform: ${NATIVE ? "translate(83px, 11px)" : "translate(75px, 10px) scale(0.9067)"}; border-radius: 14px;
       box-shadow: 0 20px 60px rgb(0 0 0 / .55), 0 0 0 1px rgb(255 255 255 / .08); }
     #caption { position: absolute; left: 50%; bottom: 16px; top: auto; font: 600 21px "Segoe UI", system-ui, sans-serif; padding: 9px 22px; border-radius: 20px;
       background: rgb(255 255 255 / .1); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .16); white-space: nowrap; }
@@ -1192,8 +1238,8 @@ function script060(): Task[] {
 
 
 /** Called before the rest of the file runs (as stage060 is): everything it needs is inside. */
-function stage061(): void {
-  stage060("0.1.61");
+function stage061(version = "0.1.61"): void {
+  stage060(version);
   const style = document.createElement("style");
   // The right-click menu, drawn like the app's (Windows 11).
   style.textContent = `
@@ -1244,11 +1290,19 @@ function menuOf(c: Companion): MenuLine[] {
       const games = PAIR_GAMES[pair].map((g) => ({ label: g === "pet" && c.desktop.kind === "cat" ? "Ask for pets" : GAME_LABEL[g] }));
       return { label: o.desktop.name, sub: [{ label: "Surprise me" }, sep, ...games] };
     });
+  // 0.1.62: one submenu per meal, "Just me" for a woman, then whom she can eat with (Kuro: the women only).
+  const company = companions.filter((o) => o !== c && (c.desktop.kind === "vrm" || o.desktop.kind === "vrm")).map((o) => ({ label: o.desktop.name }));
+  const meal = (label: string): MenuLine => ({
+    label,
+    sub: c.desktop.kind === "vrm" ? [{ label: "Just me" }, ...(company.length ? [sep] : []), ...company] : company,
+  });
+  const eat: MenuLine[] = preview062 ? [{ label: "Eat together", sub: [meal("Café"), meal("Meal"), meal("Dessert"), sep, { label: "Surprise me" }] }] : [];
   return [
     { label: "Tell me the time" },
     { label: "Tell me something" },
     { label: "Dance", sub: [{ label: "Surprise me" }, sep, ...DANCES.map((d) => ({ label: DANCE_LABEL[d] }))] },
     { label: "Play together", sub: together },
+    ...eat,
     sep,
     { label: "Take a nap" },
     { label: "Wake up" },
@@ -1310,7 +1364,7 @@ function hover(label: string, pick = false): void {
 }
 
 onMenu = (desktop, at) => {
-  if (!preview061) return;
+  if (!preview061 && !preview062) return;
   closeMenu();
   const c = companions.find((o) => o.desktop === desktop);
   if (c) openPanel(menuOf(c), at.x + 2, at.y + 2);
@@ -1433,7 +1487,7 @@ function comeBack061(): Task[] {
 
 function script061(): Task[] {
   for (const c of companions) c.desktop.emit("context", { ...CONTEXT060 });
-  diaryText = "Note to self: Chloe and Cute Girl hug a lot, Kuro gets all the pets, and nobody does the dishes. ";
+  diaryText = "Note to self: Chloe and Lizzy hug a lot, Kuro gets all the pets, and nobody does the dishes. ";
   const girl = "cutegirl";
   const chloe = "chloe";
   const kuro = "kuro";
@@ -1465,7 +1519,7 @@ function script061(): Task[] {
     waitFor(() => !free061(girl) && !free061(chloe), 2.5),
     say("At 100 % they play together on their own"),
     until(33.0),
-    // ~37 s: Chloe kneels to pet Kuro, who purrs; Cute Girl tells the user something.
+    // ~37 s: Chloe kneels to pet Kuro, who purrs; Lizzy tells the user something.
     say("Kuro gets her pets, and purrs"),
     ...command061(chloe, `play:${indexOf061(kuro)}:pet`, kuro, 2.5),
     until(34.6),
@@ -1509,7 +1563,342 @@ function script061(): Task[] {
   ];
 }
 
-const script: Task[] = preview ? previewScript() : preview060 ? script060() : preview061 ? script061() : [
+// ------------------------------------------------------------------ scene=preview062 script
+// About 72 s. 0–4 s: each one's personality in her idles (Lizzy spunky: a flex,
+// a wink; Chloe tsundere: arms crossed, a pout; Ashley shy: fidgeting, a hair
+// twirl; Kuro's cat habits: a slow blink, grooming). ~4.5 s: Settings ▸
+// Personalities, Ashley Shy → Yandere, and she stares at the pointer. ~10 s:
+// Eat together ▸ Dessert ▸ Chloe from Lizzy's menu: the invite, itadakimasu,
+// eating, cheers, "say aaah~", gochisousama, the table fading. ~18 s: Kuro's
+// menu, Eat together ▸ Café ▸ Ashley: Kuro laps her milk, nibbles her fish treat
+// and gets one from Ashley's hand. Only what the app does (settings, menu
+// commands, the pointer); each meal plan's dice are loaded so its beats keep
+// their places (seed 59: the dessert ~47 s, the café ~47 s). Captions follow
+// what happens.
+
+/** Called before the rest of the file runs (as stage061 is): everything it needs is inside. */
+function stage062(): void {
+  stage061("0.1.62");
+  const style = document.createElement("style");
+  // Settings ▸ Companions ▸ Personalities, drawn like the app's (Windows 11, light).
+  style.textContent = `
+    .pv-set { position: absolute; left: 1050px; top: 44px; width: 530px; z-index: 9; box-sizing: border-box; padding: 14px 16px 12px; border-radius: 10px;
+      background: rgb(243 243 246 / .98); color: #1b1b1f; font: 13px "Segoe UI", system-ui, sans-serif; opacity: 0; visibility: hidden;
+      box-shadow: 0 18px 50px rgb(0 0 0 / .4), 0 0 0 1px rgb(0 0 0 / .08); }
+    .pv-set .h { font-weight: 600; font-size: 15px; }
+    .pv-set .hh { margin: 3px 0 8px; color: #5c5f6b; font-size: 12px; }
+    .pv-set .row { position: relative; height: 58px; margin-top: 6px; border-radius: 6px; background: #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / .06); }
+    .pv-set .av { position: absolute; left: 11px; top: 13px; width: 32px; height: 32px; border-radius: 16px; color: #fff; font-weight: 700; text-align: center; line-height: 32px; }
+    .pv-set .nm { position: absolute; left: 56px; top: 8px; font-weight: 600; }
+    .pv-set .ht { position: absolute; left: 56px; top: 26px; right: 150px; color: #5c5f6b; font-size: 11.5px; line-height: 14px; max-height: 28px; overflow: hidden; }
+    .pv-set .sel { position: absolute; right: 12px; top: 14px; width: 122px; height: 30px; line-height: 30px; padding-left: 11px; box-sizing: border-box; border-radius: 5px;
+      background: #fbfbfd; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .13), inset 0 -1px rgb(0 0 0 / .22); }
+    .pv-set .sel::after { content: "\\2304"; position: absolute; right: 11px; top: -5px; color: #555; font-size: 15px; }
+    .pv-set .sel.down { background: #eceef4; }
+    .pv-set .list { position: absolute; right: 12px; top: 48px; width: 138px; padding: 4px; border-radius: 8px; background: #fbfbfd; z-index: 2; display: none;
+      box-shadow: 0 10px 30px rgb(0 0 0 / .28), 0 0 0 1px rgb(0 0 0 / .1); }
+    .pv-set .list.on { display: block; }
+    .pv-set .opt { position: relative; height: 28px; line-height: 28px; padding-left: 14px; border-radius: 4px; }
+    .pv-set .opt.cur::before { content: ""; position: absolute; left: 4px; top: 8px; width: 3px; height: 12px; border-radius: 2px; background: #005fb8; }
+    .pv-set .opt.hot { background: rgb(0 0 0 / .06); }
+  `;
+  document.head.append(style);
+}
+
+/** Each personality's name and hint, as Settings shows them (apps/settings, en.json). */
+const PERSONALITY_TEXT062: Record<Personality, readonly [string, string]> = {
+  sweet: ["Sweet", "Kawaii and affectionate: hearts, little waves and cheerful smiles."],
+  spunky: ["Spunky", "Bubbly and bursting with energy. Cheers, bounces and loves to win."],
+  flirty: ["Flirty", "A playful charmer: winks, blown kisses and sweet compliments."],
+  tough: ["Tough", "Cool and confident, with pep talks and a secret soft spot."],
+  tsundere: ["Tsundere", "Prickly outside, caring inside. Not that she\u2019d ever admit it!"],
+  yandere: ["Yandere", "Sweetly devoted to you, with jealous pouts when you pet the others."],
+  shy: ["Shy", "Quiet and easily flustered. She warms up when you\u2019re gentle."],
+  annoying: ["Annoying", "A silly little pest who always wants your attention."],
+};
+const AVATAR062: Record<string, string> = { cutegirl: "#ff7fb0", chloe: "#9a7bff", plu: "#4fbfa5", kuro: "#3a3a48" };
+
+interface Row062 {
+  sel: HTMLElement;
+  hint: HTMLElement;
+  list: HTMLElement;
+  opts: HTMLElement[];
+}
+/** The Settings panel: its rows by character id, how far it has faded in, whose list is open. */
+const set062 = { el: null as HTMLElement | null, rows: new Map<string, Row062>(), shown: 0, to: 0, open: "" };
+/** Each woman's personality as Settings has it now. */
+let personalities062: Record<string, Personality> = { ...PERSONALITIES062 };
+
+function buildSettings062(): void {
+  const el = document.createElement("div");
+  el.className = "pv-set";
+  el.innerHTML = `<div class="h">Personalities</div><div class="hh">Choose how each one acts and what she says. Kuro is always a cat.</div>`;
+  for (const c of companions) {
+    const id = c.name ?? "";
+    const cat = c.desktop.kind === "cat";
+    const p = personalityNow062(id);
+    const row = document.createElement("div");
+    row.className = "row";
+    row.innerHTML = `<div class="av" style="background:${AVATAR062[id] ?? "#888"}">${c.desktop.name.slice(0, 1)}</div><div class="nm">${c.desktop.name}</div>
+      <div class="ht">${cat ? "A sweet, playful cat. Kuro is always just Kuro." : PERSONALITY_TEXT062[p][1]}</div>`;
+    el.append(row);
+    if (cat) continue;
+    const sel = document.createElement("div");
+    sel.className = "sel";
+    sel.textContent = PERSONALITY_TEXT062[p][0];
+    const list = document.createElement("div");
+    list.className = "list";
+    const opts = PERSONALITIES.map((k) => {
+      const o = document.createElement("div");
+      o.className = `opt${k === p ? " cur" : ""}`;
+      o.textContent = PERSONALITY_TEXT062[k][0];
+      list.append(o);
+      return o;
+    });
+    row.append(sel, list);
+    set062.rows.set(id, { sel, hint: row.querySelector<HTMLElement>(".ht")!, list, opts });
+  }
+  desk.append(el);
+  set062.el = el;
+}
+const personalityNow062 = (id: string): Personality => personalities062[id] ?? "sweet";
+
+/** Where an element of the panel is, in desk pixels: its middle, or `dx` in from its left. */
+function inPanel(e: HTMLElement, dx?: number): Point {
+  let x = 0;
+  let y = 0;
+  for (let n: HTMLElement | null = e; n && n !== desk; n = n.offsetParent as HTMLElement | null) {
+    x += n.offsetLeft;
+    y += n.offsetTop;
+  }
+  return { x: x + (dx ?? e.offsetWidth / 2), y: y + e.offsetHeight / 2 };
+}
+const selPoint = (id: string): Point => {
+  const r = set062.rows.get(id);
+  return r ? inPanel(r.sel, 44) : { ...cur };
+};
+const optPoint = (id: string, p: Personality): Point => {
+  const r = set062.rows.get(id);
+  return r ? inPanel(r.opts[PERSONALITIES.indexOf(p)], 48) : { ...cur };
+};
+
+function openList062(id: string): void {
+  const r = set062.rows.get(id);
+  if (!r) return;
+  set062.open = id;
+  r.list.classList.add("on");
+  r.sel.classList.add("down");
+}
+
+/** A new personality picked: Settings saves it, and the Dock sends every companion the new settings. */
+function choose062(id: string, p: Personality): void {
+  const r = set062.rows.get(id);
+  if (r) {
+    r.list.classList.remove("on");
+    r.sel.classList.remove("down");
+    r.sel.textContent = PERSONALITY_TEXT062[p][0];
+    r.hint.textContent = PERSONALITY_TEXT062[p][1];
+    r.opts.forEach((o, i) => o.classList.toggle("cur", PERSONALITIES[i] === p));
+  }
+  set062.open = "";
+  personalities062 = { ...personalities062, [id]: p };
+  for (const c of companions) {
+    if (!c.settings) continue;
+    c.settings = { ...c.settings, personalities: { ...personalities062 } };
+    c.desktop.emit("settings", c.settings);
+  }
+  pvSay(`settings: ${id} is ${p}`);
+}
+
+/** Captions waiting their turn: each stays up long enough to read. */
+const caps062: string[] = [];
+let capAt062 = -1e9;
+const CAP_HOLD062 = 2.4;
+const cap062 = (text: string): void => void caps062.push(text);
+const capAt = (at: number, text: string): void => cue(at, () => cap062(text));
+/** A caption once `cond` holds (looked for from `from` s on, for up to `patience` s). */
+function capWhen(from: number, cond: () => boolean, text: string, patience = 66): void {
+  cue(
+    from,
+    () => {
+      if (!cond()) return false;
+      cap062(text);
+    },
+    patience,
+  );
+}
+
+/** Who has sat down to a meal (the end waits for both tables to clear). */
+const ate062 = new Set<string>();
+const mealOf = (id: string) => byName(id)?.brain.meal ?? null;
+/** Seconds into her meal, -1 without one. */
+const mealSecs = (id: string): number => {
+  const m = mealOf(id);
+  return m ? (EPOCH + simMs - m.table.start) / 1000 : -1;
+};
+const mealDoing = (id: string, gesture: string): boolean => mealOf(id)?.gesture === gesture;
+/** Her table is about to fade (the "thanks" step starts as it goes). */
+const mealEnding = (id: string): boolean => {
+  const m = mealOf(id);
+  return !!m && mealSecs(id) >= m.table.seconds - 0.6;
+};
+const mealOver = (id: string): boolean => ate062.has(id) && !mealOf(id);
+
+/** These values first, then a seeded stream (as the offline plan preview draws them). */
+function loaded(first: number[], start: number): () => number {
+  const rest = seeded(start);
+  let i = 0;
+  return () => (i < first.length ? first[i++] : rest());
+}
+
+/**
+ * Her next meal plan is drawn with these dice (the real makePlan, through the
+ * real invite; only its random stream is the scene's), so the beats land
+ * where the captions expect them.
+ */
+function loadDice(id: string, dice: () => number): void {
+  const b = cast(id).brain as unknown as { makePlan(game: GameKind, partner: number): Plan | null; rand: () => number };
+  const real = b.makePlan;
+  b.makePlan = (game, partner) => {
+    if (game !== "meal") return real.call(b, game, partner);
+    delete (b as Partial<typeof b>).makePlan;
+    const was = b.rand;
+    b.rand = dice;
+    try {
+      return real.call(b, game, partner);
+    } finally {
+      b.rand = was;
+    }
+  };
+}
+
+/** Each frame before the brains think: the cues, the captions, the Settings panel. */
+function frame062(dt: number): void {
+  const t = sceneTime();
+  for (const k of cues) {
+    if (k.done || t < k.at) continue;
+    if (k.fn() !== false || t >= k.until) k.done = true;
+  }
+  for (const c of companions) if (c.name && c.brain.meal) ate062.add(c.name);
+  if (caps062.length && t - capAt062 >= CAP_HOLD062) {
+    const text = caps062.shift()!;
+    caption.textContent = text;
+    caption.style.opacity = text ? "1" : "0";
+    capAt062 = text ? t : -1e9;
+    pvSay(`caption "${text}"`);
+  }
+  const el = set062.el;
+  if (!el) return;
+  set062.shown += Math.sign(set062.to - set062.shown) * Math.min(Math.abs(set062.to - set062.shown), dt * 4);
+  el.style.opacity = set062.shown.toFixed(3);
+  el.style.transform = `translateY(${((1 - set062.shown) * -10).toFixed(1)}px)`;
+  el.style.visibility = set062.shown > 0 ? "visible" : "hidden";
+}
+
+/** After the pointer moved this frame: the open list's line under it is highlighted. */
+function hover062(): void {
+  const r = set062.open ? set062.rows.get(set062.open) : null;
+  for (const o of r?.opts ?? []) {
+    const at = inPanel(o, 0);
+    const top = at.y - o.offsetHeight / 2;
+    o.classList.toggle("hot", cur.x >= at.x && cur.x <= at.x + o.offsetWidth && cur.y >= top && cur.y < top + o.offsetHeight);
+  }
+}
+
+function script062(): Task[] {
+  for (const c of companions) c.desktop.emit("context", { ...CONTEXT060 });
+  buildSettings062();
+  const girl = "cutegirl";
+  const chloe = "chloe";
+  const ashley = "plu";
+  const kuro = "kuro";
+  const modes = ["idle", "sit", "rest"];
+  // ---- 0–4 s: personality idles, and Kuro's cat habits.
+  capAt(0.3, "New in 0.1.62: each one has her own personality");
+  // (They land at about 1.3 s.)
+  idleCue(1.4, girl, "flex", 2.0, modes);
+  idleCue(1.75, chloe, "armsCrossed", 2.4, modes);
+  idleCue(2.1, ashley, "fidget", 2.2, modes);
+  idleCue(2.45, kuro, "slowBlink", 2.2, modes);
+  capAt(2.7, "Lizzy is spunky, Chloe tsundere, Ashley shy");
+  idleCue(3.6, girl, "wink", 1.6, modes);
+  idleCue(4.3, chloe, "pout", 2.2, modes);
+  idleCue(4.4, ashley, "hairTwirl", 2.4, modes);
+  idleCue(4.8, kuro, "groom", 3.0, modes);
+  // ---- ~4.5 s: Settings ▸ Personalities, Ashley Shy → Yandere (the cues below follow the change).
+  capAt(4.4, "Pick each one\u2019s personality in Settings");
+  idleCue(8.0, ashley, "stare", 3.2, modes);
+  // ---- the meals: captions as they happen.
+  capWhen(10, () => mealSecs(girl) >= 2.2, "Dessert for two: \u201cItadakimasu!\u201d");
+  capWhen(10, () => mealDoing(girl, "cheers") || mealDoing(chloe, "cheers"), "Cheers! \u266a");
+  capWhen(12, () => mealDoing(kuro, "lap"), "Kuro laps her milk\u2026");
+  capWhen(12, () => mealDoing(kuro, "nibble"), "\u2026and nibbles her little fish treat");
+  let aaah = false;
+  capWhen(10, () => (aaah = mealDoing(girl, "feedBite") || mealDoing(chloe, "feedBite")), "\u201cSay aaah~\u201d");
+  capWhen(10, () => aaah && mealDoing(chloe, "pout"), "Tsundere Chloe loved it. Not that she\u2019d ever admit it!");
+  capWhen(12, () => mealDoing(ashley, "feedBite"), "A treat for Kuro, from Ashley\u2019s hand");
+  capWhen(10, () => mealEnding(girl), "\u201cGochisousama!\u201d \u2026and the table clears away");
+  capWhen(12, () => mealEnding(kuro), "Caf\u00e9, a meal or dessert: alone or together");
+
+  return [
+    jump({ x: 1500, y: 780 }),
+    until(4.4),
+    run(() => (set062.to = 1)),
+    wait(0.3),
+    moveTo(() => selPoint(ashley), 0.8),
+    button(true),
+    wait(0.1),
+    button(false, () => openList062(ashley)),
+    wait(0.3),
+    moveTo(() => optPoint(ashley, "yandere"), 0.65),
+    wait(0.2),
+    button(true),
+    wait(0.1),
+    button(false, () => {
+      choose062(ashley, "yandere");
+      cap062("Yandere Ashley only has eyes for you\u2026");
+      // She stays on her feet for the pointer (no new idea of her own until the stare).
+      const b = inside(cast(ashley));
+      if (b.mode === "idle") b.ideaIn = Math.max(b.ideaIn, 4.5);
+    }),
+    wait(0.6),
+    run(() => (set062.to = 0)),
+    // ~8 s: the pointer by her; a yandere watches it.
+    moveTo(() => {
+      const ch = chestOf(cast(ashley));
+      return { x: ch.x - H() * 0.55, y: ch.y - H() * 0.05 };
+    }, 0.9),
+    moveTo(() => ({ x: cur.x - 60, y: cur.y + 26 }), 0.9),
+    wait(0.6),
+    // ~10 s: Lizzy's menu, Eat together ▸ Dessert ▸ Chloe.
+    run(() => {
+      cap062("New: Eat together \u25b8 caf\u00e9, a meal or dessert");
+      loadDice(girl, loaded([0.04], 59));
+    }),
+    ...fromMenu(girl, ["Eat together", "Dessert", cast(chloe).desktop.name], `meal:dessert:${indexOf061(chloe)}`),
+    moveTo(() => ({ x: 1180, y: 330 }), 0.9),
+    // ~18 s, once they have begun: Kuro's menu, Eat together ▸ Café ▸ Ashley.
+    until(18.4),
+    waitFor(() => free061(kuro) && free061(ashley), 3),
+    run(() => {
+      cap062("Kuro asks Ashley out to the caf\u00e9");
+      loadDice(kuro, loaded([0.02], 59));
+    }),
+    ...fromMenu(kuro, ["Eat together", "Caf\u00e9", cast(ashley).desktop.name], `meal:cafe:${indexOf061(ashley)}`, () => {
+      const h = headOf(cast(kuro));
+      return { x: h.x, y: h.y + h.r * 0.6 };
+    }),
+    // Out of the way while they eat.
+    moveTo(() => ({ x: 1540, y: 130 }), 1.4),
+    waitFor(() => (mealOver(girl) && mealOver(kuro)) || sceneTime() >= 74, 80),
+    wait(1.0),
+    run(() => cap062("")),
+    waitFor(() => !caps062.length, 3),
+    wait(0.4),
+  ];
+}
+
+const script: Task[] = preview ? previewScript() : preview060 ? script060() : preview061 ? script061() : preview062 ? script062() : [
   say("Your desktop companion drops in"),
   wait(1.6),
   moveTo(() => ({ x: headOf().x + H() * 0.75, y: headOf().y + H() * 0.2 }), 1.4),
@@ -1597,15 +1986,18 @@ function step(dt: number): boolean {
   timers = timers.filter((t) => t.at > simMs);
   for (const t of due) t.fn();
   if (preview060 || preview061) frame060(dt);
-  if (preview061) frame061(dt);
+  if (preview061 || preview062) frame061(dt);
+  if (preview062) frame062(dt);
   stepScript(dt);
+  if (preview062) hover062();
   sendCursor();
   for (const c of companions) {
     c.brain.tick(dt);
     stage(c);
+    c.meals?.frame(EPOCH + simMs, 1);
   }
   relay();
-  if (preview060 || preview061) previewWatch();
+  if (preview060 || preview061 || preview062) previewWatch();
   for (const a of document.getAnimations()) {
     a.pause();
     a.currentTime = (Number(a.currentTime) || 0) + dt * 1000;

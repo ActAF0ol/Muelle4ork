@@ -1,6 +1,7 @@
 //! Persistent Muelle configuration stored in `%APPDATA%\Muelle\config.json`.
 
 use std::{
+    collections::BTreeMap,
     env,
     fs::{self, File, TryLockError},
     io::{self, Write},
@@ -332,6 +333,14 @@ pub struct Config {
     pub companion_avoid_typing: bool,
     /// Alarms a companion announces (`COMPANION_ALARMS_MAX`).
     pub companion_alarms: Vec<CompanionAlarm>,
+    /// The personality chosen for each woman in Settings, by id
+    /// (`companion_id`; never the cat), one of `COMPANION_PERSONALITIES`, at
+    /// most `COMPANION_PERSONALITIES_MAX`. Empty by default: who has no
+    /// choice saved gets her own (`Config::companion_personality`). Read
+    /// leniently: a hand-edited value that is not text is dropped, and one
+    /// that is not a map reads as empty, so the rest of the file still loads.
+    #[serde(deserialize_with = "companions::lenient_personalities")]
+    pub companion_personalities: BTreeMap<String, String>,
     /// Settings asks GitHub Releases for a newer version when it opens. The
     /// only network access in Muelle, so it can be turned off.
     /// Always off in this build.
@@ -761,6 +770,19 @@ impl Config {
         self.auto_hide || self.smart_hide
     }
 
+    /// A character's personality (`COMPANION_PERSONALITIES`): the one saved
+    /// for her in `companion_personalities`, else her own
+    /// (`companion_default_personality`). The cat has none to choose: she
+    /// gets the default, and ignores it.
+    #[must_use]
+    pub fn companion_personality(&self, id: &str) -> &'static str {
+        self.companion_personalities
+            .get(id)
+            .filter(|_| companion_has_personality(id))
+            .and_then(|saved| parse_companion_personality(saved))
+            .unwrap_or_else(|| companion_default_personality(id))
+    }
+
     /// Brings out-of-range values (a hand-edited file) back into range.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
@@ -823,6 +845,7 @@ impl Config {
             .companion_play_amount
             .clamp(COMPANION_PLAY_AMOUNT_RANGE.0, COMPANION_PLAY_AMOUNT_RANGE.1);
         self.companion_alarms = companion_alarms(self.companion_alarms);
+        self.companion_personalities = companion_personalities(self.companion_personalities);
         self.camera_console = self.camera_console.as_deref().and_then(camera_console);
         self.camera_certificate = self
             .camera_certificate
@@ -975,6 +998,7 @@ impl Default for Config {
             companion_play_amount: COMPANION_PLAY_AMOUNT_DEFAULT,
             companion_avoid_typing: true,
             companion_alarms: Vec::new(),
+            companion_personalities: BTreeMap::new(),
             check_updates: false,
             auto_update: false,
             language: Language::Auto,

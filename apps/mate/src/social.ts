@@ -14,25 +14,38 @@
 
 import type { Context, Peer, SocialMessage } from "./desktop";
 import { chatScript, type GameMoment, type Kind, type Speaker } from "./chatter";
+import { makeMealTable, mealDishes, type Place } from "./meal/geometry";
+import type { Personality } from "./personality";
 import {
   CHEEK_KISS_AT,
+  CHEERS_CLINK,
   DANCES,
   DANCE_BPM,
   DANCE_PHRASE_BEATS,
   EMBRACE_BACK,
   EMBRACE_FRONT,
+  FEED_AT,
   KISS_GIVER,
   KISS_RECEIVER,
+  MEALS,
+  MEAL_CAT_OFFSET,
+  MEAL_GAP,
   PAIR_GAMES,
   RPS_REVEAL,
   type Dance,
   type Game,
   type Gesture,
+  type HandItem,
+  type Meal,
+  type MealTable,
   type Mood,
 } from "./types";
 
-/** The games (types.ts GAMES); hug, kiss and pet from 0.1.61. */
-export type GameKind = Game;
+/**
+ * The games (types.ts GAMES); hug, kiss and pet from 0.1.61. A meal
+ * together (0.1.62) runs as a session too, but is not on the play menu.
+ */
+export type GameKind = Game | "meal";
 
 /** Seconds of one dance (or pat-a-cake) phrase. */
 export const PHRASE_SECONDS = (DANCE_PHRASE_BEATS * 60) / DANCE_BPM;
@@ -74,6 +87,8 @@ export interface Act {
   pop?: number;
   /** She is drawn in front of her partner for this step (her window raised). */
   raise?: boolean;
+  /** What she holds for this step at a meal (0.1.62): drawn in her hand by the meal layer, and not on the table. */
+  item?: HandItem;
 }
 
 export interface PlanStep {
@@ -86,6 +101,8 @@ export interface PlanStep {
 export interface Plan {
   game: GameKind;
   steps: PlanStep[];
+  /** A meal's plan (0.1.62): what is served. The table stands between the two spots of the meet. */
+  meal?: Meal;
 }
 
 /** Where two of them play: two spots side by side on one floor or ledge, screen pixels. */
@@ -99,6 +116,12 @@ export interface Meet {
   /** The inviter's spot and the invited one's. */
   x0: number;
   x1: number;
+  /**
+   * On a ledge: the window's top edge (its two ends) as it was where x0 and x1
+   * were set. Each window lines the spots up with the edge it sees, so a move
+   * heard before or after the invite comes out the same in both.
+   */
+  edge?: { left: number; right: number };
 }
 
 export type Phase = "inviting" | "meeting" | "starting" | "playing";
@@ -124,6 +147,8 @@ export interface Session {
   wait: number;
   /** The user picked this partner and game from the menu. */
   picked: boolean;
+  /** A meal of her own after the one she asked said no: she said so, so its opening line stays quiet. */
+  told?: boolean;
 }
 
 /** How a companion plays along: the brain. */
@@ -139,6 +164,8 @@ export interface SocialHost {
   willPlay(game: GameKind, from: number, meet: Meet, picked: boolean): boolean;
   /** Sets off to her spot; false when she cannot get there. */
   goTo(meet: Meet, role: 0 | 1): boolean;
+  /** An invite's spots, lined up with where she knows its window to be (before anything else looks at them). */
+  settle?(meet: Meet): void;
   /** The plan to play (asked of the inviter once both are ready). */
   plan(game: GameKind, partner: number): Plan | null;
   /** The session is over: `why` is "done" when the plan played to its end. */
@@ -185,6 +212,34 @@ const GESTURES: Record<Gesture, true> = {
   cheekKiss: true,
   petCat: true,
   purr: true,
+  wink: true,
+  blowKiss: true,
+  hairTwirl: true,
+  armsCrossed: true,
+  handsOnHips: true,
+  flex: true,
+  fidget: true,
+  stare: true,
+  pout: true,
+  pester: true,
+  tapFoot: true,
+  groom: true,
+  knead: true,
+  pounce: true,
+  bat: true,
+  slowBlink: true,
+  rollOver: true,
+  loaf: true,
+  catStretch: true,
+  tailChase: true,
+  headBump: true,
+  eat: true,
+  sip: true,
+  cheers: true,
+  feedBite: true,
+  takeBite: true,
+  lap: true,
+  nibble: true,
 };
 const MOODS: Record<Mood, true> = { neutral: true, happy: true, surprised: true, angry: true, sleepy: true, relaxed: true, sad: true };
 const MOMENTS: Record<GameMoment, true> = {
@@ -209,8 +264,18 @@ const MOMENTS: Record<GameMoment, true> = {
   busy: true,
   sleepy: true,
   coming: true,
+  inviteCafe: true,
+  inviteMeal: true,
+  inviteDessert: true,
+  itadakimasu: true,
+  yummy: true,
+  cheers: true,
+  feed: true,
+  fed: true,
+  full: true,
 };
-const GAMES: Record<GameKind, true> = { pattyCake: true, rps: true, dance: true, chat: true, highFive: true, hug: true, kiss: true, pet: true };
+const HAND_ITEMS: Record<HandItem, true> = { cup: true, mug: true, teacup: true, fork: true, spoon: true, chopsticks: true, treat: true };
+const GAMES: Record<GameKind, true> = { pattyCake: true, rps: true, dance: true, chat: true, highFive: true, hug: true, kiss: true, pet: true, meal: true };
 
 const own = (table: object, key: unknown): boolean => typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key);
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -237,8 +302,9 @@ export function gamesFor(a: Kind, b: Kind): readonly GameKind[] {
   return CATS_ONLY;
 }
 
-/** Whether two companions of these kinds play this game together. */
+/** Whether two companions of these kinds play this game together (a meal: two women, or a woman and Kuro). */
 export function canPlay(a: Kind, b: Kind, game: GameKind): boolean {
+  if (game === "meal") return a === "vrm" || b === "vrm";
   return gamesFor(a, b).includes(game);
 }
 
@@ -284,6 +350,10 @@ function readAct(x: unknown): Act | null {
     act.pop = o.pop;
   }
   if (o.raise !== undefined) act.raise = o.raise === true;
+  if (o.item !== undefined) {
+    if (!own(HAND_ITEMS, o.item)) return null;
+    act.item = o.item as HandItem;
+  }
   return act;
 }
 
@@ -305,6 +375,10 @@ export function readPlan(x: unknown): Plan | null {
     steps.push({ d: step.d, a: [a0, a1] });
   }
   if (total > LONGEST_PLAN) return null;
+  if (o.meal !== undefined) {
+    if (typeof o.meal !== "string" || !(MEALS as readonly string[]).includes(o.meal)) return null;
+    return { game: o.game, steps, meal: o.meal as Meal };
+  }
   return { game: o.game, steps };
 }
 
@@ -318,7 +392,10 @@ function readMeet(x: unknown): Meet | null {
   if (!x || typeof x !== "object") return null;
   const o = x as Record<string, unknown>;
   if ((o.on !== "floor" && o.on !== "ledge") || !num(o.screen) || !num(o.window) || !num(o.y) || !num(o.x0) || !num(o.x1)) return null;
-  return { on: o.on, screen: Math.round(o.screen), window: o.window, y: o.y, x0: o.x0, x1: o.x1 };
+  const meet: Meet = { on: o.on, screen: Math.round(o.screen), window: o.window, y: o.y, x0: o.x0, x1: o.x1 };
+  const e = o.edge as Record<string, unknown> | null | undefined;
+  if (o.on === "ledge" && e && typeof e === "object" && num(e.left) && num(e.right) && e.left <= e.right) meet.edge = { left: e.left, right: e.right };
+  return meet;
 }
 
 // ------------------------------------------------------------------ places
@@ -449,6 +526,9 @@ export function buildPlan(
       steps.push({ d: 1.2, a: [{ g: "none", m: "happy" }, { g: "shy", m: "happy" }] });
       break;
     }
+    case "meal":
+      // A meal has its own plan (buildMealPlan, with what is served); this is only a fallback.
+      return buildMealPlan("meal", a, b, rand);
     case "pet": {
       // The woman kneels and strokes the cat (whoever asked); the cat purrs, hearts.
       const d = 5 + rand() * 3;
@@ -460,6 +540,229 @@ export function buildPlan(
     }
   }
   return { game, steps };
+}
+
+// ------------------------------------------------------------------ meals (0.1.62)
+
+/** What she says to start each meal (her own words, `gameLine`). */
+export const MEAL_INVITES: Readonly<Record<Meal, GameMoment>> = { cafe: "inviteCafe", meal: "inviteMeal", dessert: "inviteDessert" };
+
+/** A meal lasts about this long, seconds. */
+const MEAL_SHORT = 46;
+const MEAL_LONG = 74;
+/**
+ * The eating part comes in 3 … 6 steps of about this many seconds: few, long
+ * steps (a gesture that goes on keeps its time), so the "go" message stays
+ * under the relay's 4 KiB even with every field on every act.
+ */
+const MEAL_BITE_STEP = 8.5;
+/** At most this many steps in a meal plan (2 to sit down, 6 of eating, a clink, a bite fed and after, 2 to finish). */
+export const MEAL_STEPS = 13;
+
+/** How eagerly each personality offers a bite (whoever is keener feeds the other, mostly). */
+const FEED_EAGER: Readonly<Record<Personality, number>> = { sweet: 1, spunky: 1.3, flirty: 2.2, tough: 0.5, tsundere: 0.6, yandere: 3, shy: 0.5, annoying: 1.4 };
+/** Her face while she offers a bite (a tsundere's reluctant blush, a shy one flustered), and while she takes one. */
+const FEED_MOOD: Readonly<Record<Personality, Mood>> = { sweet: "happy", spunky: "happy", flirty: "happy", tough: "neutral", tsundere: "angry", yandere: "happy", shy: "surprised", annoying: "happy" };
+const FED_MOOD: Readonly<Record<Personality, Mood>> = { sweet: "happy", spunky: "happy", flirty: "happy", tough: "neutral", tsundere: "angry", yandere: "happy", shy: "surprised", annoying: "happy" };
+/** Right after the bite: the one who fed, and the one fed. */
+const AFTER_FEED: Readonly<Record<Personality, Act>> = {
+  sweet: { g: "none", m: "happy" },
+  spunky: { g: "cheer", m: "happy" },
+  flirty: { g: "wink", m: "happy" },
+  tough: { g: "armsCrossed", m: "neutral" },
+  tsundere: { g: "pout", m: "angry" },
+  yandere: { g: "heart", m: "happy" },
+  shy: { g: "shy", m: "happy" },
+  annoying: { g: "bounce", m: "happy" },
+};
+const AFTER_FED: Readonly<Record<Personality, Act>> = {
+  sweet: { g: "shy", m: "happy" },
+  spunky: { g: "cheer", m: "happy" },
+  flirty: { g: "blowKiss", m: "happy" },
+  tough: { g: "handsOnHips", m: "happy" },
+  tsundere: { g: "pout", m: "angry" },
+  yandere: { g: "fingerHeart", m: "happy" },
+  shy: { g: "shy", m: "happy" },
+  annoying: { g: "bounce", m: "happy" },
+};
+
+const personalityOfSpeaker = (s: Speaker | null): Personality => (s && own(FEED_EAGER, s.personality) ? (s.personality as Personality) : "sweet");
+const tenth = (x: number): number => Math.round(x * 10) / 10;
+
+/**
+ * A meal, step by step, as the one who asked decides it (`b` null: she eats
+ * alone, and the second act of each step is an idle copy nobody plays).
+ * About 45 … 75 s: the meal's invite (alone: a pair heard it as she asked),
+ * "itadakimasu" with hands together,
+ * then bites and sips (Kuro laps her milk and nibbles a treat) with a
+ * "yummy" now and then; two women clink cups once, and at a meal or dessert
+ * one feeds the other a bite (who, and how, by their personalities); a woman
+ * now and then gives Kuro a treat. Then "gochisousama", and a happy moment
+ * as the table fades. Utensils and cups are what `mealDishes(meal, start)`
+ * serves (`servedItem` maps them again from the real start, so a start a
+ * moment off changes nothing).
+ */
+export function buildMealPlan(meal: Meal, a: Speaker, b: Speaker | null, rand: () => number = Math.random, start = 0): Plan {
+  const kind: Meal = (MEALS as readonly string[]).includes(meal) ? meal : "cafe";
+  const dishes = mealDishes(kind, start);
+  const steps: PlanStep[] = [];
+  const who: readonly (Speaker | null)[] = [a, b];
+  const cat = (i: number): boolean => who[i]?.kind === "cat";
+  /** One step: `x` for `first` (0 the one who asked), `y` for the other. */
+  const push = (d: number, x: Act, y: Act, first: 0 | 1 = 0): void => {
+    const pair: [Act, Act] = first === 0 ? [x, y] : [y, x];
+    if (!b) pair[1] = { g: "none" };
+    steps.push({ d: tenth(d), a: pair });
+  };
+  const line = (act: Act, say: GameMoment, at: number, seconds: number): Act => {
+    act.say = say;
+    if (at > 0) act.at = tenth(at);
+    act.for = seconds;
+    return act;
+  };
+  const total = MEAL_SHORT + rand() * (MEAL_LONG - MEAL_SHORT);
+
+  // At the table: the meal's invite (alone; a pair heard it when she asked), then
+  // "itadakimasu" (hands together; Kuro sniffs her dish).
+  push(2.4, b ? { g: "none", m: "happy" } : line({ g: "none", m: "happy" }, MEAL_INVITES[kind], 0, 2.2), { g: "none", m: "happy" });
+  const grace = (i: number, at: number): Act => line(cat(i) ? { g: "none", m: "happy" } : { g: "listen", m: "happy" }, "itadakimasu", at, 1.8);
+  push(2.2, grace(0, 0), grace(1, 0.4));
+
+  const women = b !== null && !cat(0) && !cat(1);
+  const withCat = b !== null && cat(0) !== cat(1);
+  const cheers = women;
+  const feed = women && kind !== "cafe";
+  const treat = withCat && rand() < 0.65;
+  const end = 2.4 + (b ? 2.6 : 1.6);
+  const special = (cheers ? 2.4 : 0) + (feed ? 4.2 : 0) + (treat ? 2.8 : 0);
+  const eating = Math.max(12, total - 4.6 - special - end);
+  const n = Math.max(3, Math.min(6, Math.round(eating / MEAL_BITE_STEP)));
+  const weights: number[] = [];
+  let sum = 0;
+  for (let k = 0; k < n; k++) {
+    weights.push(0.75 + rand() * 0.5);
+    sum += weights[k];
+  }
+  const cheersAt = cheers ? Math.max(1, Math.round(n / 3)) : -1;
+  const feedAt = feed || treat ? Math.max(cheersAt + 1, Math.round((2 * n) / 3)) : -1;
+  const last: (Gesture | null)[] = [null, null];
+  const yummies = [0, 0];
+
+  /** Her part of an eating step: a bite or a sip (Kuro: lapping or nibbling her treat), on from the last when the same. */
+  const dine = (i: number, quiet: boolean): Act => {
+    let act: Act;
+    const was = last[i];
+    if (cat(i)) {
+      const g: Gesture = was === "lap" ? (rand() < 0.6 ? "nibble" : "lap") : was === "nibble" ? (rand() < 0.6 ? "lap" : "nibble") : "lap";
+      act = g === "nibble" ? { g, m: "happy", item: "treat" } : { g, m: "happy" };
+    } else {
+      const g: Gesture = was === "eat" ? (rand() < 0.55 ? "sip" : "eat") : was === "sip" ? (rand() < 0.75 ? "eat" : "sip") : i === 1 && rand() < 0.4 ? "sip" : "eat";
+      act = g === "eat" ? { g, m: "happy", item: dishes.utensil } : { g, m: "relaxed", item: dishes.cup };
+    }
+    if (act.g === was) act.cont = true;
+    last[i] = act.g;
+    if (!quiet && act.g !== "sip" && yummies[i] < 2 && rand() < 0.3) {
+      yummies[i]++;
+      line(act, "yummy", 0.8 + rand() * 1.6, 1.8);
+    }
+    return act;
+  };
+
+  for (let k = 0; k < n; k++) {
+    if (k === cheersAt) {
+      // One clink: both raise their cups, a heart pops as they touch.
+      push(
+        2.4,
+        line({ g: "cheers", m: "happy", item: dishes.cup, pop: CHEERS_CLINK }, "cheers", 0, 1.5),
+        line({ g: "cheers", m: "happy", item: dishes.cup, pop: CHEERS_CLINK }, "cheers", CHEERS_CLINK, 1.4),
+      );
+      last[0] = last[1] = null;
+    }
+    if (k === feedAt && feed) {
+      // "Say aaah~": the keener one feeds the other, in her own way.
+      const pa = personalityOfSpeaker(a);
+      const pb = personalityOfSpeaker(b);
+      const first: 0 | 1 = rand() * (FEED_EAGER[pa] + FEED_EAGER[pb]) < FEED_EAGER[pa] ? 0 : 1;
+      const giver = first === 0 ? pa : pb;
+      const taker = first === 0 ? pb : pa;
+      const offer = line({ g: "feedBite", m: FEED_MOOD[giver], item: dishes.utensil }, "feed", 0, 1.5);
+      if (giver === "yandere" || giver === "flirty") offer.heart = true;
+      const take = line({ g: "takeBite", m: FED_MOOD[taker] }, "fed", FEED_AT + 0.3, 1.6);
+      if (taker !== "tough") take.pop = FEED_AT;
+      push(2.6, offer, take, first);
+      push(1.6, { ...AFTER_FEED[giver] }, { ...AFTER_FED[taker] }, first);
+      last[0] = last[1] = null;
+    } else if (k === feedAt && treat) {
+      // A treat for Kuro: she holds it out, Kuro nibbles it, a heart.
+      const woman: 0 | 1 = cat(0) ? 1 : 0;
+      push(
+        2.8,
+        line({ g: "feedBite", m: "happy", item: "treat" }, "feed", 0, 1.5),
+        line({ g: "nibble", m: "happy", item: "treat", heart: true }, "fed", FEED_AT + 0.3, 1.6),
+        woman,
+      );
+      last[0] = last[1] = null;
+    }
+    const x = dine(0, false);
+    const y = dine(1, x.say !== undefined || !b);
+    push((eating * weights[k]) / sum, x, y);
+  }
+
+  // Gochisousama (Kuro washes her face), then a happy moment as the table fades (no
+  // "thanks": its lines are a game's, "Best game ever!", and gochisousama said it).
+  const done = (i: number, at: number): Act => line(cat(i) ? { g: "groom", m: "happy" } : { g: "listen", m: "happy" }, "full", at, 1.9);
+  push(2.4, done(0, 0), done(1, 0.6));
+  if (b) push(2.6, { g: "none", m: "happy" }, { g: "none", m: "happy" });
+  else push(1.6, { g: "none", m: "happy" }, { g: "none" });
+  return { game: "meal", steps: steps.slice(0, MEAL_STEPS), meal: kind };
+}
+
+/** How long a meal's table stands, seconds: to the start of the last step (it fades during that last happy moment). */
+export function mealSeconds(plan: Plan): number {
+  const n = plan.steps.length;
+  return n > 1 ? planLength(plan) - plan.steps[n - 1].d : planLength(plan);
+}
+
+/**
+ * A meal session's table, the same in both windows: from the meet both
+ * have, who stands where, the plan and the shared start. Its size comes from
+ * the spots' distance (MEAL_GAP of the taller woman's height for two women,
+ * MEAL_CAT_OFFSET of hers beside Kuro), so neither needs the other's height.
+ * Alone (`invited` null), she stands at `meet.x0` and `height` sizes it.
+ * Null when no table fits these diners.
+ */
+export function mealTable(meet: Meet, inviter: Kind, invited: Kind | null, plan: Plan, start: number, height = 0): MealTable | null {
+  if (plan.game !== "meal" || !plan.meal) return null;
+  const seconds = mealSeconds(plan);
+  if (invited === null) {
+    if (inviter !== "vrm" || !(height > 0)) return null;
+    return makeMealTable(plan.meal, ["vrm"], [meet.x0], meet.y, height, start, seconds);
+  }
+  if (inviter === "cat" && invited === "cat") return null;
+  const scale = Math.abs(meet.x1 - meet.x0) / (inviter === "vrm" && invited === "vrm" ? MEAL_GAP : MEAL_CAT_OFFSET);
+  if (!(scale > 0) || !Number.isFinite(scale)) return null;
+  const leftFirst = meet.x0 <= meet.x1;
+  const places: Place[] = leftFirst ? [inviter, invited] : [invited, inviter];
+  return makeMealTable(plan.meal, places, leftFirst ? [meet.x0, meet.x1] : [meet.x1, meet.x0], meet.y, scale, start, seconds);
+}
+
+/** What she really holds for a step: the plan's utensil or cup as served at this table (Kuro's treat stays a treat). */
+export function servedItem(item: HandItem | undefined, meal: Meal, start: number): HandItem | null {
+  if (!item) return null;
+  if (item === "treat") return item;
+  const d = mealDishes(meal, start);
+  return item === "fork" || item === "spoon" || item === "chopsticks" ? d.utensil : d.cup;
+}
+
+/** The act of `role` at `seconds` into a plan; null before the start or after the end. */
+export function actAt(plan: Plan, seconds: number, role: 0 | 1): Act | null {
+  if (!(seconds >= 0)) return null;
+  let t = 0;
+  for (const s of plan.steps) {
+    t += s.d;
+    if (seconds < t) return s.a[role];
+  }
+  return null;
 }
 
 // ------------------------------------------------------------------ session
@@ -486,7 +789,7 @@ export class Social {
     const id = `${this.index}.${++sessions}.${Math.round(now) % 1e9}`;
     const wait = far ? FAR_WAIT : MEET_WAIT;
     this.session = { id, game, role: 0, partner, meet, phase: "inviting", since: now, readyMe: false, readyThem: false, start: 0, plan: null, length: 0, wait, picked };
-    this.host.send(partner, { kind: "invite", id, game, meet: { ...meet }, picked, wait });
+    this.host.send(partner, { kind: "invite", id, game, meet: { ...meet, ...(meet.edge ? { edge: { ...meet.edge } } : {}) }, picked, wait });
     return true;
   }
 
@@ -546,6 +849,7 @@ export class Social {
       reply("decline", { why: "bad" });
       return;
     }
+    this.host.settle?.(meet);
     const s = this.session;
     const picked = msg.picked === true;
     if (s) {

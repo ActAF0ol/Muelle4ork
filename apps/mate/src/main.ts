@@ -5,6 +5,7 @@ import { connect } from "./bridge";
 import { Brain } from "./brain";
 import { Effects } from "./fx";
 import type { CompanionSettings } from "./desktop";
+import { MealPainter } from "./mealdraw";
 import type { Body, Point } from "./types";
 
 const { desktop, init, loadCharacter } = await connect();
@@ -27,10 +28,15 @@ const fx = new Effects();
 // model's own pixels, so she can still be clicked at any opacity.
 const look = document.createElement("div");
 look.append(body.element);
+// A meal's table and what she holds (0.1.62), in front of her body and fading
+// with her; its canvas never catches the pointer, and hit tests ignore it.
+look.style.position = "relative";
 seeThrough(init.settings);
 look.style.transition = "opacity .2s ease";
 document.body.append(look, fx.element);
-const brain = new Brain(body, desktop, fx, init.settings, init.index, { name: init.character.name });
+// Her id finds her personality in the settings (0.1.62); the brain follows changes live.
+const brain = new Brain(body, desktop, fx, init.settings, init.index, { name: init.character.name, id: init.character.id });
+const meals = new MealPainter(look, body, brain);
 let frameRate: number = init.settings.frameRate;
 desktop.on("settings", (s) => {
   frameRate = s.frameRate;
@@ -143,6 +149,8 @@ function frame(now: number): void {
   if (owed >= 0.92 / rate) {
     brain.tick(Math.min(owed, 0.1));
     stage();
+    // A meal's table and what she holds (only while a meal is on).
+    meals.frame(Date.now(), devicePixelRatio || 1);
     owed = 0;
   }
   requestAnimationFrame(frame);

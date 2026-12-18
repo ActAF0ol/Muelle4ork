@@ -1,14 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type CompanionAlarm,
   type CompanionEntry,
   type CompanionProblem,
   type Config,
+  type Personality,
   COMPANIONS,
+  PERSONALITIES,
   addCompanion,
   companionsInstalled,
   listCompanions,
   logError,
+  parsePersonality,
+  personalityOf,
   removeCompanion,
 } from "./config";
 import { Card, Row, Select, Slider, SubRow, Toggle } from "./controls";
@@ -21,13 +25,13 @@ const builtIn = (id: string, name: string, author: string, kind: CompanionEntry[
 /** The characters that ship with Muelle, in `muelle_config::BUILT_IN_COMPANIONS`
  * order: shown at once, and replaced by what the files say once listed. */
 const BUILT_IN: readonly CompanionEntry[] = [
-  builtIn("cutegirl", "Cute Girl", "Mijuuri"),
+  builtIn("cutegirl", "Lizzy", "Mijuuri"),
   builtIn("chloe", "Chloe", "C"),
-  builtIn("plu", "Plu", "Plu"),
+  builtIn("plu", "Ashley", "Plu"),
   builtIn("kuro", "Kuro", "Muelle", "cat"),
 ];
 
-/** Plu's creator lets Muelle ship her; the credit says so. */
+/** Ashley's creator (Plu) lets Muelle ship her; the credit says so. */
 const WITH_PERMISSION = new Set(["plu"]);
 
 const PROBLEMS: readonly CompanionProblem[] = ["format", "size", "save"];
@@ -57,6 +61,36 @@ export function toggleDay(days: number, day: number): number {
 
 export const newAlarm = (): CompanionAlarm => ({ time: "09:00", label: "", days: COMPANIONS.everyDay, enabled: true });
 
+/** Each personality's name and its one-line description. */
+const PERSONALITY_TEXTS = {
+  sweet: ["companionsPersonalitySweet", "companionsPersonalitySweetHint"],
+  spunky: ["companionsPersonalitySpunky", "companionsPersonalitySpunkyHint"],
+  flirty: ["companionsPersonalityFlirty", "companionsPersonalityFlirtyHint"],
+  tough: ["companionsPersonalityTough", "companionsPersonalityToughHint"],
+  tsundere: ["companionsPersonalityTsundere", "companionsPersonalityTsundereHint"],
+  yandere: ["companionsPersonalityYandere", "companionsPersonalityYandereHint"],
+  shy: ["companionsPersonalityShy", "companionsPersonalityShyHint"],
+  annoying: ["companionsPersonalityAnnoying", "companionsPersonalityAnnoyingHint"],
+} as const satisfies Record<Personality, readonly [keyof Texts, keyof Texts]>;
+
+/** The whole saved map once `id` takes `personality` (a save replaces the
+ * map, so everyone else's choice goes along). Values this version doesn't
+ * know and the cats (`cats`) are left out, as `muelle_config` drops them. */
+export function choosePersonality(
+  saved: Readonly<Record<string, string>> | undefined,
+  id: string,
+  personality: Personality,
+  cats: readonly string[] = [],
+): Record<string, Personality> {
+  const next: Record<string, Personality> = {};
+  for (const [other, value] of Object.entries(saved ?? {})) {
+    const known = parsePersonality(value);
+    if (known && !cats.includes(other)) next[other] = known;
+  }
+  next[id] = personality;
+  return next;
+}
+
 /** The companions' on/off settings, each a row with a switch. */
 type CompanionSwitch =
   | "companionHop" | "companionPlay" | "companionTuckForMaximized" | "companionSeeThrough" | "companionSmooth"
@@ -69,6 +103,10 @@ interface CompanionsSectionProps {
 }
 
 export function CompanionsSection({ t, config, onChange }: CompanionsSectionProps) {
+  // The settings as they are now, for work that finishes later (a removal):
+  // a choice made meanwhile must not be undone by a patch built from old ones.
+  const latest = useRef(config);
+  latest.current = config;
   const [entries, setEntries] = useState<readonly CompanionEntry[]>(BUILT_IN);
   const [listed, setListed] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -100,6 +138,8 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
   const seeThrough = config.companionSeeThrough ?? false;
   const talk = config.companionTalk ?? COMPANIONS.talk;
   const social = config.companionSocial ?? COMPANIONS.social;
+  const personalities = config.companionPersonalities;
+  const cats = entries.filter((entry) => entry.kind === "cat").map((entry) => entry.id);
 
   const turn = (companions: boolean) => {
     const first = entries.find((entry) => !entry.missing)?.id ?? COMPANIONS.default;
@@ -122,8 +162,17 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
     removeCompanion(entry.id)
       .then(() => {
         setEntries((list) => list.filter((other) => other.id !== entry.id));
+        const now = latest.current;
+        const checked = now.companionCharacters ?? [COMPANIONS.default];
+        const chosen = now.companionPersonalities;
+        const patch: Partial<Config> = {};
         // Nobody else comes out in her place: the list may end up empty.
-        if (saved.includes(entry.id)) onChange({ companionCharacters: saved.filter((id) => id !== entry.id) });
+        if (checked.includes(entry.id)) patch.companionCharacters = checked.filter((id) => id !== entry.id);
+        // Her personality goes with her.
+        if (chosen && Object.hasOwn(chosen, entry.id)) {
+          patch.companionPersonalities = Object.fromEntries(Object.entries(chosen).filter(([id]) => id !== entry.id));
+        }
+        if (Object.keys(patch).length > 0) onChange(patch);
       })
       .catch((error) => {
         setNotice("remove");
@@ -151,7 +200,7 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
       <div className="companion-card" key={entry.id} data-out={isOut ? "" : undefined}>
         <label className="companion-pick" title={installed && full ? t.companionsCharactersHint : undefined}>
           <span className="companion-picture" data-missing={entry.missing ? "" : undefined} aria-hidden="true">
-            {entry.kind === "cat" ? KURO_FACE : entry.thumbnail ? <img src={entry.thumbnail} alt="" draggable={false} /> : FIGURE}
+            {picture(entry)}
           </span>
           <input
             type="checkbox"
@@ -177,6 +226,31 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
           </button>
         )}
       </div>
+    );
+  };
+
+  const personalityOptions = PERSONALITIES.map((value) => ({ value, label: t[PERSONALITY_TEXTS[value][0]] }));
+  const personalityRow = (entry: CompanionEntry) => {
+    const avatar = (
+      <span className="companion-avatar" data-missing={entry.missing ? "" : undefined} aria-hidden="true">
+        {picture(entry)}
+      </span>
+    );
+    // Kuro has no personality to pick: she is always a sweet, playful cat.
+    if (entry.kind === "cat") {
+      return <Row key={entry.id} icon={avatar} label={entry.name} hint={t.companionsPersonalityCat}>{null}</Row>;
+    }
+    const personality = personalityOf(personalities, entry.id);
+    return (
+      <Row key={entry.id} icon={avatar} label={entry.name} hint={t[PERSONALITY_TEXTS[personality][1]]}>
+        <Select
+          label={t.companionsPersonalityFor.replace("{name}", entry.name)}
+          value={personality}
+          options={personalityOptions}
+          disabled={!installed}
+          onChange={(chosen) => onChange({ companionPersonalities: choosePersonality(personalities, entry.id, chosen, cats) })}
+        />
+      </Row>
     );
   };
 
@@ -211,6 +285,13 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
             {notice === "remove" ? t.companionsRemoveError : t[PROBLEM_TEXTS[notice]]}
           </p>
         ) : null}
+      </Card>
+      <Card title={t.companionsPersonalities}>
+        <p className="row-hint companion-intro">{t.companionsPersonalitiesHint}</p>
+        {/* The women first, each with her picker; the cats after them. */}
+        <div className="companion-personalities">
+          {[...entries.filter((entry) => entry.kind !== "cat"), ...entries.filter((entry) => entry.kind === "cat")].map(personalityRow)}
+        </div>
       </Card>
       <Card title={t.companionsBehavior}>
         <Row label={t.companionsSize} hint={t.companionsSizeHint}>
@@ -379,6 +460,10 @@ export function CompanionsSection({ t, config, onChange }: CompanionsSectionProp
     </>
   );
 }
+
+/** A character's picture: Kuro's face, the model's own, or a plain figure. */
+const picture = (entry: CompanionEntry) =>
+  entry.kind === "cat" ? KURO_FACE : entry.thumbnail ? <img src={entry.thumbnail} alt="" draggable={false} /> : FIGURE;
 
 /** Kuro, drawn in code like her body on the desktop: a black cat's face. */
 const KURO_FACE = (

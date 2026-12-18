@@ -46,7 +46,7 @@ use windows::{
 
 use crate::{
     desktop,
-    menu::{self, PlayEntry, Step},
+    menu::{self, MealEntry, PlayEntry, Step},
 };
 
 /// Named per Windows session, like the Dock's own objects.
@@ -271,7 +271,8 @@ pub fn open_menu(index: usize, x: i32, y: i32) {
 }
 
 /// The popup menu with every entry of `menu::MENU`, its submenus attached
-/// (destroying it destroys them), and "Play together" made for `company`.
+/// (destroying it destroys them), and "Play together" and "Eat together"
+/// made for `company`.
 fn build_menu(spanish: bool, company: &menu::Company) -> Option<HMENU> {
     // SAFETY: Creates menus owned by the caller; the strings live through
     // each call, and a submenu that cannot be attached is destroyed.
@@ -325,6 +326,39 @@ fn build_menu(spanish: bool, company: &menu::Company) -> Option<HMENU> {
                         attach(sub, games, &partner.label, partner.greyed);
                     }
                     attach(menu, sub, together.label, together.greyed);
+                }
+                Step::Meals(labels) => {
+                    let meals = menu::meals(labels, company, spanish);
+                    let Ok(sub) = CreatePopupMenu() else {
+                        return;
+                    };
+                    for meal in &meals.meals {
+                        let Ok(with) = CreatePopupMenu() else {
+                            continue;
+                        };
+                        for entry in &meal.entries {
+                            let _ = match entry {
+                                MealEntry::Item { id, label, greyed } => AppendMenuW(
+                                    with,
+                                    if *greyed {
+                                        MF_STRING | MF_GRAYED
+                                    } else {
+                                        MF_STRING
+                                    },
+                                    *id,
+                                    &HSTRING::from(label.as_str()),
+                                ),
+                                MealEntry::Separator => {
+                                    AppendMenuW(with, MF_SEPARATOR, 0, PCWSTR::null())
+                                }
+                            };
+                        }
+                        attach(sub, with, meal.label, meal.greyed);
+                    }
+                    let (id, label) = meals.surprise;
+                    let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
+                    let _ = AppendMenuW(sub, MF_STRING, id, &HSTRING::from(label));
+                    attach(menu, sub, meals.label, meals.greyed);
                 }
             }
         });

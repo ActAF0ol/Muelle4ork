@@ -46,9 +46,9 @@ struct BuiltIn {
 const BUILT_INS: [BuiltIn; 4] = [
     BuiltIn {
         id: "cutegirl",
-        name: "Cute Girl",
+        name: "Lizzy",
         author: "Mijuuri",
-        credit: "Cute Girl by Mijuuri",
+        credit: "Lizzy: the \"Cute Girl\" model by Mijuuri",
         kind: KIND_VRM,
     },
     BuiltIn {
@@ -60,9 +60,9 @@ const BUILT_INS: [BuiltIn; 4] = [
     },
     BuiltIn {
         id: "plu",
-        name: "Plu",
+        name: "Ashley",
         author: "Plu",
-        credit: "Plu by Plu, used with the creator's permission",
+        credit: "Ashley: the \"Plu v2.0\" model by Plu, used with the creator's permission",
         kind: KIND_VRM,
     },
     BuiltIn {
@@ -654,8 +654,11 @@ mod tests {
     #[test]
     fn a_missing_built_in_model_shows_its_fixed_name_and_credit() {
         let entry = built_in_entry(&BUILT_INS[0], None, true);
-        assert_eq!(entry.name, "Cute Girl");
-        assert_eq!(entry.credit.as_deref(), Some("Cute Girl by Mijuuri"));
+        assert_eq!(entry.name, "Lizzy");
+        assert_eq!(
+            entry.credit.as_deref(),
+            Some("Lizzy: the \"Cute Girl\" model by Mijuuri")
+        );
         assert!(entry.missing && entry.built_in && entry.kind == KIND_VRM);
         let kuro = built_in_entry(&BUILT_INS[3], None, true);
         assert!(!kuro.missing && kuro.kind == KIND_CAT);
@@ -667,7 +670,7 @@ mod tests {
     #[test]
     fn without_the_companion_process_no_built_in_character_is_available() {
         let model = || Model {
-            name: "Cute Girl".into(),
+            name: "Lizzy".into(),
             author: "Mijuuri".into(),
             license: "VRoid Hub".into(),
             redistribution: Some(true),

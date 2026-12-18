@@ -2,13 +2,14 @@
 
 The 3D characters that ship with Muelle are VRM models made by their creators
 and published on VRoid Hub. They are included under each model's own terms.
-They are not covered by Muelle's MIT license.
+They are not covered by Muelle's MIT license. Muelle shows them under names of
+its own (Lizzy, Chloe and Ashley); the models and their creators are named below.
 
-| Character | Creator | Model page | Terms |
+| Character (shown as) | Creator | Model page | Terms |
 |---|---|---|---|
-| Cute Girl | Mijuuri | https://hub.vroid.com/en/characters/6361440505033342561/models/8330639398849826207 | Credit the creator; changes and sharing the file allowed |
+| Lizzy (model "Cute Girl") | Mijuuri | https://hub.vroid.com/en/characters/6361440505033342561/models/8330639398849826207 | Credit the creator; changes and sharing the file allowed |
 | Chloe (model "インナーカラー可愛いよね") | C | https://hub.vroid.com/en/characters/4596826882633714156/models/3630542777305053449 | Changes and sharing the file allowed; no credit needed (credited anyway) |
-| Plu (model "Plu v2.0") | Plu | https://hub.vroid.com/en/characters/1416176228034151785/models/4797271034321882642 | Included, with its textures resized, by the creator's permission |
+| Ashley (model "Plu v2.0") | Plu | https://hub.vroid.com/en/characters/1416176228034151785/models/4797271034321882642 | Included, with its textures resized, by the creator's permission |
 
 Kuro, the black cat, is drawn in code by Muelle and is covered by its MIT
 license.

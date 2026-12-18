@@ -6,17 +6,146 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
-## [Unreleased]
+## [0.1.62]
 
 ### English
 
+- Two of the women have new names: **Lizzy** (was Cute Girl) and **Ashley**
+  (was Plu). Chloe stays Chloe. Saved settings carry over, and the credits
+  still name each model and its creator: "Cute Girl" by Mijuuri, and "Plu
+  v2.0" by Plu, used with the creator's permission.
+- Each woman can now have a personality. Settings, Companions has a new
+  **Personalities** card with a picker for each one: Sweet, Spunky, Flirty,
+  Tough, Tsundere, Yandere (the cute, comedic kind), Shy or Annoying. Out of
+  the box Lizzy is Spunky, Chloe Tsundere and Ashley Sweet, and characters
+  you add start out Sweet. Kuro has no picker: she's a sweet, playful cat,
+  always just Kuro. A new pick takes over right away, with no restart.
+- Each personality has her own voice, with hundreds of new lines apiece
+  (Sweet keeps the lines you know): what she says to you, to her
+  housemates, in games and at meals. Each also has her own habits and
+  tastes, with new gestures: a wink, a blown kiss, a hair twirl, crossed
+  arms, hands on hips, a flex, fidgeting, a long stare, a pout, waving for
+  attention and tapping her foot.
+- They act the part: a shy one talks less and peeks in from the edge of the
+  screen; an annoying one follows the pointer around (she never moves it)
+  and talks more; a yandere keeps her eyes on the pointer and gets jealous
+  when you pat or pick up someone else; a tough one flexes instead of
+  cheering; a tsundere pouts when she loses.
+- Little phrases now keep quiet in meetings, videos and games too, for
+  every companion.
+- Kuro is a real cat now. She grooms, kneads, pounces at a quick pointer,
+  bats at it, slow-blinks, rolls over, loafs, stretches, chases her tail and
+  head-bumps a woman's leg. She pounces, bats and chases her tail only with
+  **Play with the pointer** on, and keeps still while you type. She kneads
+  and settles into a loaf before a nap, stretches when she wakes, washes or
+  rolls over after petting, and slow-blinks when the pointer rests near
+  her.
+- Meals together: a table pops up and they eat. **Café** is a latte, tea or
+  cocoa with a croissant, macarons or pancakes; **Meal** is omurice, bento
+  or pasta; **Dessert** is strawberry shortcake, a parfait or pudding.
+- Two women can eat together, a woman with Kuro (her saucer of milk and a
+  fish treat on the floor), or a woman alone. They say "itadakimasu", eat
+  and sip while the food goes bite by bite, and two women clink cups. At a
+  meal or dessert, one feeds the other a bite ("say aaah~"); a woman
+  sometimes gives Kuro a treat. They finish with "gochisousama", and the
+  table fades away. Others nearby react ("Save me a bite~!").
+- **Eat together** in a companion's menu: pick **Café**, **Meal** or
+  **Dessert**, then **Just me** or someone to eat with; or **Surprise me**
+  for her pick of meal, with whoever is free nearby. Kuro never eats alone.
+  A partner who is busy or asleep says so, and one on another monitor comes
+  over.
+- With **Play with each other** on, meals also happen on their own now and
+  then, as often as the **How often they play** slider says. What's served
+  follows your clock: café in the morning, a meal at lunch and dinner time,
+  café or dessert in the afternoon, and dessert later in the evening and at
+  night. Never while you type, or with a meeting, a video, a game or a
+  full-screen app in front.
+- Meals are light on your PC: the table is redrawn only when something on
+  it changes (a bite, the steam), and nothing of it is left once they're
+  done.
+- Settings, Companions: the new **Personalities** card, and the **Play with
+  each other** description now mentions meals, in all 10 languages.
+- Fixed: removing a character you added right after another change, such
+  as a new personality, could undo that change.
 - The fork moved to its new GitHub address, github.com/ActAF0ol/Muelle4ork
   (the old address forwards there for now).
+- As before, nothing starts while you're away, keys are never read, app
+  comments use only the program's file name, and the companions never go
+  online.
 
 ### Español
 
+- Dos de las chicas tienen nombre nuevo: **Lizzy** (antes Cute Girl) y
+  **Ashley** (antes Plu). Chloe sigue siendo Chloe. Los ajustes guardados se
+  mantienen, y los créditos siguen nombrando cada modelo y a su autor:
+  "Cute Girl" de Mijuuri, y "Plu v2.0" de Plu, usado con permiso de su
+  creador.
+- Ahora cada chica puede tener su personalidad. Ajustes, Acompañantes tiene
+  una tarjeta nueva, **Personalidades**, con una lista para elegir la de cada
+  una: Dulce, Enérgica, Coqueta, Ruda, Tsundere, Yandere (de las tiernas y
+  graciosas), Tímida o Pesada. De serie, Lizzy es Enérgica, Chloe Tsundere y
+  Ashley Dulce, y los personajes que añades empiezan con Dulce. Kuro no
+  tiene lista: es una gata dulce y juguetona, y siempre es Kuro. Lo que
+  eliges cambia al momento, sin reiniciar.
+- Cada personalidad tiene su propia voz, con cientos de frases nuevas cada
+  una (Dulce conserva las de siempre): lo que te dice a ti, a sus compañeros
+  de casa, en los juegos y en las comidas. Cada una tiene también sus
+  propias costumbres y gustos, con gestos nuevos: un guiño, un beso al aire,
+  enroscarse un mechón, los brazos cruzados, las manos en la cintura, sacar
+  músculo, juntar los deditos, una mirada fija, un puchero, agitar los
+  brazos para llamar la atención y golpetear el suelo con el pie.
+- Actúan según su papel: la tímida habla menos y se asoma desde el borde de
+  la pantalla; la pesada sigue al puntero a todas partes (nunca lo mueve) y
+  habla más; la yandere no le quita ojo al puntero y se pone celosa si
+  acaricias o levantas a otra; la ruda saca músculo en vez de festejar; la
+  tsundere hace pucheros cuando pierde.
+- Las frasecitas ahora también se callan en reuniones, videos y juegos, en
+  todos los acompañantes.
+- Kuro ahora es una gata de verdad. Se acicala, amasa, se abalanza sobre el
+  puntero si pasa rápido, le da zarpazos, parpadea despacio, se pone panza
+  arriba, se echa en modo pan, se estira, se persigue la cola y le da
+  cabezazos cariñosos a la pierna de una chica. Solo se abalanza, da
+  zarpazos o se persigue la cola con **Jugar con el puntero** activado, y se
+  queda quieta mientras escribes. Amasa y se echa en modo pan antes de la
+  siesta, se estira al despertar, se lava o se pone panza arriba después de
+  los mimos, y parpadea despacio cuando el puntero se queda quieto cerca de
+  ella.
+- Comen juntos: aparece una mesa y se ponen a comer. **Café** es un latte,
+  té o chocolate caliente con un cruasán, macarons o tortitas; **Comida** es
+  omurice, bento o pasta; **Postre** es tarta de fresas con nata, un parfait
+  o flan.
+- Pueden comer dos chicas juntas, una chica con Kuro (su platito de leche y
+  una golosina de pescado en el suelo) o una chica sola. Dicen
+  "itadakimasu", comen y beben mientras la comida se va acabando bocado a
+  bocado, y dos chicas brindan con sus tazas. En una comida o un postre, una
+  le da un bocado a la otra ("say aaah~"), y a veces una chica le da una
+  golosina a Kuro. Terminan con "gochisousama" y la mesa se desvanece. Los
+  que están cerca reaccionan ("Save me a bite~!").
+- **Comer juntos** en el menú de un acompañante: elige **Café**, **Comida**
+  o **Postre** y luego **Solo yo** o con quién comer; o **Sorpréndeme**, y
+  ella elige la comida y come con quien esté libre cerca. Kuro nunca come
+  sola. Si la compañera elegida está ocupada o dormida, lo dice; si está en
+  otro monitor, viene.
+- Con **Jugar entre ellos** activado, también comen por su cuenta de vez en
+  cuando, tan a menudo como diga el control **Cuánto juegan**. Lo que se
+  sirve sigue tu reloj: café por la mañana, comida a la hora del almuerzo y
+  de la cena, café o postre por la tarde, y postre más tarde por la noche y
+  de madrugada. Nunca mientras escribes, ni con una reunión, un video, un
+  juego o una app en pantalla completa delante.
+- Las comidas apenas cargan tu PC: la mesa solo se vuelve a dibujar cuando
+  algo cambia en ella (un bocado, el vapor), y no queda nada de ella cuando
+  terminan.
+- Ajustes, Acompañantes: la nueva tarjeta **Personalidades**, y la
+  descripción de **Jugar entre ellos** ahora menciona las comidas, en los 10
+  idiomas.
+- Corregido: quitar un personaje que añadiste justo después de otro cambio,
+  como una personalidad nueva, podía deshacer ese cambio.
 - El fork se mudó a su nueva dirección de GitHub,
-  github.com/ActAF0ol/Muelle4ork (la dirección anterior redirige allí por ahora).
+  github.com/ActAF0ol/Muelle4ork (la dirección anterior redirige allí por
+  ahora).
+- Como antes, nada empieza mientras no estás, nunca se leen las teclas, los
+  comentarios sobre apps usan solo el nombre del archivo del programa y los
+  acompañantes nunca se conectan a internet.
 
 ## [0.1.61]
 

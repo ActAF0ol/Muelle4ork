@@ -7,10 +7,10 @@
 **A lightweight, macOS-style dock and menu bar for Windows 10 and 11,**
 **customized with the settings and features I wanted, plus optional desktop companions.**
 
-### [⬇️ Download Muelle 0.1.61 for Windows](https://github.com/ActAF0ol/Muelle4ork/raw/downloads/Muelle-Setup-0.1.61.exe)
+### [⬇️ Download Muelle 0.1.62 for Windows](https://github.com/ActAF0ol/Muelle4ork/raw/downloads/Muelle-Setup-0.1.62.exe)
 
 [All downloads](https://github.com/ActAF0ol/Muelle4ork/tree/downloads) ·
-[What's new](CHANGELOG.md) ·
+[What's new](https://github.com/ActAF0ol/Muelle4ork/blob/downloads/release-notes-0.1.62.md) ·
 [The original Muelle](https://github.com/crafter-station/Muelle)
 
 <img src="assets/screenshots/muelle4ork-hero.gif" width="100%" alt="Left: the Muelle Dock and menu bar, with icons growing under the cursor and a Notes window folding into the Dock with the Genie effect. Right, under a banner that says Now with companions: two anime companions hug and share a peck on the cheek, then one pets Kuro the black cat">
@@ -37,14 +37,14 @@ and support, use the [original Muelle](https://github.com/crafter-station/Muelle
 
 ## Download and install
 
-**[Download Muelle-Setup-0.1.61.exe](https://github.com/ActAF0ol/Muelle4ork/raw/downloads/Muelle-Setup-0.1.61.exe)**
+**[Download Muelle-Setup-0.1.62.exe](https://github.com/ActAF0ol/Muelle4ork/raw/downloads/Muelle-Setup-0.1.62.exe)**
 (26 MB): the link downloads the installer straight away. The latest installers,
 with their release notes and SHA-256 checksums, are on the
 [downloads page](https://github.com/ActAF0ol/Muelle4ork/tree/downloads).
 
 Needs Windows 10 (version 1903 or later) or Windows 11, 64-bit.
 
-1. Run `Muelle-Setup-0.1.61.exe`. It installs for your user only, with no
+1. Run `Muelle-Setup-0.1.62.exe`. It installs for your user only, with no
    administrator rights.
 2. The installer isn't code-signed, so Windows SmartScreen may say it
    protected your PC. Choose **More info → Run anyway**.
@@ -75,13 +75,13 @@ now and then.
 ### Desktop companions (optional)
 
 <p align="center">
-  <img src="assets/screenshots/companions-cast.png" width="760" alt="The four companions: Cute Girl, Chloe, Plu and Kuro the black cat">
+  <img src="assets/screenshots/companions-cast.png" width="760" alt="The four companions: Lizzy, Chloe, Ashley and Kuro the black cat">
 </p>
 
 Characters who live on your desktop and keep you company, inspired by the
 Steam app [Desktop Mate](https://store.steampowered.com/app/3301060/Desktop_Mate/)
-(this fork isn't affiliated with it). Three 3D anime characters, **Cute Girl**,
-**Chloe** and **Plu**, and **Kuro**, a black cat. Put out up to four at once.
+(this fork isn't affiliated with it). Three 3D anime characters, **Lizzy**,
+**Chloe** and **Ashley**, and **Kuro**, a black cat. Put out up to four at once.
 
 <table>
   <tr>
@@ -114,11 +114,11 @@ Steam app [Desktop Mate](https://store.steampowered.com/app/3301060/Desktop_Mate
 - **Curious and affectionate:** they look around your screen, notice windows
   that open or move, make hearts, finger hearts and peace signs, wave when you
   come near and yawn before a nap.
-- **Your settings** (Settings → Companions): size, how see-through they are,
-  how lively they are (Lazy to Wild), how much they travel between monitors,
-  hopping, playing with the pointer, napping, how chatty they are, whether and
-  how often they play together, staying clear while you type, and alarms shown
-  in a speech bubble.
+- **Your settings** (Settings → Companions): each woman's personality, size,
+  how see-through they are, how lively they are (Lazy to Wild), how much they
+  travel between monitors, hopping, playing with the pointer, napping, how
+  chatty they are, whether and how often they play and eat together, staying
+  clear while you type, and alarms shown in a speech bubble.
 - **Add your own characters** with *Add character (.vrm)…*: any VRM model up to
   128 MB, such as the ones on [VRoid Hub](https://hub.vroid.com/). Use only
   models whose license allows it, and respect each author's terms.
@@ -127,14 +127,71 @@ Steam app [Desktop Mate](https://store.steampowered.com/app/3301060/Desktop_Mate
   least one character is checked. They draw nothing while hidden and never go
   online.
 
+#### Personalities
+
+<table>
+  <tr>
+    <td width="50%" align="center"><img src="assets/screenshots/companions-personalities.gif" width="100%" alt="Spunky Lizzy, tsundere Chloe and shy Ashley, each with her own idle gestures; Ashley turns yandere when her personality is changed in Settings"><br><b>Eight personalities</b><br><sub>Each with her own voice, habits and gestures.</sub></td>
+    <td width="50%" align="center"><img src="assets/screenshots/settings-personalities.png" width="100%" alt="Settings, Companions, Personalities: a menu beside each woman with a one-line description, here their defaults: Lizzy Spunky, Chloe Tsundere and Ashley Sweet. Kuro has no menu: Kuro is always just Kuro"><br><b>One for each woman</b><br><sub>In Settings → Companions → Personalities.</sub></td>
+  </tr>
+</table>
+
+Pick a personality for each woman, your own characters included, in
+**Settings → Companions → Personalities**: **Sweet**, **Spunky**, **Flirty**,
+**Tough**, **Tsundere**, **Yandere** (the cute, comedic kind), **Shy** or
+**Annoying**.
+
+- **Her own voice, habits and gestures:** a wink, crossed arms, a pout, a flex,
+  fidgeting, a long stare, foot tapping.
+- **Her own ways:** shy ones peek in from the edge of the screen and talk less,
+  annoying ones follow the pointer around and talk more, and a yandere gets
+  jealous when you pat someone else.
+- **A good mix out of the box:** Lizzy is Spunky, Chloe is Tsundere and Ashley
+  is Sweet; characters you add start out Sweet. Changes apply live.
+- **Kuro is always just Kuro.**
+
+#### Kuro is a real cat
+
+Kuro has a real cat's habits. She kneads and settles into a loaf before a nap,
+stretches when she wakes, grooms after you pet her and rolls over for more when
+you're gentle. She slow-blinks at a pointer resting near her (a cat's "I love
+you") and head-bumps the women beside her. With **Play with the pointer** on,
+she pounces at a quick pointer, bats at it up close and chases her tail. She
+keeps still while you type.
+
+#### Meals together
+
+<p align="center">
+  <img src="assets/screenshots/companions-meals.gif" width="560" alt="Lizzy and Chloe clink cups over dessert while Ashley has café with Kuro the black cat beside her table; then Lizzy feeds Chloe a bite">
+</p>
+
+A little café table pops up and they eat together:
+
+- **Café:** a latte, tea or cocoa, with a croissant, macarons or pancakes.
+- **Meal:** omurice, a bento or pasta.
+- **Dessert:** strawberry shortcake, a parfait or pudding.
+
+They say "itadakimasu", clink cups, feed each other a bite ("say aaah~") over a
+meal or dessert, and finish with "gochisousama". Kuro joins in with a saucer of
+milk and a little fish treat.
+
+Right-click one and choose **Eat together**, then **Café**, **Meal** or
+**Dessert**, then a partner or **Just me**, or let **Surprise me** pick. Meals
+also happen on their own, as often as **How often they play** says, and what's
+served follows the clock: café in the morning, a proper meal at lunch and
+dinner, dessert late in the evening. Never while you type, in a meeting, during
+a video or with an app full screen.
+
+#### The characters and their creators
+
 The characters that come with this fork, with thanks to their creators:
 
-| Character | Creator | Terms |
-|---|---|---|
-| [Cute Girl](https://hub.vroid.com/en/characters/6361440505033342561/models/8330639398849826207) | Mijuuri | Credit required; free to share |
-| [Chloe](https://hub.vroid.com/en/characters/4596826882633714156/models/3630542777305053449) | C | Free to share |
-| [Plu](https://hub.vroid.com/en/characters/1416176228034151785/models/4797271034321882642) | Plu | Included, with its textures resized, by the creator's permission |
-| Kuro, the black cat | Drawn in code for this fork | MIT, like Muelle |
+| Character | Model | Creator | Terms |
+|---|---|---|---|
+| Lizzy | [Cute Girl](https://hub.vroid.com/en/characters/6361440505033342561/models/8330639398849826207) | Mijuuri | Credit required; free to share |
+| Chloe | [インナーカラー可愛いよね](https://hub.vroid.com/en/characters/4596826882633714156/models/3630542777305053449) | C | Free to share |
+| Ashley | [Plu v2.0](https://hub.vroid.com/en/characters/1416176228034151785/models/4797271034321882642) | Plu | Included, with its textures resized, by the creator's permission |
+| Kuro, the black cat | Drawn in code for this fork | | MIT, like Muelle |
 
 The three 3D models store their large textures at 1024 pixels, the size they're
 shown at, so they look the same; nothing else about them is changed. They're
@@ -384,9 +441,11 @@ Muelle project. It only goes online for:
 Automatic updates, the AI provider usage display and wallpaper downloads, which
 the original Muelle offers, are turned off in this fork.
 
-The desktop companions never go online. They notice that you're typing without
-reading which keys you press, and comment on an app only by the kind of program
-it is (from its file name), never its window titles or contents.
+The desktop companions never go online, and their personalities and meals don't
+change that: every line, gesture and dish is built in. They notice that you're
+typing without ever reading which keys you press, and comment on an app only by
+the kind of program it is (from its file name), never its window titles or
+contents.
 
 Search happens on your PC: what you type is not sent anywhere, and a web search
 opens your browser only when you choose that result. What you open from it is
@@ -402,10 +461,10 @@ off, or clear it, in Settings → Search.
   [Muelle contributors](https://github.com/crafter-station/Muelle/graphs/contributors).
   MIT license: see [LICENSE](LICENSE). The Muelle logo and the pictures under
   What Muelle does are from the original project.
-- **Companion characters:** Cute Girl by
+- **Companion characters:** Lizzy is the "Cute Girl" model by
   [Mijuuri](https://hub.vroid.com/en/characters/6361440505033342561/models/8330639398849826207),
-  Chloe by [C](https://hub.vroid.com/en/characters/4596826882633714156/models/3630542777305053449)
-  and Plu by [Plu](https://hub.vroid.com/en/characters/1416176228034151785/models/4797271034321882642)
+  Chloe is a model by [C](https://hub.vroid.com/en/characters/4596826882633714156/models/3630542777305053449)
+  and Ashley is the "Plu v2.0" model by [Plu](https://hub.vroid.com/en/characters/1416176228034151785/models/4797271034321882642)
   (included with the creator's permission), all from
   [VRoid Hub](https://hub.vroid.com/), under their own terms. Kuro was drawn in
   code for this fork.

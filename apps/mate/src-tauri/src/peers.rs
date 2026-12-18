@@ -95,6 +95,9 @@ pub struct Peer {
     pub index: usize,
     pub kind: Kind,
     pub name: String,
+    /// Her character id (`CharacterInfo.id`: "cutegirl", "kuro", "user-…"),
+    /// for the brain to know whose personality she has.
+    pub id: String,
     #[serde(flatten)]
     pub status: PeerStatus,
 }
@@ -104,6 +107,8 @@ pub struct Companion<'a> {
     pub index: usize,
     pub kind: Kind,
     pub name: &'a str,
+    /// Her character id.
+    pub id: &'a str,
     pub on_screen: bool,
     pub status: Option<PeerStatus>,
 }
@@ -118,6 +123,7 @@ pub fn peers_for(to: usize, out: &[Companion<'_>]) -> Vec<Peer> {
                 index: companion.index,
                 kind: companion.kind,
                 name: companion.name.to_owned(),
+                id: companion.id.to_owned(),
                 status: companion.status?,
             })
         })
@@ -273,6 +279,7 @@ mod tests {
                 index: 0,
                 kind: Kind::Vrm,
                 name: "Chloe",
+                id: "chloe",
                 on_screen: true,
                 status: Some(status),
             },
@@ -280,6 +287,7 @@ mod tests {
                 index: 1,
                 kind: Kind::Cat,
                 name: "Kuro",
+                id: "kuro",
                 on_screen: true,
                 status: Some(PeerStatus { x: 10.0, ..status }),
             },
@@ -287,7 +295,8 @@ mod tests {
             Companion {
                 index: 2,
                 kind: Kind::Vrm,
-                name: "Plu",
+                name: "Ashley",
+                id: "plu",
                 on_screen: false,
                 status: Some(status),
             },
@@ -295,7 +304,8 @@ mod tests {
             Companion {
                 index: 4,
                 kind: Kind::Vrm,
-                name: "Cute Girl",
+                name: "Lizzy",
+                id: "cutegirl",
                 on_screen: true,
                 status: None,
             },
@@ -305,9 +315,13 @@ mod tests {
         assert_eq!(to_chloe[0].index, 1);
         assert_eq!(to_chloe[0].kind, Kind::Cat);
         assert_eq!(to_chloe[0].name, "Kuro");
+        assert_eq!(to_chloe[0].id, "kuro");
         assert_eq!(to_chloe[0].status.x, 10.0);
-        let to_plu: Vec<usize> = peers_for(2, &out).iter().map(|p| p.index).collect();
-        assert_eq!(to_plu, [0, 1]);
+        let to_plu: Vec<(usize, String)> = peers_for(2, &out)
+            .into_iter()
+            .map(|p| (p.index, p.id))
+            .collect();
+        assert_eq!(to_plu, [(0, "chloe".to_owned()), (1, "kuro".to_owned())]);
         assert!(peers_for(0, &out[..1]).is_empty(), "alone: an empty list");
         assert!(peers_for(0, &[]).is_empty(), "none out at all");
     }
@@ -318,12 +332,13 @@ mod tests {
             index: 3,
             kind: Kind::Cat,
             name: "Kuro".into(),
+            id: "kuro".into(),
             status: sent().sanitized().unwrap(),
         };
         assert_eq!(
             serde_json::to_value(&peer).unwrap(),
             json!({
-                "index": 3, "kind": "cat", "name": "Kuro",
+                "index": 3, "kind": "cat", "name": "Kuro", "id": "kuro",
                 "x": 640.5, "y": 1040.0, "height": 320.0, "screen": 1,
                 "on": "ledge", "window": 132456, "free": true, "facing": 0.4
             })

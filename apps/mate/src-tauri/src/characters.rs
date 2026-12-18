@@ -41,9 +41,9 @@ pub struct Character {
 /// name.
 pub fn display_name(id: &str) -> String {
     match id {
-        "cutegirl" => "Cute Girl".to_owned(),
+        "cutegirl" => "Lizzy".to_owned(),
         "chloe" => "Chloe".to_owned(),
-        "plu" => "Plu".to_owned(),
+        "plu" => "Ashley".to_owned(),
         CAT => "Kuro".to_owned(),
         other => other
             .strip_prefix(USER_COMPANION_PREFIX)
@@ -191,9 +191,9 @@ mod tests {
 
     #[test]
     fn names_are_the_built_ins_own_or_the_file_name() {
-        assert_eq!(display_name("cutegirl"), "Cute Girl");
+        assert_eq!(display_name("cutegirl"), "Lizzy");
         assert_eq!(display_name("chloe"), "Chloe");
-        assert_eq!(display_name("plu"), "Plu");
+        assert_eq!(display_name("plu"), "Ashley");
         assert_eq!(display_name("kuro"), "Kuro");
         assert_eq!(display_name("user-my-model-2"), "my-model-2");
     }

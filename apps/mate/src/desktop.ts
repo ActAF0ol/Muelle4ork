@@ -1,7 +1,7 @@
 // What a companion knows about the desktop, and how it moves its window.
 // All coordinates are physical screen pixels.
 
-import type { Dance, Game, Point } from "./types";
+import type { Dance, Game, Meal, Point } from "./types";
 
 export interface Rect {
   left: number;
@@ -61,6 +61,12 @@ export interface CompanionSettings {
   playAmount: number;
   /** She keeps clear of where the user is typing, and walks away if she is in the way. */
   avoidTyping: boolean;
+  /**
+   * Each character's personality by `companion_id` (0.1.62), for the
+   * characters out, defaults already applied; see personality.ts
+   * (`personalityOf`). Optional: an older Dock sends none.
+   */
+  personalities?: Readonly<Record<string, string>>;
 }
 
 export const DEFAULT_SETTINGS: CompanionSettings = {
@@ -100,7 +106,14 @@ export type Command =
   | `play:${number}`
   | `play:${number}:${Game}`
   | "dance"
-  | `dance:${Dance}`;
+  | `dance:${Dance}`
+  // Meals (0.1.62), from "Eat together ▸": "meal" a surprise meal and
+  // "meal:<meal>" the one picked, each with whoever is free nearby (else
+  // alone); "meal:<meal>:<index>" with the companion at that window index,
+  // or alone when the index is her own ("Just me").
+  | "meal"
+  | `meal:${Meal}`
+  | `meal:${Meal}:${number}`;
 
 /** What a companion tells the others about herself through `Desktop.status`. */
 export interface PeerStatus {
@@ -127,6 +140,8 @@ export interface Peer extends PeerStatus {
   index: number;
   kind: "vrm" | "cat";
   name: string;
+  /** Her character id (`MateInit.id`, e.g. "cutegirl"), for her personality (0.1.62); missing from an older mate process. */
+  id?: string;
 }
 
 /**

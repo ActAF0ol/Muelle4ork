@@ -11,7 +11,8 @@
 
 import type { CompanionSettings, Peer } from "./desktop";
 import type { Kind, LifeEvent } from "./chatter";
-import { PAIR_GAMES, type Game } from "./types";
+import type { Appetite } from "./profiles";
+import { PAIR_GAMES, type Game, type Meal } from "./types";
 
 export interface LifeSelf {
   index: number;
@@ -40,6 +41,18 @@ export interface LifeInput {
   typing: boolean;
   /** Her height on screen, physical pixels, for distances. */
   height: number;
+  /**
+   * Her personality's appetite (profiles.ts, 0.1.62): how often she starts
+   * games, visits and chats herself, and which games she likes. Left out (or
+   * all 1, like sweet), she is as she was.
+   */
+  appetite?: Appetite;
+  /**
+   * Meals together (0.1.62): she can sit down to one now (the brain says so
+   * outside meetings, videos and games). Left out, Life never suggests one.
+   * Never while the user types either way.
+   */
+  meals?: boolean;
 }
 
 /**
@@ -52,6 +65,7 @@ export type LifeIntent =
   | { kind: "chat"; with: number } // a little conversation (chatScript), side by side
   | { kind: "visit"; with: number } // wander over and hang out near her for a while (stand, sit, sway together)
   | { kind: "react"; event: LifeEvent; about: number } // say something about another one's moment (reactLine)
+  | { kind: "meal"; meal: Meal; with: number } // a meal together (0.1.62); `with` -1: on her own
   | null;
 
 // ------------------------------------------------------------------ pacing
@@ -68,6 +82,15 @@ export const CHAT_OFTEN = 45;
 /** Mean seconds between visits (one walking over to another) for the whole group: playAmount 0 … 1. */
 export const VISIT_RARE = 1500;
 export const VISIT_OFTEN = 150;
+/**
+ * Mean seconds between meals together for the whole group, and between a
+ * woman's meals on her own (0.1.62): playAmount 0 … 1. Never while the user
+ * types, and only when the brain says she can (`meals`).
+ */
+export const MEAL_RARE = 3600;
+export const MEAL_OFTEN = 480;
+export const SOLO_RARE = 10800;
+export const SOLO_OFTEN = 1800;
 /** While the user types, games come due this much slower (chats and visits don't). */
 const TYPING_GAMES = 0.5;
 /** A call this long after the last one counts as this long (she was away, or the brain paused). */
@@ -85,9 +108,9 @@ const RETRY_MIN = 8;
 const RETRY_SPREAD = 12;
 const MAX_TRIES = 3;
 /** After taking part in anything, a breather before she starts something herself (seconds). */
-const REST: Record<"game" | "chat" | "visit" | "react", number> = { game: 10, chat: 6, visit: 4, react: 3 };
-/** The same kind of thing again, from her, no sooner than this (game, chat, visit). */
-const COOL = [15, 12, 45];
+const REST: Record<"game" | "chat" | "visit" | "react" | "meal", number> = { game: 10, chat: 6, visit: 4, react: 3, meal: 10 };
+/** The same kind of thing again, from her, no sooner than this (game, chat, visit, meal together, meal alone). */
+const COOL = [15, 12, 45, 300, 900];
 /** How freely she reaches someone on another monitor: travel × this, at most 1 (travel 0: never). */
 const CROSS_GAIN = 2;
 /** Someone on another monitor, when someone on her own is free too. */
@@ -116,6 +139,7 @@ const REACT_CHANCE: Record<LifeEvent, number> = {
   won: 0.65,
   remark: 0, // by chattiness alone, see reactChance
   leave: 0.55,
+  meal: 0.3, // a housemate sitting down to eat nearby: an envious or cute remark now and then
 };
 /** The second-best placed one answers this much as often; nobody further away does. */
 const REACT_SECOND = 0.2;
@@ -135,7 +159,37 @@ const CV_LIKES: Partial<Record<Game, number>> = { pet: 1.4, pattyCake: 0.7, danc
 const GAME = 0;
 const CHAT = 1;
 const VISIT = 2;
-type Slot = typeof GAME | typeof CHAT | typeof VISIT;
+/** Meals (0.1.62): together, and on her own. Their waits come from a stream of their own, so the rest goes as before. */
+const MEAL = 3;
+const SOLO = 4;
+type Slot = typeof GAME | typeof CHAT | typeof VISIT | typeof MEAL | typeof SOLO;
+
+/**
+ * What a meal is at this time of day (local clock): café in the morning, a
+ * meal at lunch (11:30 … 13:30) and dinner (18:00 … 20:00), café or dessert
+ * in the afternoon, dessert late in the evening and at night.
+ */
+export function mealFor(wall: number, rand: () => number = Math.random): Meal {
+  const d = new Date(Number.isFinite(wall) ? wall : 0);
+  const h = d.getHours() + d.getMinutes() / 60;
+  if (h >= 5 && h < 11.5) return "cafe";
+  if (h >= 11.5 && h < 13.5) return "meal";
+  if (h >= 13.5 && h < 18) return rand() < 0.5 ? "cafe" : "dessert";
+  if (h >= 18 && h < 20) return "meal";
+  return "dessert";
+}
+
+/** A small seeded stream (mulberry32). */
+function seeded(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 /** "vv" two women, "vc" a woman and the cat (either way round), null otherwise. */
 export function pairOf(a: Kind, b: Kind): "vv" | "vc" | null {
@@ -150,6 +204,11 @@ function clamp(x: number, lo: number, hi: number): number {
 
 function share(x: number, fallback: number): number {
   return Number.isFinite(x) ? clamp(x, 0, 1) : fallback;
+}
+
+/** A scale from a profile: finite and not below 0 (1 when broken). */
+function positive(x: number): number {
+  return Number.isFinite(x) ? Math.max(0, x) : 1;
 }
 
 /** Geometric between `rare` (at 0) and `often` (at 1). */
@@ -167,6 +226,14 @@ function chatMean(settings: LifeInput["settings"]): number {
 
 function visitMean(settings: LifeInput["settings"]): number {
   return between(VISIT_RARE, VISIT_OFTEN, share(settings.playAmount, 0.5));
+}
+
+function mealMean(settings: LifeInput["settings"]): number {
+  return between(MEAL_RARE, MEAL_OFTEN, share(settings.playAmount, 0.5));
+}
+
+function soloMean(settings: LifeInput["settings"]): number {
+  return between(SOLO_RARE, SOLO_OFTEN, share(settings.playAmount, 0.5));
 }
 
 /** The group's mean seconds between games, chats and visits for these settings (chat Infinity with talk off). */
@@ -190,18 +257,20 @@ interface Memo {
 
 export class Life {
   private readonly rand: () => number;
+  /** Meals' own stream (0.1.62): drawing from it leaves everything else as it was. */
+  private readonly mealRand: () => number;
   private readonly memos = new Map<number, Memo>();
   /** The peers as of the last `next` (for `saw`, which has none). */
   private peers: readonly Peer[] = [];
   private start = 0;
   private last: number | null = null;
 
-  /** Per kind (game, chat, visit): progress toward the drawn wait, both in units of the mean. */
-  private readonly progress = [0, 0, 0];
-  private readonly gap = [0, 0, 0];
-  private readonly retryAt = [-Infinity, -Infinity, -Infinity];
-  private readonly coolUntil = [-Infinity, -Infinity, -Infinity];
-  private readonly tries = [0, 0, 0];
+  /** Per kind (game, chat, visit, meal, meal alone): progress toward the drawn wait, both in units of the mean. */
+  private readonly progress = [0, 0, 0, 0, 0];
+  private readonly gap = [0, 0, 0, 0, 0];
+  private readonly retryAt = [-Infinity, -Infinity, -Infinity, -Infinity, -Infinity];
+  private readonly coolUntil = [-Infinity, -Infinity, -Infinity, -Infinity, -Infinity];
+  private readonly tries = [0, 0, 0, 0, 0];
   /** What she last asked the brain for and hasn't heard back about (-1 none). */
   private ask = -1;
   private askWith = -1;
@@ -211,6 +280,8 @@ export class Life {
   private restUntil = -Infinity;
   private lastPartner = -1;
   private lastGame: Game | null = null;
+  /** Her appetite as of the last `next` (0.1.62); null: today's. */
+  private appetite: Appetite | null = null;
 
   /** This call's view of the others (from `scan`): how many she could start something with, weighted by `base`. */
   private count = 0;
@@ -241,6 +312,9 @@ export class Life {
   ) {
     this.rand = rand;
     for (let k = 0; k < 3; k++) this.gap[k] = this.draw();
+    this.mealRand = seeded(0x51ed27 + 7919 * (Number.isFinite(index) ? index : 0) + (kind === "cat" ? 1 : 0));
+    this.gap[MEAL] = this.draw(this.mealRand);
+    this.gap[SOLO] = this.draw(this.mealRand);
   }
 
   /** Asked about once a second while she is out: what she'd like to do with the others now. */
@@ -252,6 +326,7 @@ export class Life {
     this.last = now;
     if (prev === null) this.start = now;
     this.peers = input.peers;
+    this.appetite = input.appetite ?? null;
     this.watch(input, prev);
     if (this.pendEvent !== null && (now - this.pendAt > REACT_WINDOW || now < this.pendAt - 1)) this.pendEvent = null;
 
@@ -265,19 +340,25 @@ export class Life {
     if (this.count > 0 && step > 0) {
       // Her share: the others she could start something with, weighted by how freely she reaches them.
       const n = 1 + this.count;
-      this.progress[GAME] += (step * this.reach * (input.typing ? TYPING_GAMES : 1)) / (gameMean(s) * n);
-      if (s.talk) this.progress[CHAT] += (step * this.reach) / (chatMean(s) * n);
-      this.progress[VISIT] += (step * this.reachVisit) / (visitMean(s) * n);
+      // Her personality: some start things more often than others (shy less, spunky more).
+      const a = this.appetite;
+      const starts = a ? positive(a.initiative) : 1;
+      this.progress[GAME] += ((step * this.reach * (input.typing ? TYPING_GAMES : 1)) / (gameMean(s) * n)) * starts;
+      if (s.talk) this.progress[CHAT] += ((step * this.reach) / (chatMean(s) * n)) * (a ? positive(a.chats) : 1);
+      this.progress[VISIT] += ((step * this.reachVisit) / (visitMean(s) * n)) * starts;
+      if (input.meals && !input.typing) this.progress[MEAL] += ((step * this.reach) / (mealMean(s) * n)) * this.mealAppetite();
     }
+    // On her own (a woman): a meal now and then, rarely.
+    if (this.kind === "vrm" && input.meals && !input.typing && step > 0) this.progress[SOLO] += (step / soloMean(s)) * this.mealAppetite();
 
     // A moment she saw is answered even when the one it's about has gone (left alone after a goodbye).
     const react = this.reaction(input);
     if (react) return react;
-    if (!input.peers.length) return null;
     if (now < this.holdUntil || now < this.restUntil || now - this.start < START_QUIET + START_STAGGER * clamp(this.index, 0, 4)) return null;
-    // While the user types: a chat or a visit before a game.
+    if (!input.peers.length) return this.soloMeal(input);
+    // While the user types: a chat or a visit before a game (and no meals).
     if (input.typing) return this.chat(input) ?? this.visit(input) ?? this.game(input);
-    return this.game(input) ?? this.chat(input) ?? this.visit(input);
+    return this.meal(input) ?? this.game(input) ?? this.chat(input) ?? this.visit(input) ?? this.soloMeal(input);
   }
 
   /**
@@ -286,11 +367,13 @@ export class Life {
    * are optional; without them, what she asked for last is assumed when it
    * was this kind.
    */
-  did(kind: "game" | "chat" | "visit" | "react", now: number, partner?: number, game?: Game): void {
+  did(kind: "game" | "chat" | "visit" | "react" | "meal", now: number, partner?: number, game?: Game | "meal"): void {
     if (!Number.isFinite(now) || !Object.prototype.hasOwnProperty.call(REST, kind)) return;
-    const k = kind === "game" ? GAME : kind === "chat" ? CHAT : kind === "visit" ? VISIT : -1;
     let other = typeof partner === "number" && Number.isFinite(partner) ? partner : -1;
-    let played: Game | null = game ?? null;
+    // A meal (0.1.62): together, or on her own when there is nobody else.
+    const together = other >= 0 && other !== this.index;
+    const k = kind === "game" ? GAME : kind === "chat" ? CHAT : kind === "visit" ? VISIT : kind === "meal" ? (together || this.ask === MEAL ? MEAL : SOLO) : -1;
+    let played: Game | null = game === "meal" ? null : (game ?? null);
     if (this.ask >= 0) {
       if (this.ask === k) {
         if (other < 0) other = this.askWith;
@@ -309,6 +392,10 @@ export class Life {
     this.coolUntil[k] = now + COOL[k];
     if (k === GAME && played !== null && played !== "chat") this.lastGame = played;
     if (other < 0 || other === this.index) return;
+    if (k === MEAL || k === SOLO) {
+      this.lastPartner = other;
+      return;
+    }
     const m = this.memo(other, now);
     this.lastPartner = other;
     if (k === GAME) {
@@ -434,11 +521,11 @@ export class Life {
   }
 
   /** A partner for this kind of thing, by `like`, or null. */
-  private partner(input: LifeInput, slot: Slot): Peer | null {
+  private partner(input: LifeInput, slot: Slot, rand: () => number = this.rand): Peer | null {
     let total = 0;
     for (let i = 0; i < input.peers.length; i++) total += this.like(input, input.peers[i], slot);
     if (total <= 0) return null;
-    let r = this.rand() * total;
+    let r = rand() * total;
     let chosen: Peer | null = null;
     for (let i = 0; i < input.peers.length; i++) {
       const w = this.like(input, input.peers[i], slot);
@@ -453,7 +540,10 @@ export class Life {
   private gameLike(game: Game, pair: "vv" | "vc", last: string | null): number {
     if (game === "chat" || game === last) return 0;
     const likes = pair === "vv" ? VV_LIKES : this.kind === "cat" ? CV_LIKES : VC_LIKES;
-    const w = likes[game] ?? 0;
+    let w = likes[game] ?? 0;
+    // Her personality's taste (flirty hugs more, tough high-fives more); the cat has none.
+    const taste = this.kind === "cat" ? undefined : this.appetite?.games[game];
+    if (taste !== undefined) w *= positive(taste);
     return game === this.lastGame ? w * 0.5 : w;
   }
 
@@ -481,14 +571,19 @@ export class Life {
   // ---------------------------------------------------------------- schedule
 
   /** A wait in units of the mean: exponential, kept from the extremes. */
-  private draw(): number {
-    const x = -Math.log(1 - Math.min(this.rand(), 0.999999));
+  private draw(rand: () => number = this.rand): number {
+    const x = -Math.log(1 - Math.min(rand(), 0.999999));
     return clamp(x, GAP_MIN, GAP_MAX);
+  }
+
+  /** The stream a kind of thing draws from (meals their own). */
+  private randOf(slot: Slot): () => number {
+    return slot === MEAL || slot === SOLO ? this.mealRand : this.rand;
   }
 
   private reset(slot: Slot): void {
     this.progress[slot] = 0;
-    this.gap[slot] = this.draw();
+    this.gap[slot] = this.draw(this.randOf(slot));
     this.retryAt[slot] = -Infinity;
   }
 
@@ -511,7 +606,7 @@ export class Life {
       this.tries[slot] = 0;
       this.reset(slot);
     } else {
-      this.retryAt[slot] = now + RETRY_MIN + this.rand() * RETRY_SPREAD;
+      this.retryAt[slot] = now + RETRY_MIN + this.randOf(slot)() * RETRY_SPREAD;
     }
   }
 
@@ -522,6 +617,30 @@ export class Life {
     if (!p || !game) return null;
     this.asked(GAME, input.now, p.index, game);
     return { kind: "game", game, with: p.index };
+  }
+
+  /** Her personality's appetite for meals (1 when she has none). */
+  private mealAppetite(): number {
+    const m = this.appetite?.meals;
+    return m === undefined ? 1 : positive(m);
+  }
+
+  /** A meal with someone she can reach (two women, or a woman and Kuro), the meal by the time of day. */
+  private meal(input: LifeInput): LifeIntent {
+    if (!input.meals || input.typing || !this.due(MEAL, input.now)) return null;
+    const p = this.partner(input, GAME, this.mealRand);
+    if (!p) return null;
+    const meal = mealFor(input.wall, this.mealRand);
+    this.asked(MEAL, input.now, p.index, null);
+    return { kind: "meal", meal, with: p.index };
+  }
+
+  /** A meal on her own, now and then (a woman; Kuro never eats alone). */
+  private soloMeal(input: LifeInput): LifeIntent {
+    if (this.kind !== "vrm" || !input.meals || input.typing || !this.due(SOLO, input.now)) return null;
+    const meal = mealFor(input.wall, this.mealRand);
+    this.asked(SOLO, input.now, -1, null);
+    return { kind: "meal", meal, with: -1 };
   }
 
   private chat(input: LifeInput): LifeIntent {

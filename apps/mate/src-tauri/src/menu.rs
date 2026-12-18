@@ -3,7 +3,8 @@
 //!
 //! Most of it is fixed (`MENU`). "Play together" is made each time the menu
 //! opens (`together`): one submenu per other companion out, each with her
-//! pick and the games that pair can play.
+//! pick and the games that pair can play. So is "Eat together" (`meals`):
+//! one submenu per meal, each with "Just me" and whom she can eat with.
 
 use crate::characters::{Kind, MAX_OUT};
 
@@ -19,6 +20,9 @@ pub enum Choice {
         partner: usize,
         game: Option<&'static str>,
     },
+    /// Have `meal` (one of `MEALS`) with the companion whose index is
+    /// `with`, or alone when `with` is her own index ("Just me").
+    Meal { meal: &'static str, with: usize },
     /// Settings, open at the companions section.
     Settings,
     /// Turns companions off.
@@ -38,6 +42,7 @@ impl Choice {
                 partner,
                 game: Some(game),
             } => Some(format!("play:{partner}:{game}")),
+            Self::Meal { meal, with } => Some(format!("meal:{meal}:{with}")),
             Self::Settings | Self::PutAway => None,
         }
     }
@@ -79,6 +84,8 @@ pub enum Entry {
     Submenu(Submenu),
     /// The "Play together" submenu, made when the menu opens (`together`).
     Together(Labels),
+    /// The "Eat together" submenu, made when the menu opens (`meals`).
+    Meals(Labels),
 }
 
 const fn tell(command: &'static str, english: &'static str, spanish: &'static str) -> Entry {
@@ -114,6 +121,10 @@ pub const MENU: &[Entry] = &[
         english: "Play together",
         spanish: "Jugar juntos",
     }),
+    Entry::Meals(Labels {
+        english: "Eat together",
+        spanish: "Comer juntos",
+    }),
     Entry::Separator,
     tell("nap", "Take a nap", "Echa una siesta"),
     tell("wake", "Wake up", "Despierta"),
@@ -143,6 +154,8 @@ pub enum Step {
     Close(&'static Submenu),
     /// Where "Play together" goes.
     Together(&'static Labels),
+    /// Where "Eat together" goes.
+    Meals(&'static Labels),
 }
 
 /// Goes through the menu in order, numbering the items 1, 2, … across
@@ -162,6 +175,7 @@ pub fn walk(visit: &mut impl FnMut(Step)) {
                     visit(Step::Close(submenu));
                 }
                 Entry::Together(labels) => visit(Step::Together(labels)),
+                Entry::Meals(labels) => visit(Step::Meals(labels)),
             }
         }
     }
@@ -170,6 +184,9 @@ pub fn walk(visit: &mut impl FnMut(Step)) {
 
 /// The choice a menu command id stands for.
 pub fn choice(command: usize) -> Option<Choice> {
+    if command >= MEAL_FIRST {
+        return meal_choice(command);
+    }
     if command >= PLAY_FIRST {
         return play_choice(command);
     }
@@ -291,6 +308,8 @@ pub struct Partner {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Company {
     pub me: Kind,
+    /// Her own window's index: "Just me" at a meal.
+    pub index: usize,
     /// Companions may play together (`companion_social`).
     pub social: bool,
     /// The others, by index.
@@ -389,6 +408,143 @@ pub fn together(labels: &Labels, company: &Company, spanish: bool) -> Together {
     }
 }
 
+// ------------------------------------------------------------- eat together
+
+/// The meals, in menu order (`MEALS` in `apps/mate/src/types.ts`). A meal's
+/// place here is part of its menu ids.
+pub const MEALS: [&str; 3] = ["cafe", "meal", "dessert"];
+
+/// A meal's label.
+fn meal_labels(meal: &str) -> Option<Labels> {
+    let (english, spanish) = match meal {
+        "cafe" => ("Café", "Café"),
+        "meal" => ("Meal", "Comida"),
+        "dessert" => ("Dessert", "Postre"),
+        _ => return None,
+    };
+    Some(Labels { english, spanish })
+}
+
+const JUST_ME: Labels = Labels {
+    english: "Just me",
+    spanish: "Solo yo",
+};
+
+/// "Eat together" ids: `MEAL_FIRST` for her pick of meal and company
+/// ("meal"), else `MEAL_FIRST + 1 + the meal's place in MEALS × MAX_OUT +
+/// the index she eats with`. Above every play id, and within the 16 bits a
+/// menu id keeps in `WM_COMMAND`.
+const MEAL_FIRST: usize = 3000;
+const MEAL_STRIDE: usize = MAX_OUT;
+const _: () = assert!(MEAL_FIRST >= PLAY_FIRST + MAX_OUT * PLAY_STRIDE);
+const _: () = assert!(MEAL_FIRST + 1 + MEALS.len() * MEAL_STRIDE <= 0x8000);
+
+/// The menu id of `meal` with companion `with` (her own index: alone).
+pub fn meal_id(meal: &str, with: usize) -> Option<usize> {
+    if with >= MAX_OUT {
+        return None;
+    }
+    let place = MEALS.iter().position(|known| *known == meal)?;
+    Some(MEAL_FIRST + 1 + place * MEAL_STRIDE + with)
+}
+
+fn meal_choice(command: usize) -> Option<Choice> {
+    let offset = command.checked_sub(MEAL_FIRST)?;
+    let Some(offset) = offset.checked_sub(1) else {
+        return Some(Choice::Tell("meal"));
+    };
+    let meal = *MEALS.get(offset / MEAL_STRIDE)?;
+    Some(Choice::Meal {
+        meal,
+        with: offset % MEAL_STRIDE,
+    })
+}
+
+/// "Eat together", ready to show.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Meals {
+    pub label: &'static str,
+    pub greyed: bool,
+    /// One submenu per meal, in `MEALS` order.
+    pub meals: Vec<MealMenu>,
+    /// "Surprise me": her pick of meal, with whoever is free nearby.
+    pub surprise: (usize, &'static str),
+}
+
+/// One meal's submenu.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MealMenu {
+    pub label: &'static str,
+    pub greyed: bool,
+    pub entries: Vec<MealEntry>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum MealEntry {
+    /// "Just me", or a companion to eat with: her name, short and with `&`
+    /// kept literal for Win32 menus; greyed when she cannot be asked now.
+    Item {
+        id: usize,
+        label: String,
+        greyed: bool,
+    },
+    Separator,
+}
+
+/// "Eat together" for `company`. A woman can always eat alone ("Just me");
+/// her partners are the others out, women and Kuro. Kuro never eats alone:
+/// her partners are the women, and with none out (or games off) the whole
+/// submenu is greyed. A partner who cannot be asked now, or any while games
+/// are off (`social`), is greyed.
+pub fn meals(labels: &Labels, company: &Company, spanish: bool) -> Meals {
+    let alone = company.me == Kind::Vrm && company.index < MAX_OUT;
+    let partners: Vec<&Partner> = company
+        .partners
+        .iter()
+        .filter(|partner| {
+            partner.index < MAX_OUT
+                && partner.index != company.index
+                && (company.me == Kind::Vrm || partner.kind == Kind::Vrm)
+        })
+        .collect();
+    let meals = MEALS
+        .iter()
+        .filter_map(|&meal| {
+            let labels = meal_labels(meal)?;
+            let mut entries = Vec::new();
+            if alone {
+                entries.push(MealEntry::Item {
+                    id: meal_id(meal, company.index)?,
+                    label: JUST_ME.pick(spanish).to_owned(),
+                    greyed: false,
+                });
+                if !partners.is_empty() {
+                    entries.push(MealEntry::Separator);
+                }
+            }
+            for partner in &partners {
+                entries.push(MealEntry::Item {
+                    id: meal_id(meal, partner.index)?,
+                    label: menu_name(&partner.name, partner.index),
+                    greyed: !partner.ready || !company.social,
+                });
+            }
+            Some(MealMenu {
+                label: labels.pick(spanish),
+                greyed: entries.is_empty(),
+                entries,
+            })
+        })
+        .collect::<Vec<_>>();
+    Meals {
+        label: labels.pick(spanish),
+        // Kuro with nobody she may eat with now has nothing to pick.
+        greyed: meals.iter().all(|meal| meal.greyed) || (!alone && !company.social),
+        meals,
+        surprise: (MEAL_FIRST, SURPRISE.pick(spanish)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,6 +567,38 @@ mod tests {
             }
         });
         found.expect("Play together is in the menu")
+    }
+
+    fn meals_labels() -> &'static Labels {
+        let mut found = None;
+        walk(&mut |step| {
+            if let Step::Meals(labels) = step {
+                found = Some(labels);
+            }
+        });
+        found.expect("Eat together is in the menu")
+    }
+
+    fn meal_ids(menu: &MealMenu) -> Vec<usize> {
+        menu.entries
+            .iter()
+            .filter_map(|entry| match entry {
+                MealEntry::Item { id, .. } => Some(*id),
+                MealEntry::Separator => None,
+            })
+            .collect()
+    }
+
+    /// Each entry's label, "-" for a separator and a "(greyed)" mark.
+    fn meal_entries(menu: &MealMenu) -> Vec<String> {
+        menu.entries
+            .iter()
+            .map(|entry| match entry {
+                MealEntry::Item { label, greyed, .. } if *greyed => format!("({label})"),
+                MealEntry::Item { label, .. } => label.clone(),
+                MealEntry::Separator => "-".to_owned(),
+            })
+            .collect()
     }
 
     fn partner(index: usize, kind: Kind, name: &str, ready: bool) -> Partner {
@@ -473,7 +661,7 @@ mod tests {
             let (english, spanish) = match step {
                 Step::Item(_, item) => (item.english, item.spanish),
                 Step::Open(submenu) => (submenu.english, submenu.spanish),
-                Step::Together(labels) => (labels.english, labels.spanish),
+                Step::Together(labels) | Step::Meals(labels) => (labels.english, labels.spanish),
                 _ => return,
             };
             if english == spanish {
@@ -481,6 +669,14 @@ mod tests {
             }
         });
         assert_eq!(same, ["Idol pop", "Robot"]);
+        for meal in MEALS {
+            let labels = meal_labels(meal).unwrap();
+            assert!(!labels.english.is_empty() && !labels.spanish.is_empty());
+            if meal != "cafe" {
+                assert_ne!(labels.english, labels.spanish, "{meal}");
+            }
+        }
+        assert_ne!(JUST_ME.english, JUST_ME.spanish);
         for me in [Kind::Vrm, Kind::Cat] {
             for game in GAMES {
                 let labels = game_labels(game, me).unwrap();
@@ -541,6 +737,69 @@ mod tests {
         );
         assert_eq!(Choice::Settings.command(), None);
         assert_eq!(Choice::PutAway.command(), None);
+        // Meals: "meal", or "meal:<meal>:<index>" (`MEALS` in types.ts).
+        let known = |command: &str| {
+            if command == "meal" {
+                return true;
+            }
+            let mut parts = command.split(':');
+            parts.next() == Some("meal")
+                && parts.next().is_some_and(|meal| MEALS.contains(&meal))
+                && parts.next().is_some_and(|index| {
+                    !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
+                })
+                && parts.next().is_none()
+        };
+        let mut meal_commands = Vec::new();
+        for me in [Kind::Vrm, Kind::Cat] {
+            let company = Company {
+                me,
+                index: 1,
+                social: true,
+                partners: vec![
+                    partner(0, Kind::Vrm, "Chloe", true),
+                    partner(2, Kind::Cat, "Kuro", false),
+                    partner(3, Kind::Vrm, "Lizzy", true),
+                ],
+            };
+            let menu = meals(meals_labels(), &company, false);
+            meal_commands.push(choice(menu.surprise.0).unwrap().command().unwrap());
+            for meal in &menu.meals {
+                for id in meal_ids(meal) {
+                    meal_commands.push(choice(id).unwrap().command().unwrap());
+                }
+            }
+        }
+        assert!(!meal_commands.is_empty());
+        for command in &meal_commands {
+            assert!(known(command), "{command}");
+        }
+        assert!(meal_commands.contains(&"meal".to_owned()));
+        assert!(meal_commands.contains(&"meal:cafe:1".to_owned()), "Just me");
+        assert!(meal_commands.contains(&"meal:dessert:3".to_owned()));
+        assert_eq!(
+            Choice::Meal {
+                meal: "meal",
+                with: 2
+            }
+            .command()
+            .as_deref(),
+            Some("meal:meal:2")
+        );
+        for bad in [
+            "meals",
+            "meal:",
+            "meal:brunch:1",
+            "meal:cafe",
+            "meal:cafe:",
+            "meal:cafe:x",
+            "meal:cafe:1:2",
+            "meal:Cafe:1",
+        ] {
+            assert!(!known(bad), "{bad}");
+        }
+        assert_eq!(meal_id("brunch", 0), None);
+        assert_eq!(meal_id("cafe", MAX_OUT), None);
     }
 
     #[test]
@@ -570,6 +829,9 @@ mod tests {
         assert!(matches!(steps[0], Step::Item(1, item) if item.choice == Choice::Tell("time")));
         assert!(
             matches!(steps[close + 1], Step::Together(labels) if labels.english == "Play together" && labels.spanish == "Jugar juntos")
+        );
+        assert!(
+            matches!(steps[close + 2], Step::Meals(labels) if labels.english == "Eat together" && labels.spanish == "Comer juntos")
         );
         assert!(
             matches!(steps.last(), Some(Step::Item(_, item)) if item.choice == Choice::PutAway)
@@ -650,6 +912,7 @@ mod tests {
     fn a_woman_sees_each_partner_with_their_pair_games() {
         let company = Company {
             me: Kind::Vrm,
+            index: 1,
             social: true,
             partners: vec![
                 partner(0, Kind::Vrm, "Chloe", true),
@@ -724,8 +987,9 @@ mod tests {
     fn kuro_asks_for_pets_in_spanish_too() {
         let company = Company {
             me: Kind::Cat,
+            index: 0,
             social: true,
-            partners: vec![partner(1, Kind::Vrm, "Plu", true)],
+            partners: vec![partner(1, Kind::Vrm, "Ashley", true)],
         };
         let menu = together(together_labels(), &company, true);
         assert_eq!(menu.label, "Jugar juntos");
@@ -744,6 +1008,7 @@ mod tests {
         assert!(labels(&english.partners[0]).contains(&"Ask for pets"));
         let woman = Company {
             me: Kind::Vrm,
+            index: 1,
             social: true,
             partners: vec![
                 partner(0, Kind::Vrm, "Chloe", true),
@@ -773,6 +1038,7 @@ mod tests {
         let labels = together_labels();
         let alone = Company {
             me: Kind::Vrm,
+            index: 0,
             social: true,
             partners: Vec::new(),
         };
@@ -782,10 +1048,11 @@ mod tests {
 
         let mut company = Company {
             me: Kind::Vrm,
+            index: 1,
             social: false,
             partners: vec![
                 partner(0, Kind::Vrm, "Chloe", true),
-                partner(3, Kind::Vrm, "Cute Girl", false),
+                partner(3, Kind::Vrm, "Lizzy", false),
             ],
         };
         assert!(together(labels, &company, false).greyed, "games off");
@@ -795,7 +1062,7 @@ mod tests {
         assert!(!menu.partners[0].greyed);
         assert!(menu.partners[1].greyed, "not ready yet");
         // Still listed, with her games.
-        assert_eq!(menu.partners[1].label, "Cute Girl");
+        assert_eq!(menu.partners[1].label, "Lizzy");
         assert_eq!(ids(&menu.partners[1]).len(), 1 + WOMEN.len());
     }
 
@@ -803,6 +1070,7 @@ mod tests {
     fn two_cats_only_get_her_pick() {
         let company = Company {
             me: Kind::Cat,
+            index: 0,
             social: true,
             partners: vec![partner(1, Kind::Cat, "Kuro", true)],
         };
@@ -814,6 +1082,7 @@ mod tests {
     fn partners_past_the_last_window_are_left_out() {
         let company = Company {
             me: Kind::Vrm,
+            index: 0,
             social: true,
             partners: vec![partner(MAX_OUT, Kind::Vrm, "Nobody", true)],
         };
@@ -847,5 +1116,183 @@ mod tests {
             menu_name(&"&".repeat(30), 0),
             format!("{}…", "&&".repeat(24))
         );
+    }
+
+    #[test]
+    fn meal_ids_round_trip_and_never_meet_other_items() {
+        let fixed: Vec<usize> = items().iter().map(|(id, _)| *id).collect();
+        let mut plays = Vec::new();
+        for partner in 0..MAX_OUT {
+            for game in std::iter::once(None).chain(GAMES.iter().copied().map(Some)) {
+                plays.push(play_id(partner, game).unwrap());
+            }
+        }
+        let mut seen = vec![MEAL_FIRST];
+        assert_eq!(choice(MEAL_FIRST), Some(Choice::Tell("meal")));
+        for meal in MEALS {
+            for with in 0..MAX_OUT {
+                let id = meal_id(meal, with).unwrap();
+                assert!(id != 0 && id <= 0xFFFF, "{id}");
+                assert!(!fixed.contains(&id) && !plays.contains(&id), "{id}");
+                assert_eq!(choice(id), Some(Choice::Meal { meal, with }));
+                seen.push(id);
+            }
+        }
+        assert!(!fixed.contains(&MEAL_FIRST) && !plays.contains(&MEAL_FIRST));
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 1 + MEALS.len() * MAX_OUT, "all distinct");
+        // Past the last meal, and between the plays and the meals: nothing.
+        assert_eq!(choice(MEAL_FIRST + 1 + MEALS.len() * MAX_OUT), None);
+        assert_eq!(choice(MEAL_FIRST - 1), None);
+        assert_eq!(choice(PLAY_FIRST + MAX_OUT * PLAY_STRIDE), None);
+    }
+
+    #[test]
+    fn the_meals_match_the_front_end() {
+        // `MEALS` in apps/mate/src/types.ts, in the menu's order.
+        assert_eq!(MEALS, ["cafe", "meal", "dessert"]);
+        let company = Company {
+            me: Kind::Vrm,
+            index: 0,
+            social: true,
+            partners: Vec::new(),
+        };
+        let menu = meals(meals_labels(), &company, false);
+        let labels: Vec<&str> = menu.meals.iter().map(|meal| meal.label).collect();
+        assert_eq!(labels, ["Café", "Meal", "Dessert"]);
+        assert_eq!(menu.surprise, (MEAL_FIRST, "Surprise me"));
+    }
+
+    #[test]
+    fn a_woman_can_eat_alone_or_with_anyone_out() {
+        let company = Company {
+            me: Kind::Vrm,
+            index: 1,
+            social: true,
+            partners: vec![
+                partner(0, Kind::Vrm, "Chloe", true),
+                partner(2, Kind::Cat, "Kuro", true),
+                partner(3, Kind::Vrm, "Lizzy", false),
+            ],
+        };
+        let menu = meals(meals_labels(), &company, false);
+        assert_eq!(menu.label, "Eat together");
+        assert!(!menu.greyed);
+        assert_eq!(menu.meals.len(), MEALS.len());
+        for (meal, name) in menu.meals.iter().zip(MEALS) {
+            assert!(!meal.greyed);
+            assert_eq!(
+                meal_entries(meal),
+                ["Just me", "-", "Chloe", "Kuro", "(Lizzy)"],
+                "{name}"
+            );
+            let commands: Vec<String> = meal_ids(meal)
+                .into_iter()
+                .map(|id| choice(id).unwrap().command().unwrap())
+                .collect();
+            assert_eq!(
+                commands,
+                [1, 0, 2, 3].map(|with| format!("meal:{name}:{with}")),
+                "Just me is her own index"
+            );
+        }
+        // Alone, she still has "Just me" (and no separator).
+        let alone = Company {
+            partners: Vec::new(),
+            ..company.clone()
+        };
+        let menu = meals(meals_labels(), &alone, false);
+        assert!(!menu.greyed);
+        assert_eq!(meal_entries(&menu.meals[0]), ["Just me"]);
+        // Games off: she eats alone; the others are greyed.
+        let off = Company {
+            social: false,
+            ..company
+        };
+        let menu = meals(meals_labels(), &off, false);
+        assert!(!menu.greyed);
+        assert_eq!(
+            meal_entries(&menu.meals[1]),
+            ["Just me", "-", "(Chloe)", "(Kuro)", "(Lizzy)"]
+        );
+    }
+
+    #[test]
+    fn kuro_never_eats_alone_and_only_with_women() {
+        let company = Company {
+            me: Kind::Cat,
+            index: 2,
+            social: true,
+            partners: vec![
+                partner(0, Kind::Vrm, "Chloe", true),
+                partner(1, Kind::Cat, "Kuro", true),
+                partner(3, Kind::Vrm, "Ashley", false),
+            ],
+        };
+        let menu = meals(meals_labels(), &company, false);
+        assert!(!menu.greyed);
+        for (meal, name) in menu.meals.iter().zip(MEALS) {
+            assert!(!meal.greyed);
+            assert_eq!(meal_entries(meal), ["Chloe", "(Ashley)"], "{name}");
+            let commands: Vec<String> = meal_ids(meal)
+                .into_iter()
+                .map(|id| choice(id).unwrap().command().unwrap())
+                .collect();
+            assert_eq!(commands, [0, 3].map(|with| format!("meal:{name}:{with}")));
+        }
+        assert_eq!(choice(menu.surprise.0), Some(Choice::Tell("meal")));
+        // No woman out: nothing to pick.
+        for partners in [Vec::new(), vec![partner(1, Kind::Cat, "Kuro", true)]] {
+            let lonely = Company {
+                partners,
+                ..company.clone()
+            };
+            let menu = meals(meals_labels(), &lonely, false);
+            assert!(menu.greyed);
+            assert!(
+                menu.meals
+                    .iter()
+                    .all(|meal| meal.greyed && meal.entries.is_empty())
+            );
+        }
+        // Games off: nobody she may eat with.
+        let off = Company {
+            social: false,
+            ..company
+        };
+        assert!(meals(meals_labels(), &off, false).greyed);
+    }
+
+    #[test]
+    fn eating_together_speaks_spanish() {
+        let company = Company {
+            me: Kind::Vrm,
+            index: 0,
+            social: true,
+            partners: vec![partner(1, Kind::Vrm, "Tom & Jerry", true)],
+        };
+        let menu = meals(meals_labels(), &company, true);
+        assert_eq!(menu.label, "Comer juntos");
+        let labels: Vec<&str> = menu.meals.iter().map(|meal| meal.label).collect();
+        assert_eq!(labels, ["Café", "Comida", "Postre"]);
+        assert_eq!(
+            meal_entries(&menu.meals[2]),
+            ["Solo yo", "-", "Tom && Jerry"]
+        );
+        assert_eq!(menu.surprise.1, "Sorpréndeme");
+    }
+
+    #[test]
+    fn meal_partners_past_the_last_window_are_left_out() {
+        let company = Company {
+            me: Kind::Vrm,
+            index: MAX_OUT,
+            social: true,
+            partners: vec![partner(MAX_OUT + 1, Kind::Vrm, "Nobody", true)],
+        };
+        let menu = meals(meals_labels(), &company, false);
+        assert!(menu.greyed);
+        assert!(menu.meals.iter().all(|meal| meal.entries.is_empty()));
     }
 }

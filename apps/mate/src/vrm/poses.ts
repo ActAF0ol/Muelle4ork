@@ -18,7 +18,7 @@
 
 import {
   CHEEK_KISS_AT, DANCE_BPM, DANCE_PHRASE_BEATS, DANCES, EMBRACE_BACK, EMBRACE_GAP, HIGH_FIVE_SLAP,
-  KISS_GAP, KISS_RECEIVER, PET_GAP, RPS_PAPER, RPS_REVEAL, RPS_SCISSORS, type Gesture, type Motion,
+  CHEERS_CLINK, FEED_AT, KISS_GAP, KISS_RECEIVER, MEAL_TABLE_TOP, PET_GAP, RPS_PAPER, RPS_REVEAL, RPS_SCISSORS, type Gesture, type Motion,
 } from "../types";
 
 export const POSE_BONES = [
@@ -83,8 +83,20 @@ export class ArmGoal {
   /** ARM_REACH: the body part, and the wrist's offset in that part's frame (heights). */
   landmark: BoneName = "chest";
   readonly offset = new Float64Array(3);
+  /** ARM_REACH: measure the offset along this bone's axes instead of the landmark's (null: the landmark's). */
+  axes: BoneName | null = null;
   /** ARM_REACH: which way the elbow points (body space). */
   readonly pole = new Float64Array(3);
+  /** ARM_REACH: a second point, near another body part (offset and axes as above), the wrist goes `blend` of the way to; 0 none. */
+  landmark2: BoneName = "head";
+  readonly offset2 = new Float64Array(3);
+  axes2: BoneName | null = null;
+  blend = 0;
+  /** How far a held thing's direction turns the hand, from the wrist's own rotation (0) to `holdDir` (1). */
+  hold = 0;
+  /** With `hold`: where the thumb side of the fist points (a held fork, a cup's up) and about where the fingers point, in body space (x her left). */
+  readonly holdDir = new Float64Array(3);
+  readonly holdFingers = new Float64Array(3);
   /** Forearm roll in radians; positive turns the palm down (pronation). */
   twist = 0;
 }
@@ -120,6 +132,14 @@ export class PoseTarget {
   headTrack = 0.55;
   /** An idle gesture: the body eases into and out of it slowly. */
   soft = false;
+  /**
+   * 0 … 1, how far the eyes leave what she looks at for a glance of the
+   * pose's own: `gazeSide` toward screen right (1) or left (-1), `gazeDown`
+   * below the horizon (0 … 1).
+   */
+  gaze = 0;
+  gazeSide = 0;
+  gazeDown = 0;
 
   reset(): void {
     this.rot.fill(0);
@@ -127,6 +147,8 @@ export class PoseTarget {
     for (const a of this.arms) {
       a.mode = ARM_ROTATE;
       a.twist = 0;
+      a.blend = 0;
+      a.hold = 0;
     }
     this.curl.fill(0.35);
     this.digits.fill(NaN);
@@ -141,6 +163,9 @@ export class PoseTarget {
     this.face.fill(0);
     this.headTrack = 0.55;
     this.soft = false;
+    this.gaze = 0;
+    this.gazeSide = 0;
+    this.gazeDown = 0;
   }
 }
 
@@ -204,20 +229,23 @@ function aimArms(p: PoseTarget, ux: number, uy: number, uz: number, lx: number, 
  * Puts one wrist near a body part. `landmark` and the offset are given as for
  * the LEFT arm (offset x toward her outside, in the part's own frame, in
  * heights) and mirrored for the right one; `pole` says where the elbow points.
+ * With `axes` the offset is measured along that bone instead (mirrored too).
  */
 function reachArm(
   p: PoseTarget, side: 0 | 1, landmark: BoneName,
-  ox: number, oy: number, oz: number, px: number, py: number, pz: number, twist = 0,
+  ox: number, oy: number, oz: number, px: number, py: number, pz: number, twist = 0, axes: BoneName | null = null,
 ): void {
   const a = p.arms[side];
   const m = side === 0 ? 1 : -1;
   a.mode = ARM_REACH;
   a.landmark = side === 0 ? landmark : MIRROR[landmark];
+  a.axes = axes && (side === 0 ? axes : MIRROR[axes]);
   a.offset[0] = m * ox;
   a.offset[1] = oy;
   a.offset[2] = oz;
   put(a.pole, m * px, py, pz);
   a.twist = twist;
+  a.blend = 0;
 }
 
 /** Arms hanging by Euler angles, mirrored. `down` from horizontal, `forward` swing, `elbow` bend. */
@@ -545,6 +573,14 @@ function gesture(p: PoseTarget, m: Motion, look: { side: number; height: number 
   }
   if (MOVES.has(g)) {
     moves(p, m, look, P);
+    return;
+  }
+  if (PERSONA.has(g)) {
+    persona(p, m, look, P);
+    return;
+  }
+  if (MEAL.has(g)) {
+    meal(p, m, look, P);
     return;
   }
   const ease = smooth(t / 0.3);
@@ -1127,6 +1163,835 @@ function idleFace(p: PoseTarget, m: Motion): void {
       e[F.relaxed] = Math.max(e[F.relaxed] * (1 - open), 0.3 * k);
       e[F.aa] = Math.max(e[F.aa], 0.85 * open);
       e[F.blink] = Math.max(e[F.blink], 0.45 * k, 0.9 * open);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// --------------------------------------------------- personality gestures
+
+/** The women's personality gestures (0.1.62): eased in and out like the idle ones. */
+const PERSONA: ReadonlySet<Gesture> = new Set<Gesture>([
+  "wink", "blowKiss", "hairTwirl", "armsCrossed", "handsOnHips", "flex", "fidget", "stare", "pout", "pester", "tapFoot",
+]);
+
+/** Seconds per wink, per blown kiss, per flex before the arms swap, per stomp, per sway of "pester". */
+const WINK_LOOP = 2.6;
+const BLOW_KISS_LOOP = 2.2;
+const FLEX_SWAP = 3.2;
+const POUT_LOOP = 2.6;
+const PESTER_SWAY = 0.9;
+
+/** 1 for her left side (screen right when she faces the viewer), -1 for her right. */
+const sign = (side: 0 | 1) => (side === 0 ? 1 : -1);
+
+/** The hand toward what she looks at, else the usual one. */
+function lookHand(m: Motion, look: Look): 0 | 1 {
+  return m.look ? (look.side >= 0 ? 0 : 1) : handFor(m);
+}
+
+/**
+ * Standing with her weight on one foot: the hips over it and up on its
+ * side, the free foot a little out and forward, its heel up by `heel`; the
+ * chest leans back over the hips. Feet stay where they are.
+ */
+function weightOn(p: PoseTarget, P: Proportions, side: 0 | 1, k: number, heel = 0.15): void {
+  const sx = sign(side);
+  const free: 0 | 1 = side === 0 ? 1 : 0;
+  step2(side, 0, 0, 0, 0);
+  step2(free, -0.012 * sx, 0.025, 0, heel);
+  const tilt = 0.05 * sx;
+  footwork(p, P, k, 0.016 * sx, -0.003, 0, 0.05 * sx, tilt);
+  add(p, "spine", 0, 0, -0.55 * tilt * k);
+  add(p, "chest", 0, 0, -0.35 * tilt * k);
+}
+
+/**
+ * Arms folded across her chest: the `under` arm's forearm lower and nearer
+ * her, its hand tucked by her other elbow; the other forearm over it, its
+ * hand on her upper arm.
+ */
+function foldArms(p: PoseTarget, under: 0 | 1, squeeze = 0): void {
+  const over: 0 | 1 = under === 0 ? 1 : 0;
+  reachArm(p, under, "upperChest", -0.03, -0.075, 0.085, 1, -0.5, -0.1, 0.2);
+  reachArm(p, over, "upperChest", -0.045, -0.055 + 0.004 * squeeze, 0.11, 1, -0.4, 0, 0.1);
+  p.curl[under] = 0.55;
+  p.curl[over] = 0.35;
+}
+
+function winkPoint(p: PoseTarget, m: Motion, k: number): void {
+  // A point at the viewer by her shoulder, popped forward with each wink,
+  // her head tilted to it.
+  const t = m.gestureTime;
+  const side = handFor(m);
+  const sx = sign(side);
+  const c = t % WINK_LOOP;
+  const on = between(c, 0.3, 0.42) * (1 - between(c, 1.5, 1.65));
+  const pop = accent(c, 0.42, 0.14);
+  // On the floor her knees are up in front: the hand goes higher, over them.
+  const floor = m.base === "floorSit" ? 1 : 0;
+  reachArm(
+    p, side, "upperChest",
+    0.08, 0.035 + 0.05 * floor + 0.012 * pop, 0.24 - 0.02 * floor + 0.035 * pop,
+    0.3, -1, -0.6, -0.5,
+  );
+  // The index toward the viewer, the others curled, the thumb tucked.
+  wrist(p, side, 0, 0.3, 0.3);
+  fingers(p, side, 0.85, 0, 1, 1, 1);
+  if (m.base === "floorSit") openUp(p, m, k);
+  add(p, side === 0 ? "leftShoulder" : "rightShoulder", 0, 0, 0.04 * sx * k);
+  add(p, "spine", 0, 0, -0.03 * sx * k);
+  add(p, "neck", 0, 0, -0.05 * sx * k);
+  add(p, "head", 0.02 * k, 0, (-0.1 - 0.06 * on) * sx * k);
+  if (m.base === "stand") dip(p, 0.05 * pop * k);
+  p.headTrack = 0.3;
+}
+
+function blowKiss(p: PoseTarget, m: Motion, look: Look, P: Proportions, k: number): void {
+  // Fingertips to her lips, a kiss, then the hand tossed out toward what she
+  // looks at (or the viewer), opening; back to her lips for the next one.
+  const t = m.gestureTime;
+  const h = P.head;
+  const side = lookHand(m, look);
+  const sx = sign(side);
+  const c = t % BLOW_KISS_LOOP;
+  const toss = c < 0.5 ? 1 - between(c, 0, 0.5) : between(c, 1.05, 1.35);
+  const at = 1 - toss;
+  // Wrist under her mouth, the fingers up to her lips; then out in front.
+  reachArm(
+    p, side, "head",
+    mix(0.1, 0.85, toss) * h, mix(-0.55, -0.2, toss) * h, mix(0.75, 1.9, toss) * h,
+    0.6, -1, -0.2, mix(-0.3, -1.2, toss),
+  );
+  wrist(p, side, 0, 0, mix(0.6, 0.3, toss));
+  p.curl[side] = mix(0.2, 0.05, toss);
+  p.spread[side] = 0.3 * toss;
+  if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "spine", 0.03 * at * k, 0, 0);
+  add(p, "neck", 0, 0, -0.04 * sx * k);
+  add(p, "head", (0.05 * at - 0.02 * toss) * k, 0, (-0.06 - 0.06 * toss) * sx * k);
+  if (m.base === "stand") tiptoe(p, 0.3 * accent(c, 1.3, 0.15) * k);
+  p.headTrack = 0.4;
+}
+
+function hairTwirl(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
+  // A finger winding a lock of hair by her cheek in small circles, head
+  // tilted to it, swaying a little.
+  const t = m.gestureTime;
+  const h = P.head;
+  const side = handFor(m);
+  const sx = sign(side);
+  const a = (t * TAU) / 1.1;
+  const sway = Math.sin((t * TAU) / 3.6) * k;
+  // In front of long hair falling past her cheek, the index up in it.
+  reachArm(p, side, "head", (0.72 + 0.04 * Math.cos(a)) * h, (-0.16 + 0.05 * Math.sin(a)) * h, 0.25 * h, 0.3, -1, 0.1, 0.9);
+  wrist(p, side, 0, 0.3, 0);
+  fingers(p, side, 0.5, 0.15, 0.75, 0.85, 0.9);
+  if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "spine", 0, 0, 0.03 * sway);
+  add(p, "neck", 0, 0, -0.05 * sx * k);
+  add(p, "head", 0.05 * k, 0, (-0.13 * sx + 0.03 * sway) * k);
+  p.headTrack = 0.3;
+  p.gaze = 0.5 * k;
+  p.gazeSide = -0.3 * sx;
+  p.gazeDown = 0.25;
+}
+
+function armsCrossed(p: PoseTarget, m: Motion, look: Look, P: Proportions, k: number): void {
+  // "Hmph": arms folded, chin up, looking away from what she looks at, her
+  // weight on one leg; now and then a glance back.
+  const t = m.gestureTime;
+  const away = -toward(m, look);
+  const peek = bump(t, 5.2, 3.6, 0.5);
+  foldArms(p, away > 0 ? 1 : 0);
+  if (m.base === "stand") weightOn(p, P, away > 0 ? 1 : 0, k);
+  else if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "spine", -0.03 * k, 0, 0);
+  add(p, "neck", -0.04 * k, 0.16 * away * k * (1 - 0.6 * peek), 0);
+  add(p, "head", -0.1 * k, 0.42 * away * k * (1 - 0.7 * peek), 0.07 * away * k);
+  p.headTrack = 0.1;
+  p.gaze = (1 - peek) * k;
+  p.gazeSide = 0.9 * away;
+  p.gazeDown = 0.1;
+}
+
+function handsOnHips(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
+  // Fists on her hips, elbows out, chest up; a firm nod now and then.
+  const t = m.gestureTime;
+  const nod = bump(t, 3.4, 2, 0.13);
+  for (const side of SIDES) {
+    reachArm(p, side, "hips", 0.118, 0.035, 0.0, 1, 0.1, -0.5, 0.6);
+    p.curl[side] = 0.85;
+  }
+  if (m.base === "stand") {
+    step2(0, 0.022, 0, 0, 0);
+    step2(1, -0.022, 0, 0, 0);
+    footwork(p, P, k, 0.006 * Math.sin((t * TAU) / 6), -0.004, 0, 0, 0.02 * Math.sin((t * TAU) / 6));
+  } else if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "spine", -0.04 * k, 0, 0);
+  add(p, "chest", -0.03 * k, 0, 0);
+  add(p, "neck", -0.03 * k, 0, 0);
+  add(p, "head", (-0.04 + 0.18 * nod) * k, 0, 0.04 * Math.sin((t * TAU) / 5) * k);
+  p.headTrack = 0.5;
+}
+
+function flex(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
+  // One arm up flexing, the other hand patting its biceps; fists by her chest
+  // between, then the other arm.
+  const t = m.gestureTime;
+  const n = Math.floor(t / FLEX_SWAP);
+  const u = t - n * FLEX_SWAP;
+  const arm: 0 | 1 = (n + (coin(m) > 0 ? 1 : 0)) % 2 === 0 ? 0 : 1;
+  const pat: 0 | 1 = arm === 0 ? 1 : 0;
+  const up = between(u, 0, 0.45) * (1 - between(u, FLEX_SWAP - 0.45, FLEX_SWAP));
+  const pump = bump(u, 0.9, 0.45, 0.12) * up;
+  // The fist up by her head, the elbow out at her shoulder's height.
+  reachArm(p, arm, "upperChest", mix(0.065, 0.15, up), mix(-0.025, 0.17 - 0.012 * pump, up), mix(0.11, 0.05, up), 1, -0.35, -0.2, mix(0.3, -0.6, up));
+  p.curl[arm] = 0.85 + 0.15 * pump;
+  if (up > 0.6) {
+    // Pats on the biceps, between her elbow and shoulder.
+    const tap = Math.max(0, Math.sin(u * TAU * 2.2)) ** 2;
+    // Clear of a puffy sleeve, palm down on the upper arm.
+    reachArm(p, pat, "rightLowerArm", 0.05, 0.012 * tap, 0.12 + 0.01 * tap, 0.6, -1, -0.2, 0.6, "upperChest");
+    p.curl[pat] = 0.15;
+  } else {
+    reachArm(p, pat, "upperChest", 0.065, -0.025, 0.11, 0.6, -1, -0.2, 0.3);
+    p.curl[pat] = 0.8;
+  }
+  const sa = sign(arm);
+  if (m.base === "stand") {
+    step2(0, 0.022, 0, 0, 0);
+    step2(1, -0.022, 0, 0, 0);
+    footwork(p, P, k, 0.008 * sa * up, -0.005, 0, 0.06 * sa * up, 0.02 * sa * up);
+  } else if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "spine", -0.02 * k, -0.06 * sa * up * k, -0.03 * sa * up * k);
+  add(p, "head", (-0.04 + 0.03 * pump) * k, 0.1 * sa * up * k, 0.05 * sa * up * k);
+  p.headTrack = 0.3;
+}
+
+function fidget(p: PoseTarget, m: Motion, look: Look, k: number): void {
+  // Shy: index fingertips poking together in front of her chest, shoulders
+  // in, eyes down and away, swaying a little.
+  const t = m.gestureTime;
+  const c = t % 2.8;
+  const apart = c < 1.8 ? 0.5 - 0.5 * Math.cos((c * TAU) / 0.6) : 0;
+  const sway = Math.sin((t * TAU) / 3.4) * k;
+  const away = -toward(m, look);
+  const floor = m.base === "floorSit";
+  for (const side of SIDES) {
+    reachArm(p, side, "upperChest", 0.059 + 0.014 * apart, floor ? -0.03 : -0.04, 0.12, 0.4, -1, -0.4, 0.5);
+    wrist(p, side, 0, -0.1, -0.8);
+    fingers(p, side, 0.7, 0, 0.95, 1, 1);
+  }
+  if (floor) openUp(p, m, k, 0.6);
+  add(p, "leftShoulder", 0, -0.08 * k, 0.05 * k);
+  add(p, "rightShoulder", 0, 0.08 * k, -0.05 * k);
+  add(p, "spine", 0.05 * k, 0.03 * sway, 0.03 * sway);
+  add(p, "neck", 0.05 * k, 0.06 * away * k, 0);
+  add(p, "head", 0.14 * k, 0.12 * away * k, (0.05 * away + 0.03 * sway) * k);
+  if (m.base === "stand") {
+    // Knees in a little, toes turned in.
+    add(p, "leftUpperLeg", -0.02 * k, 0.08 * k, -0.02 * k);
+    add(p, "rightUpperLeg", -0.02 * k, -0.08 * k, 0.02 * k);
+    add(p, "leftLowerLeg", 0.05 * k, 0, 0);
+    add(p, "rightLowerLeg", 0.05 * k, 0, 0);
+    add(p, "leftFoot", -0.03 * k, 0, 0);
+    add(p, "rightFoot", -0.03 * k, 0, 0);
+  }
+  p.headTrack = 0.1;
+  p.gaze = k;
+  p.gazeSide = 0.7 * away;
+  p.gazeDown = 0.6;
+}
+
+function stare(p: PoseTarget, m: Motion, look: Look, k: number): void {
+  // Devoted: hands clasped under her chin, head tilted, leaning in, eyes on
+  // what she looks at (or the viewer).
+  const t = m.gestureTime;
+  const dir = toward(m, look);
+  const drift = Math.sin((t * TAU) / 5.2) * k;
+  for (const side of SIDES) reachArm(p, side, "upperChest", 0.012, 0.035, 0.1, 0.5, -1, -0.15, -0.2);
+  p.curl.fill(0.55);
+  if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "leftShoulder", 0, 0, 0.04 * k);
+  add(p, "rightShoulder", 0, 0, -0.04 * k);
+  add(p, "spine", 0.07 * k, 0, -0.04 * dir * k);
+  add(p, "chest", 0.03 * k, 0, -0.02 * dir * k);
+  add(p, "neck", 0, 0, -0.05 * dir * k);
+  add(p, "head", 0.02 * k, 0, (-0.14 * dir + 0.02 * drift) * k);
+  p.headTrack = 0.9;
+}
+
+function pout(p: PoseTarget, m: Motion, look: Look, P: Proportions, k: number): void {
+  // Arms stiff at her sides, fists clenched, a little stomp once a loop,
+  // her face turned away from what she looks at.
+  const t = m.gestureTime;
+  const away = -toward(m, look);
+  const c = t % POUT_LOOP;
+  const lift = between(c, 0.2, 0.38) * (1 - between(c, 0.4, 0.48));
+  const jolt = accent(c, 0.5, 0.07);
+  const foot: 0 | 1 = away > 0 ? 1 : 0;
+  if (m.base === "stand") {
+    aimArms(p, 0.24, -0.96, -0.12, 0.2, -0.97, -0.14, 0.3);
+    step2(foot, 0, 0.01, 0.06 * lift, 0.1 * lift);
+    step2(foot === 0 ? 1 : 0, 0, 0, 0, 0);
+    footwork(p, P, k, -0.008 * sign(foot) * lift, -0.004 - 0.01 * jolt, 0, 0, -0.02 * sign(foot) * lift);
+  } else {
+    // Fists pressed down on the ledge or the floor beside her.
+    for (const side of SIDES) reachArm(p, side, "hips", 0.15, m.base === "sit" ? -0.05 : -0.07, 0.03, 0.5, 0.2, -1, -0.2);
+    if (m.base === "sit") {
+      add(p, "leftLowerLeg", -0.5 * lift, 0, 0);
+      add(p, "rightLowerLeg", -0.5 * lift, 0, 0);
+    } else openUp(p, m, k, 0.5);
+  }
+  p.curl.fill(1);
+  add(p, "leftShoulder", 0, 0, (0.06 + 0.03 * jolt) * k);
+  add(p, "rightShoulder", 0, 0, (-0.06 - 0.03 * jolt) * k);
+  add(p, "spine", 0.02 * jolt, 0, 0);
+  add(p, "neck", 0, 0.1 * away * k, 0);
+  add(p, "head", (-0.06 + 0.06 * jolt) * k, 0.3 * away * k, 0.05 * away * k);
+  p.headTrack = 0.05;
+  p.gaze = k;
+  p.gazeSide = 0.8 * away;
+  p.gazeDown = 0.15;
+}
+
+function pester(p: PoseTarget, m: Motion, k: number): void {
+  // "Hey! Hey!": both arms waving overhead from side to side, bouncing;
+  // seated, both hands waving up by her head.
+  const t = m.gestureTime;
+  const w = Math.sin((t * TAU) / PESTER_SWAY) * k;
+  const seated = m.base !== "stand";
+  for (const side of SIDES) {
+    const s = w * sign(side);
+    if (seated) aimArm(p, side, 0.62 + 0.08 * s, 0.3, 0.45, 0.12 + 0.4 * s, 0.95, 0.2, -0.2);
+    else aimArm(p, side, 0.4 + 0.12 * s, 0.88, 0.22, 0.12 + 0.4 * s, 0.97, 0.12, -0.2);
+    p.curl[side] = 0.06;
+    p.spread[side] = 0.4;
+    wrist(p, side, 0, 0, 0.2 * s);
+  }
+  if (m.base === "floorSit") openUp(p, m, k);
+  add(p, "spine", 0, 0, -0.04 * w);
+  add(p, "head", -0.04 * k, 0, 0.07 * w);
+  if (m.base === "stand") {
+    const up = (0.5 - 0.5 * Math.cos((t * TAU * 2) / PESTER_SWAY)) * k;
+    tiptoe(p, 0.7 * up);
+    dip(p, 0.1 * (1 - up) * k);
+  }
+  p.headTrack = 0.6;
+}
+
+function tapFoot(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
+  // Impatient, eyes on what she looks at: arms folded, one foot tapping
+  // fast; seated, her fingers drumming on her knee.
+  const t = m.gestureTime;
+  const side = handFor(m);
+  if (m.base === "stand") {
+    foldArms(p, side);
+    const free: 0 | 1 = side === 0 ? 1 : 0;
+    weightOn(p, P, side, k, 0);
+    // The free foot forward, its toes tapping, the heel down.
+    const tap = Math.max(0, Math.sin(t * TAU * 3)) ** 0.7;
+    step2(free, -0.006 * sign(side), 0.035, 0.004, -0.35 * tap);
+    plant(p, P, free, STEP[free * 4] * k, STEP[free * 4 + 1] * k, STEP[free * 4 + 2] * k, STEP[free * 4 + 3] * k);
+  } else {
+    // Drumming on the near knee: the little finger first, rolling to the index.
+    reachArm(p, side, "leftUpperLeg", 0.004, -0.92 * P.thigh, 0.05, 0.9, -0.1, -0.5, 1.3);
+    const d = p.digits;
+    for (let f = 1; f <= 4; f++) {
+      const lift = Math.max(0, Math.sin(t * TAU * 2.2 + (f - 4) * 0.9)) ** 3;
+      d[side * 5 + f] = 0.2 + 0.55 * lift * k;
+    }
+    d[side * 5] = 0.3;
+    if (m.base === "floorSit") openUp(p, m, k, 0.4);
+  }
+  add(p, "head", 0.02 * k, 0, 0.05 * Math.sin((t * TAU) / 2.6) * k);
+  p.headTrack = 0.85;
+}
+
+function persona(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
+  const k = smooth(m.gestureTime / 0.6);
+  p.soft = true;
+  // Made for standing and sitting; elsewhere nothing that fights the pose.
+  if (m.base !== "stand" && m.base !== "sit" && m.base !== "floorSit") return;
+  switch (m.gesture) {
+    case "wink":
+      winkPoint(p, m, k);
+      break;
+    case "blowKiss":
+      blowKiss(p, m, look, P, k);
+      break;
+    case "hairTwirl":
+      hairTwirl(p, m, P, k);
+      break;
+    case "armsCrossed":
+      armsCrossed(p, m, look, P, k);
+      break;
+    case "handsOnHips":
+      handsOnHips(p, m, P, k);
+      break;
+    case "flex":
+      flex(p, m, P, k);
+      break;
+    case "fidget":
+      fidget(p, m, look, k);
+      break;
+    case "stare":
+      stare(p, m, look, k);
+      break;
+    case "pout":
+      pout(p, m, look, P, k);
+      break;
+    case "pester":
+      pester(p, m, k);
+      break;
+    case "tapFoot":
+      tapFoot(p, m, P, k);
+      break;
+    default:
+      break;
+  }
+}
+
+/** Faces for the personality gestures, on top of the mood's. */
+function personaFace(p: PoseTarget, m: Motion, look: Look): void {
+  const e = p.face;
+  const t = m.gestureTime;
+  const k = smooth(t / 0.6);
+  // The eye away from the hand winks, so the hand never hides it.
+  const winkEye = handFor(m) === 0 ? F.blinkRight : F.blinkLeft;
+  switch (m.gesture) {
+    case "wink": {
+      const c = t % WINK_LOOP;
+      const on = between(c, 0.3, 0.42) * (1 - between(c, 1.5, 1.65));
+      e[winkEye] = on * k;
+      // Smiles close the eyes on many models: only a little, so the open eye
+      // stays open and the wink reads.
+      e[F.happy] = Math.max(e[F.happy], (0.3 + 0.2 * (1 - on)) * k);
+      e[F.ih] = Math.max(e[F.ih], 0.2 * on * k);
+      break;
+    }
+    case "blowKiss": {
+      const c = t % BLOW_KISS_LOOP;
+      const kiss = between(c, 0.35, 0.55) * (1 - between(c, 1.0, 1.2));
+      const wink = between(c, 1.2, 1.32) * (1 - between(c, 1.85, 2.0));
+      e[lookHand(m, look) === 0 ? F.blinkRight : F.blinkLeft] = wink * k;
+      e[F.ou] = Math.max(e[F.ou], 0.55 * kiss * k);
+      e[F.blink] = Math.max(e[F.blink], 0.75 * kiss * k);
+      e[F.happy] = Math.max(e[F.happy], (0.6 * (1 - kiss) * (1 - wink) + 0.3 * wink) * k);
+      e[F.blush] = Math.max(e[F.blush], 0.35 * k);
+      break;
+    }
+    case "hairTwirl":
+      e[F.relaxed] = Math.max(e[F.relaxed], 0.35 * k);
+      e[F.happy] = Math.max(e[F.happy], 0.15 * k);
+      e[F.blush] = Math.max(e[F.blush], 0.3 * k);
+      break;
+    case "armsCrossed":
+      e[F.angry] = Math.max(e[F.angry], 0.4 * k);
+      e[F.happy] = Math.min(e[F.happy], 0.2);
+      e[F.blink] = Math.max(e[F.blink], 0.2 * k);
+      break;
+    case "handsOnHips":
+      e[F.happy] = Math.max(e[F.happy], 0.3 * k);
+      e[F.ih] = Math.max(e[F.ih], 0.25 * k);
+      break;
+    case "flex":
+      e[F.happy] = Math.max(e[F.happy], 0.85 * k);
+      e[F.aa] = Math.max(e[F.aa], 0.2 * k);
+      break;
+    case "fidget":
+      e[F.sad] = Math.max(e[F.sad], 0.25 * k);
+      e[F.blush] = Math.max(e[F.blush], 0.75 * k);
+      e[F.happy] = Math.min(e[F.happy], 0.3);
+      break;
+    case "stare": {
+      // Slow blinks: the lids close slowly, rest, and open slowly.
+      const c = t % 4.4;
+      const close = between(c, 2.6, 2.95) * (1 - between(c, 3.15, 3.55));
+      e[F.blink] = Math.max(e[F.blink], close * k);
+      // Eyes wide open on her: smiles narrow them on some models.
+      e[F.relaxed] = Math.max(e[F.relaxed], 0.1 * k);
+      e[F.happy] = Math.max(e[F.happy], 0.12 * k);
+      e[F.blush] = Math.max(e[F.blush], 0.4 * k);
+      break;
+    }
+    case "pout":
+      e[F.angry] = Math.max(e[F.angry], 0.85 * k);
+      e[F.happy] = Math.min(e[F.happy], 0.1);
+      e[F.blush] = Math.max(e[F.blush], 0.5 * k);
+      e[F.ou] = Math.max(e[F.ou], 0.2 * k);
+      break;
+    case "pester": {
+      const hey = Math.abs(Math.sin((t * TAU) / PESTER_SWAY)) ** 6;
+      e[F.happy] = Math.max(e[F.happy], 0.45 * k);
+      e[F.aa] = Math.max(e[F.aa], 0.6 * hey * k);
+      break;
+    }
+    case "tapFoot":
+      e[F.angry] = Math.max(e[F.angry], 0.3 * k);
+      e[F.happy] = Math.min(e[F.happy], 0.1);
+      break;
+    default:
+      break;
+  }
+}
+
+// ------------------------------------------------------------------ meals
+
+/** Meals (0.1.62), standing behind the table: eating and sipping ease in softly; clinking and feeding keep their times. */
+const MEAL: ReadonlySet<Gesture> = new Set<Gesture>(["eat", "sip", "cheers", "feedBite", "takeBite"]);
+/** Seconds per bite (the meal layer shows a bite on her fork for the first half of each) and per sip. */
+const BITE_LOOP = 2.4;
+const SIP_LOOP = 3;
+/**
+ * Her wrists at rest, in heights above the floor: just above the table
+ * top's far edge, as the table is drawn in front of her.
+ */
+const TABLE_WRISTS = MEAL_TABLE_TOP + 0.125;
+/** Her right hand holds what she eats or drinks with (the meal layer draws it there); the left is free. */
+const ITEM: 0 | 1 = 1;
+const FREE: 0 | 1 = 0;
+
+/** reachArm in her own frame (x toward her left), for either hand. */
+function reachBody(
+  p: PoseTarget, side: 0 | 1, landmark: BoneName,
+  x: number, y: number, z: number, px: number, py: number, pz: number, twist = 0, axes: BoneName | null = null,
+): void {
+  const s = sign(side);
+  reachArm(p, side, landmark, s * x, y, z, s * px, py, pz, twist, axes);
+}
+
+/**
+ * A reaching hand turned so what it holds points along (ux, uy, uz), its
+ * fingers about along (fx, fy, fz), in body space (x her left); `w` of the
+ * way from the wrist's own rotation.
+ */
+function holdAlong(p: PoseTarget, side: 0 | 1, ux: number, uy: number, uz: number, fx: number, fy: number, fz: number, w = 1): void {
+  const a = p.arms[side];
+  a.hold = w;
+  put(a.holdDir, ux, uy, uz);
+  put(a.holdFingers, fx, fy, fz);
+}
+
+/** After reachBody: the wrist goes `blend` of the way to a second point, near another body part (her own frame). */
+function reachAlso(p: PoseTarget, side: 0 | 1, landmark: BoneName, x: number, y: number, z: number, blend: number, axes: BoneName | null = null): void {
+  const a = p.arms[side];
+  a.landmark2 = side === 0 ? landmark : MIRROR[landmark];
+  a.axes2 = axes && (side === 0 ? axes : MIRROR[axes]);
+  a.offset2[0] = x;
+  a.offset2[1] = y;
+  a.offset2[2] = z;
+  a.blend = blend;
+}
+
+/** Scratch: what she looks at, from her head bone, in heights: [screen right, up]. */
+const SEEN = new Float64Array(2);
+
+/** Where what she looks at is (the inverse of the body's look measure). */
+function seen(look: Look): void {
+  const dx = look.side * 0.6;
+  SEEN[0] = dx;
+  SEEN[1] = Math.tan(clamp(look.height, -1.4, 1.4)) * (Math.abs(dx) + 0.006) - 0.12;
+}
+
+/** Which way her friend is on screen: 1 right, -1 left. */
+function friendSide(m: Motion, look: Look): number {
+  return m.facing > 0.05 ? 1 : m.facing < -0.05 ? -1 : m.look ? (look.side >= 0 ? 1 : -1) : coin(m);
+}
+
+/** Standing at the table, leaning a little over it: her free hand (0), the other (1) or both (2) on it. */
+function atTable(p: PoseTarget, m: Motion, P: Proportions, k: number, hands: 0 | 1 | 2): void {
+  add(p, "spine", 0.05 * k, 0, 0);
+  add(p, "chest", 0.02 * k, 0, 0);
+  const y = TABLE_WRISTS - hipsHeight(P);
+  if (hands !== 1) {
+    // Her free hand on the table by her plate, relaxed.
+    reachBody(p, FREE, "hips", 0.085, y, 0.135, 1, -0.4, -0.6, 0.7);
+    wrist(p, FREE, 0, 0, -0.25);
+    p.curl[FREE] = 0.4;
+  }
+  if (hands !== 0) {
+    // In her other hand a cup standing up, or what she eats with pointing in
+    // at her plate; with nothing in it, relaxed like the first.
+    reachBody(p, ITEM, "hips", -0.08, y, 0.13, -1, -0.4, -0.6, 0.2);
+    if (!m.item) {
+      reachBody(p, ITEM, "hips", -0.085, y, 0.135, -1, -0.4, -0.6, 0.7);
+      wrist(p, ITEM, 0, 0, -0.25);
+      p.curl[ITEM] = 0.4;
+    } else if (cupIn(m)) {
+      holdAlong(p, ITEM, 0, 1, 0.1, 0.2, 0, 1);
+      holdCup(p, ITEM);
+    } else {
+      holdAlong(p, ITEM, 0.8, -0.45, 0.4, 0, -0.3, 1);
+      holdUtensil(p, ITEM);
+    }
+  }
+}
+
+/** Whether she holds a cup (else what she eats with, or nothing). */
+function cupIn(m: Motion): boolean {
+  return m.item === "cup" || m.item === "mug" || m.item === "teacup";
+}
+
+/** Fingers round a fork, spoon or chopsticks. */
+function holdUtensil(p: PoseTarget, side: 0 | 1): void {
+  fingers(p, side, 0.55, 0.55, 0.75, 0.85, 0.9);
+}
+
+/** Fingers through a cup's handle, the thumb on top. */
+function holdCup(p: PoseTarget, side: 0 | 1): void {
+  fingers(p, side, 0.35, 0.7, 0.8, 0.85, 0.9);
+}
+
+/** Scratch: a held thing's direction while it moves between two (body space). */
+const DIR = new Float64Array(3);
+
+function mixDir(ax: number, ay: number, az: number, bx: number, by: number, bz: number, k: number): void {
+  DIR[0] = mix(ax, bx, k);
+  DIR[1] = mix(ay, by, k);
+  DIR[2] = mix(az, bz, k);
+}
+
+// Where the right hand's wrist goes, from the head bone along her chest
+// (heights, x her left): with a fork up into her mouth, and holding a cup's
+// handle with the rim at her lips (one hand, or the other under the cup).
+const BITE_AT = [-0.081, -0.088, 0.075] as const;
+const SIP_ONE = [-0.05, -0.028, 0.085] as const;
+const SIP_TWO = [-0.082, -0.016, 0.085] as const;
+
+/**
+ * reachAlso to one of those, turned with her (`facing`) so the screen sees
+ * the same: the hand is in front of her face, and turning (her body, and her
+ * head a little more) swings it across.
+ */
+function toMouth(p: PoseTarget, m: Motion, at: readonly [number, number, number], blend: number): void {
+  const f = m.facing;
+  reachAlso(p, ITEM, "head", (at[0] - (at[2] - 0.01) * Math.sin(f)) / Math.cos(f), at[1], at[2], blend, "upperChest");
+}
+
+function eat(p: PoseTarget, m: Motion, P: Proportions, k: number): void {
+  // A bite from her plate up to her mouth (with it there by 0.85 s, taken by
+  // BITE_LOOP / 2), the fork back down, chewing; the next bite picked up.
+  const t = m.gestureTime;
+  const c = t % BITE_LOOP;
+  const up = between(c, 0.2, 0.8) * (1 - between(c, 1.22, 1.7)) * k;
+  const scoop = arc(c, 1.85, 2.3);
+  atTable(p, m, P, k, 2);
+  const y = TABLE_WRISTS - hipsHeight(P);
+  reachBody(p, ITEM, "hips", -0.075 + 0.01 * scoop, y - 0.012 * scoop, 0.14, -1, -0.4, -0.6, 0.2);
+  // At her mouth the fork points up and in to it from below.
+  toMouth(p, m, BITE_AT, up);
+  mixDir(0.8, -0.45 - 0.2 * scoop, 0.4, 0.5, 0.75, -0.45, up);
+  holdAlong(p, ITEM, DIR[0], DIR[1], DIR[2], 0, -0.3, 1);
+  holdUtensil(p, ITEM);
+  // Leaning in to meet it, then a happy little wiggle while she chews.
+  const chew = between(c, 1.2, 1.5) * (1 - between(c, 2.1, 2.4));
+  add(p, "neck", 0.05 * up, 0, 0);
+  add(p, "head", 0.04 * up - 0.03 * chew, 0, 0.05 * chew * Math.sin(t * 5.5));
+  dip(p, 0.04 * accent(c, 1.25, 0.12));
+  p.headTrack = mix(0.5, 0.05, up);
+}
+
+function sip(p: PoseTarget, m: Motion, k: number): void {
+  // The cup in both hands by her chest; every SIP_LOOP seconds up to her
+  // lips, tipped for a sip, and down again with a content sigh.
+  const t = m.gestureTime;
+  const c = t % SIP_LOOP;
+  const up = between(c, 0.8, 1.3) * (1 - between(c, 1.95, 2.45));
+  const tip = between(c, 1.3, 1.55) * (1 - between(c, 1.75, 1.95));
+  const sigh = bump(t, SIP_LOOP, 2.7, 0.25) * k;
+  add(p, "spine", 0.03 * k, 0, 0);
+  // Her right hand by the handle, the left under the cup's other side.
+  reachBody(p, ITEM, "upperChest", -0.065, -0.028, 0.13, -1, -0.5, -0.3, -0.6);
+  toMouth(p, m, SIP_TWO, up);
+  // Tipped toward her lips: its top leans her way, its far side up.
+  mixDir(0, 1, 0.1, -0.45, 0.85, -0.25, tip);
+  holdAlong(p, ITEM, DIR[0], DIR[1], DIR[2], 0.2, 0, 1);
+  holdCup(p, ITEM);
+  reachBody(p, FREE, "upperChest", -0.011, -0.073, 0.125, 1, -0.5, -0.3, -0.6);
+  reachAlso(p, FREE, "head", 0.014, -0.076, 0.08, up, "upperChest");
+  wrist(p, FREE, 0, -0.2, 0.2);
+  p.curl[FREE] = 0.3;
+  // Chin up for the sip; shoulders down as she sighs.
+  add(p, "neck", -0.04 * tip, 0, 0);
+  add(p, "head", 0.06 * up * (1 - tip) - 0.08 * tip, 0, 0.04 * sigh);
+  add(p, "leftShoulder", 0, 0, -0.04 * sigh);
+  add(p, "rightShoulder", 0, 0, 0.04 * sigh);
+  p.headTrack = 0.4 * (1 - up);
+}
+
+function cheers(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
+  // Her cup up toward her friend's, a clink at CHEERS_CLINK, then a sip; the
+  // cup back by her chest by 2.2 s.
+  const t = m.gestureTime;
+  const A = CHEERS_CLINK;
+  const dir = friendSide(m, look);
+  const raise = between(t, 0.1, A - 0.2) * (1 - between(t, A + 0.2, A + 0.5));
+  const clink = accent(t, A - 0.04, 0.07);
+  const drink = between(t, A + 0.2, A + 0.55) * (1 - between(t, 1.75, 2.15));
+  const tip = between(t, A + 0.55, A + 0.75) * (1 - between(t, 1.6, 1.8));
+  atTable(p, m, P, 1, 0);
+  // Halfway to her friend (from where she looks), at her chin; the cup's
+  // body toward her, or its handle.
+  if (m.look) seen(look);
+  const half = m.look ? clamp(Math.abs(SEEN[0]) / 2, 0.12, 0.24) : 0.16;
+  beside(m.facing, half - (dir > 0 ? 0.14 : 0.07) + 0.012 * clink, 0.05);
+  const ready = 1 - raise;
+  reachBody(
+    p, ITEM, "upperChest",
+    mix(-0.065, dir * BESIDE[0], raise), mix(-0.028, 0.06 + 0.01 * clink, raise), mix(0.13, 0.1 + BESIDE[1], raise),
+    -1, -0.5, -0.3, -0.6,
+  );
+  toMouth(p, m, SIP_ONE, drink);
+  // Upright, leaning in a little to clink; tipped for the sip.
+  mixDir(0.15 * dir * raise, 1, 0.1, -0.45, 0.85, -0.25, tip);
+  holdAlong(p, ITEM, DIR[0], DIR[1], DIR[2], 0.2, 0, 1);
+  holdCup(p, ITEM);
+  add(p, "spine", 0.03 * raise, 0.06 * dir * raise, -0.04 * dir * raise);
+  add(p, "neck", -0.04 * tip, 0, 0);
+  add(p, "head", -0.08 * tip, 0, -0.06 * dir * raise);
+  dip(p, 0.05 * accent(t, A + 0.12, 0.1));
+  p.headTrack = 0.6 * (1 - drink) * ready + 0.6 * raise;
+}
+
+function feedBite(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
+  // A bite on her fork held out to her friend's mouth ("aaah~"), until it is
+  // taken at FEED_AT; the fork back and a giggle; done by 2.4 s.
+  const t = m.gestureTime;
+  const T = FEED_AT;
+  const dir = friendSide(m, look);
+  const offer = between(t, 0.15, 0.75) * (1 - between(t, T + 0.15, T + 0.7));
+  const taken = accent(t, T + 0.05, 0.08);
+  const giggle = between(t, T + 0.2, T + 0.5) * (1 - between(t, 2.0, 2.4));
+  atTable(p, m, P, 1, 2);
+  // The bite at what she looks at (her friend's mouth): the fork level and
+  // pointing at it, her wrist back along it; as far as she can reach.
+  if (m.look) seen(look);
+  const across = m.look ? clamp(Math.abs(SEEN[0]) - 0.13, 0.06, 0.24) : 0.14;
+  const rise = m.look ? clamp(SEEN[1] + 0.035, -0.35, 0.07) : -0.03;
+  beside(m.facing, across - 0.01 * taken, 0.06);
+  const x = dir * BESIDE[0];
+  const z = BESIDE[1];
+  // Her elbow down, so the arm comes up from below instead of across her face.
+  reachBody(p, ITEM, "hips", -0.08, TABLE_WRISTS - hipsHeight(P), 0.13, mix(-1, -0.3, offer), -1, mix(-0.6, -0.1, offer), 0.2);
+  reachAlso(p, ITEM, "head", x, rise, 0.04 + z, offer, "upperChest");
+  beside(m.facing, 1, 0);
+  mixDir(0.8, -0.45, 0.4, dir * BESIDE[0], 0.25, BESIDE[1], offer);
+  holdAlong(p, ITEM, DIR[0], DIR[1], DIR[2], 0, -0.3, 1);
+  holdUtensil(p, ITEM);
+  // Her other hand cupped under it.
+  reachBody(p, FREE, "head", x - dir * 0.01, rise - 0.075, 0.03 + z, 0.4, -1, -0.4, -0.9, "upperChest");
+  reachAlso(p, FREE, "hips", 0.085, TABLE_WRISTS - hipsHeight(P), 0.135, 1 - offer);
+  p.curl[FREE] = 0.3;
+  if (m.base === "stand") leanOver(p, P, m.facing, dir, 0, 0.015 * offer, 0.06 * offer, 0);
+  add(p, "head", 0.03 * offer, 0, -0.06 * dir * offer + 0.05 * giggle * Math.sin(t * 9));
+  add(p, "leftShoulder", 0, 0, 0.04 * giggle);
+  add(p, "rightShoulder", 0, 0, -0.04 * giggle);
+  p.headTrack = 0.7;
+}
+
+function takeBite(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
+  // Leaning in to her friend's fork, mouth open, the bite taken at FEED_AT;
+  // back with a hand to her cheek, chewing happily; done by 2.4 s.
+  const t = m.gestureTime;
+  const T = FEED_AT;
+  const dir = friendSide(m, look);
+  const lean = between(t, 0.1, 0.85) * (1 - between(t, T + 0.1, T + 0.6));
+  const bite = accent(t, T + 0.04, 0.07);
+  const cheek = between(t, T + 0.15, T + 0.45) * (1 - between(t, 1.95, 2.35));
+  atTable(p, m, P, 1, 2);
+  if (m.base === "stand") leanOver(p, P, m.facing, dir, 0, 0.03 * lean, 0.2 * lean, 0);
+  add(p, "neck", 0.06 * lean, 0.05 * dir * lean, -0.08 * dir * lean);
+  add(p, "head", 0.05 * lean - 0.04 * bite, 0.06 * dir * lean, -0.06 * dir * lean + 0.06 * dir * cheek);
+  // Mmm: her free hand to her cheek.
+  reachAlso(p, FREE, "head", 0.075, -0.035, 0.035, cheek);
+  if (cheek > 0) p.curl[FREE] = mix(0.4, 0.3, cheek);
+  p.headTrack = 0.3 * (1 - lean) * (1 - cheek);
+}
+
+function meal(p: PoseTarget, m: Motion, look: Look, P: Proportions): void {
+  const k = smooth(m.gestureTime / 0.6);
+  // Over in a moment with her friend; on her own, eased in.
+  p.soft = m.gesture === "eat" || m.gesture === "sip";
+  if (m.base !== "stand") return;
+  switch (m.gesture) {
+    case "eat":
+      eat(p, m, P, k);
+      break;
+    case "sip":
+      sip(p, m, k);
+      break;
+    case "cheers":
+      cheers(p, m, look, P);
+      break;
+    case "feedBite":
+      feedBite(p, m, look, P);
+      break;
+    case "takeBite":
+      takeBite(p, m, look, P);
+      break;
+    default:
+      break;
+  }
+}
+
+/** Faces at a meal, on top of the mood's. */
+function mealFace(p: PoseTarget, m: Motion): void {
+  const e = p.face;
+  const t = m.gestureTime;
+  const k = smooth(t / 0.4);
+  const chew = (from: number, to: number, c: number) =>
+    between(c, from, from + 0.1) * (1 - between(c, to - 0.15, to)) * (0.5 + 0.5 * Math.sin(t * TAU * 2.6));
+  switch (m.gesture) {
+    case "eat": {
+      const c = t % BITE_LOOP;
+      // Open for the bite, shut on it, chewing; now and then eyes closed in delight.
+      const open = between(c, 0.55, 0.85) * (1 - between(c, 1.05, 1.2));
+      const yum = Math.floor(t / BITE_LOOP) % 2 === 1 ? between(c, 1.3, 1.5) * (1 - between(c, 2.0, 2.25)) : 0;
+      e[F.aa] = Math.max(e[F.aa], 0.55 * open * k, 0.3 * chew(1.2, 2.2, c));
+      e[F.happy] = Math.max(e[F.happy], (0.35 * (1 - open) + 0.65 * yum) * k);
+      e[F.blink] = Math.max(e[F.blink], 0.35 * yum);
+      e[F.blush] = Math.max(e[F.blush], 0.25 * yum);
+      break;
+    }
+    case "sip": {
+      const c = t % SIP_LOOP;
+      const tip = between(c, 1.25, 1.5) * (1 - between(c, 1.8, 2.0));
+      const sigh = bump(t, SIP_LOOP, 2.7, 0.3);
+      e[F.blink] = Math.max(e[F.blink], 0.85 * tip, 0.6 * sigh);
+      e[F.relaxed] = Math.max(e[F.relaxed], (0.3 + 0.4 * sigh) * k);
+      e[F.ou] = Math.max(e[F.ou], 0.3 * tip, 0.2 * sigh);
+      e[F.happy] = Math.min(e[F.happy], 1 - tip);
+      break;
+    }
+    case "cheers": {
+      const A = CHEERS_CLINK;
+      const shout = between(t, A - 0.3, A - 0.1) * (1 - between(t, A + 0.15, A + 0.35));
+      const tip = between(t, A + 0.5, A + 0.7) * (1 - between(t, 1.6, 1.8));
+      e[F.happy] = Math.max(e[F.happy], 0.7 * k * (1 - tip));
+      e[F.aa] = Math.max(e[F.aa], 0.5 * shout);
+      e[F.blink] = Math.max(e[F.blink], 0.8 * tip);
+      break;
+    }
+    case "feedBite": {
+      const T = FEED_AT;
+      const say = between(t, 0.4, 0.6) * (1 - between(t, T - 0.1, T + 0.05));
+      const giggle = between(t, T + 0.15, T + 0.4) * (1 - between(t, 2.0, 2.4));
+      e[F.aa] = Math.max(e[F.aa], 0.5 * say);
+      e[F.happy] = Math.max(e[F.happy], (0.5 + 0.45 * giggle) * k);
+      break;
+    }
+    case "takeBite": {
+      const T = FEED_AT;
+      const open = between(t, 0.55, 0.85) * (1 - between(t, T, T + 0.08));
+      const yum = between(t, T + 0.15, T + 0.4) * (1 - between(t, 2.05, 2.4));
+      e[F.aa] = Math.max(e[F.aa], 0.6 * open, 0.3 * yum * chew(T + 0.1, 2.3, t));
+      e[F.blink] = Math.max(e[F.blink], 0.5 * open);
+      e[F.happy] = Math.max(e[F.happy], (0.3 * (1 - open) + 0.7 * yum) * k);
+      e[F.blush] = Math.max(e[F.blush], 0.4 * yum);
       break;
     }
     default:
@@ -2303,6 +3168,8 @@ export function targetPose(
   gesture(p, m, look, P);
   mood(p, m);
   if (p.soft) idleFace(p, m);
+  if (PERSONA.has(m.gesture)) personaFace(p, m, look);
+  if (MEAL.has(m.gesture)) mealFace(p, m);
   if (MOVES.has(m.gesture)) moveFace(p, m);
   p.yaw = m.facing;
   // Knees up is seen from the side, never straight on.

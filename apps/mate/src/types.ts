@@ -74,8 +74,100 @@ export type Gesture =
   | "petCat" // a woman with the cat, PET_GAP from the cat's centre, facing it: knees bent low (her own crouch, not
   //          Motion.crouch), one hand gently stroking down the cat's head and back toward `look` (the cat's
   //          head), a stroke every ~1.1 s, the other hand on her knee, soft smile; loops
-  | "purr"; // the cat being petted: eyes closed happily, leaning into the hand (toward `look`), slow tail curl,
-//          a little knead of the front paws; the brain adds hearts; loops
+  | "purr" // the cat being petted: eyes closed happily, leaning into the hand (toward `look`), slow tail curl,
+  //          a little knead of the front paws; the brain adds hearts; loops
+  // Personality gestures for the women (0.1.62, see personality.ts). Like the
+  // idle ones: read well on "stand", "sit" and "floorSit" (an upper-body
+  // version seated), soft start, loop for as long as the brain keeps them on,
+  // no hard end. Wholesome: nothing that shows off the body.
+  | "wink" // a playful wink (one eye closed, VRM blinkLeft/blinkRight) with a small point or peace sign toward the viewer, head tilt
+  | "blowKiss" // fingertips to her lips, then a light toss of the hand toward `look` (or the viewer) with a wink; every ~2.2 s
+  | "hairTwirl" // one finger twirling a lock of hair by her cheek, head tilted, small sway, eyes half-lidded or shy
+  | "armsCrossed" // arms folded, chin up, head turned a little away from `look` ("hmph"), weight on one leg; seated: arms folded
+  | "handsOnHips" // confident: fists on hips, chest up, a firm nod now and then, small grin
+  | "flex" // one arm up flexing, the other hand patting the biceps, big grin; alternates arms every few seconds
+  | "fidget" // shy: index fingertips poking together in front of the chest, shoulders in, eyes down and away, small sway
+  | "stare" // devoted: hands clasped under her chin, head tilted, a soft smile and a steady gaze at `look`, leaning in; slow blinks
+  | "pout" // puffed-cheek pout (mood "angry"): arms stiff at her sides with fists, a small stomp, looking away from `look`
+  | "pester" // wanting attention: both arms waving overhead, a little bounce, "hey! hey!"; seated: waving both hands
+  | "tapFoot" // impatient: arms crossed, one foot tapping fast, eyes on `look`; seated: fingers drumming on her knee
+  // Cat habits for Kuro (0.1.62): a sweet, playful, ordinary cat. On her
+  // "stand" (sitting cat) and "floorSit" (lying); soft start; loop.
+  | "groom" // licks a front paw and washes her face and ear with it, eyes half closed
+  | "knead" // making biscuits: front paws pressing in turn, eyes squinting happily, tail curled
+  | "pounce" // crouches, wiggles her rear and tail tip, then a short pounce toward `look` (the pointer); every ~2.5 s
+  | "bat" // sits up and bats a front paw at `look` a few quick times, ears forward
+  | "slowBlink" // the cat's "I love you": eyes close slowly, stay shut a moment, open slowly, toward the viewer
+  | "rollOver" // rolls onto her back, paws up, belly showing, a happy wiggle; rolls back over at the end of the loop
+  | "loaf" // paws tucked under, a content loaf, eyes half closed, tail wrapped around
+  | "catStretch" // a big stretch: front paws reaching forward, rear up, then a little yawn
+  | "tailChase" // spins after her own tail once or twice, then sits, a bit dizzy
+  | "headBump" // a head bonk and cheek rub toward `look` (a woman's leg or the pointer), eyes closed, tail up
+  // Meals together (0.1.62, see MealTable). Women, on "stand" behind a table
+  // (her hands at its top's height): soft start, loop until the brain stops
+  // them unless a length is given. She holds `Motion.item` (drawn by the meal
+  // layer at `Body.hands()`).
+  | "eat" // a bite from her plate to her mouth every ~2.4 s with `item` (fork, spoon or chopsticks), happy chewing, eyes closing in delight now and then
+  | "sip" // the cup in both hands by her chest, a sip every ~3 s (cup to her lips, tilt, down), content sigh
+  | "cheers" // raises her cup toward `look` (the partner's cup) and clinks at CHEERS_CLINK s, then a sip; done by 2.2 s
+  | "feedBite" // offers a bite on her fork toward `look` (the partner's mouth), "aaah~", holds it there until FEED_AT, then back; done by 2.4 s
+  | "takeBite" // leans toward `look`, takes the offered bite at FEED_AT, happy chewing, a hand to her cheek; done by 2.4 s
+  // Kuro at a meal, on her "stand" (sitting) at the table's edge.
+  | "lap" // laps milk from her saucer: head down to it, little tongue flicks, looks up licking her lips now and then
+  | "nibble"; // nibbles a little fish treat held between her front paws, happy squint
+
+/** Meals (0.1.62): the menu's "Eat together" choices, in its order. */
+export const MEALS = ["cafe", "meal", "dessert"] as const;
+export type Meal = (typeof MEALS)[number];
+
+/**
+ * What she holds at a meal (drawn by the meal layer at `Body.hands()`); null
+ * nothing. A woman: a cup, mug or teacup, or what she eats with. Kuro:
+ * "treat", her little fish treat, held between her front paws while she
+ * nibbles (drawn at the midpoint of her paws; off her plate on the floor).
+ */
+export type HandItem = "cup" | "mug" | "teacup" | "fork" | "spoon" | "chopsticks" | "treat";
+
+/** The table top's height above its feet, as a share of `MealTable.scale` (a high café table: her hands rest on it standing). */
+export const MEAL_TABLE_TOP = 0.46;
+/** Two women at one table: their centres this share of `scale` apart. */
+export const MEAL_GAP = 0.44;
+/** The table's width for one woman, share of `scale` (two women: MEAL_GAP more). */
+export const MEAL_TABLE_WIDTH = 0.46;
+/** Kuro sits on the floor past the table's end, her centre this share of `scale` from the woman's (her saucer and treat on the floor in front of her). */
+export const MEAL_CAT_OFFSET = 0.43;
+
+/** Seconds into "cheers" when the cups clink. */
+export const CHEERS_CLINK = 0.9;
+/** Seconds into "feedBite"/"takeBite" when the bite is taken. */
+export const FEED_AT = 1.2;
+
+/**
+ * A table set for a meal (0.1.62). It stands on the floor (or a window's top
+ * edge) in front of whoever eats at it: one woman alone, two together, or a
+ * woman and Kuro. EVERY companion at it draws the whole table, in screen
+ * pixels clipped to her own window, after her own body: windows overlap, so
+ * wherever two windows show it, the upper one draws the same table again and
+ * it stays in front of everyone. Everything about it follows from these
+ * numbers and the shared clock, so all windows draw the same picture.
+ */
+export interface MealTable {
+  meal: Meal;
+  /** The table's centre, screen pixels. */
+  x: number;
+  /** The line its feet stand on (the floor or a window's top edge), screen pixels. */
+  ground: number;
+  /** The table top's width, screen pixels (its height follows from `scale`). */
+  width: number;
+  /** The diners' height on screen (the taller one's), screen pixels: sizes the table, dishes and cups. */
+  scale: number;
+  /** Who sits where along the table, left to right: a woman's place setting or Kuro's saucer. */
+  places: readonly ("vrm" | "cat")[];
+  /** Wall ms the meal starts (the session's start, or a solo meal's): food goes as Date.now() - start grows, the same in every window. */
+  start: number;
+  /** How long the meal lasts (seconds): the plates are empty and the cups drained by then. */
+  seconds: number;
+}
 
 /** The games companions play together (0.1.61), the menu's order. */
 export const GAMES = ["pattyCake", "rps", "dance", "highFive", "hug", "kiss", "pet", "chat"] as const;
@@ -149,6 +241,8 @@ export interface Motion {
   /** The gesture's variant: the hand for "rps" (RPS_ROCK, RPS_PAPER, RPS_SCISSORS), kept after the game so the hand fades out; the role for "embrace" and "cheekKiss"; ignored by other gestures. */
   variant: number;
   mood: Mood;
+  /** What she holds at a meal (0.1.62): drawn by the meal layer, never by the body. Optional, null nothing. */
+  item?: HandItem | null;
   /** Eyes closed regardless of mood (sleeping). */
   eyesClosed: boolean;
   /** Seconds since the app started, for idle motion. */
@@ -197,6 +291,12 @@ export interface Body {
   readonly grip: number;
   /** Height of the seat above the soles when sitting, as a share of her height. */
   readonly seat: number;
+  /**
+   * Optional (0.1.62, meals): her hands (a woman) or front paws (the cat) and
+   * her mouth, in window CSS pixels, from the last frame, with each hand's
+   * angle (radians, 0 pointing right, the way a held fork or cup leans).
+   */
+  hands?(): { left: Point; right: Point; leftAngle: number; rightAngle: number; mouth: Point } | null;
   /** The canvas or drawing the body renders into. */
   readonly element: HTMLElement;
   dispose(): void;

@@ -335,7 +335,7 @@ test("the same weather: the numbers rarely (2 h at chattiness 0, 40 min at 1), a
 
 test("weather lines show the user's unit and rounding, and fit the sky", () => {
   const ask = (weather, kind = "vrm") => {
-    const chatter = new Chatter(kind, kind === "cat" ? "Kuro" : "Plu", 0, seeded(21));
+    const chatter = new Chatter(kind, kind === "cat" ? "Kuro" : "Ashley", 0, seeded(21));
     for (let i = 0; i < 60; i++) {
       const remark = chatter.now(inputAt(10_000 + i * 3000, WEDNESDAY_9, { context: { app: null, weather, battery: null } }));
       if (remark.topic === "weather") return remark;
@@ -731,7 +731,7 @@ test("remark bubbles stay long enough to read; gestures and moods are set", () =
 });
 
 test("'Tell me something' answers at once, whatever the settings, with a fact or the weather", () => {
-  const chatter = new Chatter("vrm", "Cute Girl", 0, seeded(8));
+  const chatter = new Chatter("vrm", "Lizzy", 0, seeded(8));
   const weather = { temperature: 3, unit: "C", condition: "snow", day: true, high: 4, low: -2 };
   const topics = new Set();
   for (let i = 0; i < 40; i++) {
@@ -752,10 +752,10 @@ test("'Tell me something' answers at once, whatever the settings, with a fact or
 const SPEAKERS = {
   vv: [
     { kind: "vrm", name: "Chloe" },
-    { kind: "vrm", name: "Plu" },
+    { kind: "vrm", name: "Ashley" },
   ],
   vc: [
-    { kind: "vrm", name: "Cute Girl" },
+    { kind: "vrm", name: "Lizzy" },
     { kind: "cat", name: "Kuro" },
   ],
   cv: [
@@ -776,37 +776,64 @@ const CONTEXTS = [
   { app: null, battery: null, weather: { temperature: 14, unit: "C", condition: "clear", day: false, high: null, low: 9 } },
 ];
 
+/**
+ * Runs `fn` with the clock pinned at `at` (a bare `new Date()` and
+ * `Date.now()`), so chatScript's time-of-day chats don't follow the hour the
+ * tests happen to run at.
+ */
+function atClock(at, fn) {
+  const RealDate = Date;
+  const pinned = at.getTime();
+  globalThis.Date = class extends RealDate {
+    constructor(...args) {
+      if (args.length === 0) super(pinned);
+      else super(...args);
+    }
+    static now() {
+      return pinned;
+    }
+  };
+  try {
+    return fn();
+  } finally {
+    globalThis.Date = RealDate;
+  }
+}
+
 test("chats: 3 to 6 lines, alternating from the one who starts, real text, cat sounds for the cat", () => {
   const distinct = new Set();
   const named = { vv: 0, vc: 0, cv: 0, cc: 0 };
   const runs = { vv: 0, vc: 0, cv: 0, cc: 0 };
-  for (const [pair, [a, b]] of Object.entries(SPEAKERS)) {
-    for (let seed = 1; seed <= 120; seed++) {
-      const context = CONTEXTS[seed % CONTEXTS.length];
-      const wall = new Date(2026, 11, 16, seed % 24, 30);
-      const lines = seed % 2 ? chatScriptAt(a, b, context, seeded(seed), wall) : chatScript(a, b, context, seeded(seed));
-      runs[pair] += 1;
-      assert.ok(lines.length >= 3 && lines.length <= 6, `${pair}: ${lines.length} lines`);
-      lines.forEach((line, i) => {
-        assert.equal(line.who, i % 2, `${pair}: line ${i} by ${line.who}`);
-        assert.ok(line.text.trim().length > 0 && !line.text.includes("{"), `${pair}: "${line.text}"`);
-        assert.ok(line.seconds >= 2 && line.seconds <= 6.5, `${pair}: ${line.seconds} s for "${line.text}"`);
-        assert.ok(typeof line.gesture === "string" && line.gesture.length > 0 && typeof line.mood === "string");
-        const speaker = line.who === 0 ? a : b;
-        if (speaker.kind === "cat") {
-          assert.match(line.text, CAT_SOUND, `the cat says "${line.text}"`);
-          assert.ok(!line.text.includes(a.name === speaker.name ? b.name : a.name) || speaker.name === "Kuro", "the cat doesn't use names");
-        }
-        if (line.text.includes("°")) {
-          assert.ok(context?.weather, "a temperature only with the weather");
-          assert.match(line.text, new RegExp(`${Math.round(context.weather.temperature)}°${context.weather.unit}`));
-        }
-      });
-      const text = lines.map((l) => l.text).join(" / ");
-      if (lines.some((l) => (l.who === 0 ? a : b).kind === "vrm" && (l.text.includes(a.name) || l.text.includes(b.name)))) named[pair] += 1;
-      distinct.add(`${pair}: ${text}`);
+  // chatScript reads the clock: pinned to a Wednesday morning, the same chats whenever the tests run.
+  atClock(new Date(2026, 11, 16, 9, 30), () => {
+    for (const [pair, [a, b]] of Object.entries(SPEAKERS)) {
+      for (let seed = 1; seed <= 120; seed++) {
+        const context = CONTEXTS[seed % CONTEXTS.length];
+        const wall = new Date(2026, 11, 16, seed % 24, 30);
+        const lines = seed % 2 ? chatScriptAt(a, b, context, seeded(seed), wall) : chatScript(a, b, context, seeded(seed));
+        runs[pair] += 1;
+        assert.ok(lines.length >= 3 && lines.length <= 6, `${pair}: ${lines.length} lines`);
+        lines.forEach((line, i) => {
+          assert.equal(line.who, i % 2, `${pair}: line ${i} by ${line.who}`);
+          assert.ok(line.text.trim().length > 0 && !line.text.includes("{"), `${pair}: "${line.text}"`);
+          assert.ok(line.seconds >= 2 && line.seconds <= 6.5, `${pair}: ${line.seconds} s for "${line.text}"`);
+          assert.ok(typeof line.gesture === "string" && line.gesture.length > 0 && typeof line.mood === "string");
+          const speaker = line.who === 0 ? a : b;
+          if (speaker.kind === "cat") {
+            assert.match(line.text, CAT_SOUND, `the cat says "${line.text}"`);
+            assert.ok(!line.text.includes(a.name === speaker.name ? b.name : a.name) || speaker.name === "Kuro", "the cat doesn't use names");
+          }
+          if (line.text.includes("°")) {
+            assert.ok(context?.weather, "a temperature only with the weather");
+            assert.match(line.text, new RegExp(`${Math.round(context.weather.temperature)}°${context.weather.unit}`));
+          }
+        });
+        const text = lines.map((l) => l.text).join(" / ");
+        if (lines.some((l) => (l.who === 0 ? a : b).kind === "vrm" && (l.text.includes(a.name) || l.text.includes(b.name)))) named[pair] += 1;
+        distinct.add(`${pair}: ${text}`);
+      }
     }
-  }
+  });
   for (const pair of ["vv", "vc", "cv"]) assert.ok(named[pair] / runs[pair] >= 0.15, `${pair}: names in ${named[pair]} of ${runs[pair]} chats`);
   assert.ok(distinct.size >= 150, `${distinct.size} different chats`);
   assert.ok(CHATS.length >= 150, `${CHATS.length} chats`);

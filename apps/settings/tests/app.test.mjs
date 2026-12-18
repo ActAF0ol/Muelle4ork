@@ -2100,9 +2100,9 @@ test("camera through ui.com: forgetting the key clears the console and camera, a
 });
 
 const companionList = [
-  { id: "cutegirl", name: "Cute Girl", author: "Mijuuri", credit: "Cute Girl by Mijuuri", license: "VRoid Hub license", redistribution: true, builtIn: true, kind: "vrm", thumbnail: "data:image/png;base64,AAAA", missing: false },
+  { id: "cutegirl", name: "Lizzy", author: "Mijuuri", credit: "Lizzy: the \"Cute Girl\" model by Mijuuri", license: "VRoid Hub license", redistribution: true, builtIn: true, kind: "vrm", thumbnail: "data:image/png;base64,AAAA", missing: false },
   { id: "chloe", name: "Chloe", author: "C", credit: "Chloe by C", license: "", redistribution: true, builtIn: true, kind: "vrm", thumbnail: null, missing: true },
-  { id: "plu", name: "Plu", author: "Plu", credit: "Plu by Plu, used with the creator's permission", license: "", redistribution: false, builtIn: true, kind: "vrm", thumbnail: null, missing: false },
+  { id: "plu", name: "Ashley", author: "Plu", credit: "Ashley: the \"Plu v2.0\" model by Plu, used with the creator's permission", license: "", redistribution: false, builtIn: true, kind: "vrm", thumbnail: null, missing: false },
   { id: "kuro", name: "Kuro", author: "Muelle", credit: "Kuro by Muelle", license: "", redistribution: null, builtIn: true, kind: "cat", thumbnail: null, missing: false },
   { id: "user-mika", name: "Mika", author: "Ana", credit: null, license: "CC BY", redistribution: null, builtIn: false, kind: "vrm", thumbnail: null, missing: false },
   { id: "user-robo", name: "Robo", author: "", credit: null, license: "", redistribution: null, builtIn: false, kind: "vrm", thumbnail: null, missing: false },
@@ -2121,17 +2121,17 @@ test("companion cards put characters out, at most four, and the last one can be 
     assert.ok(html.includes(text), text);
   }
   assert.equal((html.match(new RegExp(`>${texts.en.companionsBuiltIn}<`, "g")) ?? []).length, 4);
-  assert.equal(companionCheck(view, "Cute Girl").props.disabled, false, "the last one out can be put away (0.1.61)");
+  assert.equal(companionCheck(view, "Lizzy").props.disabled, false, "the last one out can be put away (0.1.61)");
   assert.equal(companionCheck(view, "Chloe").props.disabled, true, "a missing model cannot come out");
-  for (const name of ["Plu", "Kuro", "Mika"]) {
+  for (const name of ["Ashley", "Kuro", "Mika"]) {
     companionCheck(view, name).props.onChange({ target: { checked: true } });
   }
   assert.deepEqual(view.calls.at(-1), { companionCharacters: ["cutegirl", "plu", "kuro", "user-mika"] });
   assert.equal(companionCheck(view, "Robo").props.disabled, true, "four at once");
-  assert.equal(companionCheck(view, "Cute Girl").props.disabled, false);
-  companionCheck(view, "Cute Girl").props.onChange({ target: { checked: false } });
+  assert.equal(companionCheck(view, "Lizzy").props.disabled, false);
+  companionCheck(view, "Lizzy").props.onChange({ target: { checked: false } });
   assert.deepEqual(view.calls.at(-1), { companionCharacters: ["plu", "kuro", "user-mika"] });
-  for (const [name, left] of [["Plu", ["kuro", "user-mika"]], ["Mika", ["kuro"]], ["Kuro", []]]) {
+  for (const [name, left] of [["Ashley", ["kuro", "user-mika"]], ["Mika", ["kuro"]], ["Kuro", []]]) {
     assert.equal(companionCheck(view, name).props.disabled, false, name);
     companionCheck(view, name).props.onChange({ target: { checked: false } });
     assert.deepEqual(view.calls.at(-1), { companionCharacters: left }, name);
@@ -2171,8 +2171,8 @@ test("with Desktop companions on and nobody checked, the Characters card says ho
   const html = renderToStaticMarkup(view.body());
   assert.ok(html.indexOf(texts.en.companionsCharactersHint) < html.indexOf(texts.en.companionsNoneOut), "under the card's own hint");
   assert.ok(html.indexOf(texts.en.companionsNoneOut) < html.indexOf("companion-grid"), "above the characters");
-  for (const name of ["Cute Girl", "Plu", "Kuro", "Mika", "Robo"]) assert.equal(companionCheck(view, name).props.disabled, false, name);
-  companionCheck(view, "Plu").props.onChange({ target: { checked: true } });
+  for (const name of ["Lizzy", "Ashley", "Kuro", "Mika", "Robo"]) assert.equal(companionCheck(view, name).props.disabled, false, name);
+  companionCheck(view, "Ashley").props.onChange({ target: { checked: true } });
   assert.equal(hint(view), undefined, "gone once someone is out");
   // Not while companions are off, and not without the companion program (nothing can be checked then).
   for (const [config, native] of [
@@ -2201,6 +2201,174 @@ test("adding a character asks Windows for a .vrm and explains a refusal", async 
   refused.button(texts.en.companionsAdd);
   await settle();
   assert.ok(renderToStaticMarkup(refused.body()).includes(texts.en.companionsAddFormat));
+});
+
+const PERSONALITY_NAMES = ["Sweet", "Spunky", "Flirty", "Tough", "Tsundere", "Yandere", "Shy", "Annoying"];
+const personalityPicker = (view, name) => [...elements(view.body())].find((node) =>
+  node.props.label === texts.en.companionsPersonalityFor.replace("{name}", name) && typeof node.props.onChange === "function");
+const personalityRows = (view) => [...elements(view.body())].find((node) => node.props.className === "companion-personalities").props.children;
+const personalityHint = (view, name) => personalityRows(view).find((row) => row.props.label === name).props.hint;
+
+test("each woman has a personality picker that shows her default, and Kuro is just a cat (0.1.62)", async () => {
+  const en = texts.en;
+  const view = fixture("companionCards", {}, undefined, { companions: companionList });
+  // The built-in women have theirs before the list arrives.
+  assert.deepEqual(["Lizzy", "Chloe", "Ashley"].map((name) => personalityPicker(view, name).props.value), ["spunky", "tsundere", "sweet"]);
+  await view.mount();
+  for (const [name, personality] of [["Lizzy", "spunky"], ["Chloe", "tsundere"], ["Ashley", "sweet"], ["Mika", "sweet"], ["Robo", "sweet"]]) {
+    const picker = personalityPicker(view, name);
+    assert.equal(picker.props.value, personality, name);
+    assert.equal(picker.props.disabled, false, `${name}: a missing model can still be given one`);
+    assert.deepEqual(picker.props.options.map((option) => option.value),
+      ["sweet", "spunky", "flirty", "tough", "tsundere", "yandere", "shy", "annoying"], name);
+    assert.deepEqual(picker.props.options.map((option) => option.label), PERSONALITY_NAMES.map((key) => en[`companionsPersonality${key}`]), name);
+  }
+  assert.equal(personalityPicker(view, "Kuro"), undefined, "Kuro has no personality to pick");
+  // The women first, each described by her personality; Kuro last, with her note.
+  assert.deepEqual(personalityRows(view).map((row) => [row.key, row.props.label, row.props.hint]), [
+    ["cutegirl", "Lizzy", en.companionsPersonalitySpunkyHint], ["chloe", "Chloe", en.companionsPersonalityTsundereHint],
+    ["plu", "Ashley", en.companionsPersonalitySweetHint], ["user-mika", "Mika", en.companionsPersonalitySweetHint],
+    ["user-robo", "Robo", en.companionsPersonalitySweetHint], ["kuro", "Kuro", en.companionsPersonalityCat],
+  ]);
+  const html = renderToStaticMarkup(view.body());
+  assert.match(html, new RegExp(`<section class="card-group" aria-label="${en.companionsPersonalities}">`));
+  assert.ok(html.indexOf("companion-grid") < html.indexOf(en.companionsPersonalitiesHint)
+    && html.indexOf(en.companionsPersonalitiesHint) < html.indexOf(en.companionsSizeHint), "after Characters, before Behavior");
+  // The picker itself shows the default as chosen.
+  const lizzy = renderToStaticMarkup(personalityPicker(view, "Lizzy"));
+  assert.deepEqual([...lizzy.matchAll(/<option value="(\w+)"[^>]* selected=""/g)].map(([, value]) => value), ["spunky"]);
+  assert.equal((lizzy.match(/<option /g) ?? []).length, 8);
+  assert.deepEqual(view.calls, [], "showing the defaults saves nothing");
+});
+
+test("choosing a personality saves the whole map and describes the new choice", async () => {
+  const view = fixture("companionCards", {}, undefined, { companions: companionList });
+  await view.mount();
+  personalityPicker(view, "Lizzy").props.onChange("yandere");
+  assert.deepEqual(view.calls.at(-1), { companionPersonalities: { cutegirl: "yandere" } });
+  assert.equal(personalityPicker(view, "Lizzy").props.value, "yandere");
+  assert.equal(personalityHint(view, "Lizzy"), texts.en.companionsPersonalityYandereHint);
+  personalityPicker(view, "Mika").props.onChange("shy");
+  assert.deepEqual(view.calls.at(-1), { companionPersonalities: { cutegirl: "yandere", "user-mika": "shy" } });
+  // Back to her default is a choice too, and stays saved.
+  personalityPicker(view, "Lizzy").props.onChange("spunky");
+  assert.deepEqual(view.calls.at(-1), { companionPersonalities: { cutegirl: "spunky", "user-mika": "shy" } });
+  assert.equal(personalityHint(view, "Mika"), texts.en.companionsPersonalityShyHint);
+  assert.equal(personalityHint(view, "Chloe"), texts.en.companionsPersonalityTsundereHint, "the others keep theirs");
+  assert.equal(view.calls.length, 3, "one save per change, nothing else");
+});
+
+test("a personality this version doesn't know shows her default, and is dropped with any cat's on the next save", async () => {
+  const saved = { cutegirl: "grumpy", chloe: "shy", kuro: "flirty", "user-mika": 7, plu: null };
+  const view = fixture("companionCards", { companionPersonalities: saved }, undefined, { companions: companionList });
+  assert.doesNotThrow(() => renderToStaticMarkup(view.body()));
+  await view.mount();
+  assert.deepEqual(["Lizzy", "Chloe", "Ashley", "Mika"].map((name) => personalityPicker(view, name).props.value),
+    ["spunky", "shy", "sweet", "sweet"]);
+  assert.equal(personalityHint(view, "Lizzy"), texts.en.companionsPersonalitySpunkyHint);
+  assert.equal(personalityHint(view, "Kuro"), texts.en.companionsPersonalityCat);
+  assert.deepEqual(view.calls, [], "nothing is rewritten until the user picks");
+  personalityPicker(view, "Ashley").props.onChange("tough");
+  assert.deepEqual(view.calls.at(-1), { companionPersonalities: { chloe: "shy", plu: "tough" } });
+
+  const { choosePersonality } = view.module("CompanionsSection.tsx");
+  const { personalityOf } = view.module("config.ts");
+  assert.deepEqual(choosePersonality(undefined, "user-a", "annoying"), { "user-a": "annoying" });
+  assert.deepEqual(choosePersonality({ a: "bogus", kuro: "shy", b: "tough" }, "c", "flirty", ["kuro"]), { b: "tough", c: "flirty" });
+  assert.equal(personalityOf(undefined, "chloe"), "tsundere");
+  assert.equal(personalityOf({ cutegirl: "grumpy" }, "cutegirl"), "spunky");
+  assert.equal(personalityOf({}, "user-new"), "sweet");
+  assert.equal(personalityOf({}, "constructor"), "sweet", "only the table's own entries count");
+  assert.equal(personalityOf({ chloe: "toString" }, "chloe"), "tsundere");
+  // Read as muelle_config reads it: any case, spaces around.
+  assert.equal(personalityOf({ plu: " Yandere " }, "plu"), "yandere");
+  assert.deepEqual(choosePersonality({ chloe: "SHY" }, "plu", "sweet"), { chloe: "shy", plu: "sweet" });
+});
+
+test("without the companion program, the saved personalities show but stay", async () => {
+  const view = fixture("companionCards", { companionPersonalities: { plu: "shy" } }, undefined,
+    { companions: notInstalledList, companionsInstalled: false });
+  await view.mount();
+  for (const [name, personality] of [["Lizzy", "spunky"], ["Ashley", "shy"], ["Mika", "sweet"]]) {
+    assert.equal(personalityPicker(view, name).props.value, personality, name);
+    assert.equal(personalityPicker(view, name).props.disabled, true, name);
+  }
+  assert.equal(personalityPicker(view, "Kuro"), undefined);
+  assert.deepEqual(view.calls, []);
+});
+
+test("a character the user adds gets a picker, and her personality goes when she is removed", async () => {
+  const added = { ...companionList[5], id: "user-new", name: "Newcomer" };
+  const view = fixture("companionCards", { companionCharacters: [], companionPersonalities: { "user-mika": "annoying", chloe: "flirty" } },
+    undefined, { companions: companionList, added });
+  await view.mount();
+  assert.equal(personalityPicker(view, "Newcomer"), undefined);
+  view.button(texts.en.companionsAdd);
+  await settle();
+  assert.equal(personalityPicker(view, "Newcomer").props.value, "sweet");
+  assert.equal(personalityHint(view, "Newcomer"), texts.en.companionsPersonalitySweetHint);
+  assert.equal(personalityPicker(view, "Mika").props.value, "annoying");
+  assert.deepEqual(view.calls, []);
+  personalityPicker(view, "Newcomer").props.onChange("tough");
+  assert.deepEqual(view.calls.at(-1), { companionPersonalities: { "user-mika": "annoying", chloe: "flirty", "user-new": "tough" } });
+  const removeMika = () => [...elements(view.body())].find((node) => node.type === "button"
+    && node.props["aria-label"] === `${texts.en.companionsRemove}: Mika`).props.onClick();
+  removeMika();
+  await settle();
+  assert.deepEqual(view.companionCalls.at(-1), { remove: "user-mika" });
+  assert.deepEqual(view.calls.at(-1), { companionPersonalities: { chloe: "flirty", "user-new": "tough" } });
+  assert.equal(personalityPicker(view, "Mika"), undefined);
+
+  // Out on the desktop too: both go in one save.
+  const out = fixture("companionCards", { companionCharacters: ["user-mika", "kuro"], companionPersonalities: { "user-mika": "shy" } },
+    undefined, { companions: companionList });
+  await out.mount();
+  [...elements(out.body())].find((node) => node.type === "button" && node.props["aria-label"] === `${texts.en.companionsRemove}: Mika`).props.onClick();
+  await settle();
+  assert.deepEqual(out.calls, [{ companionCharacters: ["kuro"], companionPersonalities: {} }]);
+});
+
+test("every language names and describes each personality, each its own, and Kuro's note", () => {
+  for (const [language, t] of Object.entries(texts)) {
+    const names = PERSONALITY_NAMES.map((name) => t[`companionsPersonality${name}`]);
+    const hints = PERSONALITY_NAMES.map((name) => t[`companionsPersonality${name}Hint`]);
+    for (const text of [...names, ...hints, t.companionsPersonalities, t.companionsPersonalitiesHint, t.companionsPersonalityCat]) {
+      assert.ok(typeof text === "string" && text.trim(), language);
+    }
+    assert.equal(new Set(names).size, PERSONALITY_NAMES.length, `${language}: one name per personality`);
+    assert.equal(new Set(hints).size, PERSONALITY_NAMES.length, `${language}: one description per personality`);
+    assert.ok(t.companionsPersonalityFor.includes("{name}"), language);
+    assert.ok(t.companionsPersonalitiesHint.includes("Kuro") && t.companionsPersonalityCat.includes("Kuro"), language);
+    if (language === "en") continue;
+    for (const key of ["companionsPersonalities", "companionsPersonalitiesHint", "companionsPersonalityCat",
+      ...PERSONALITY_NAMES.map((name) => `companionsPersonality${name}Hint`)]) {
+      assert.notEqual(t[key], texts.en[key], `${language}.${key} is translated`);
+    }
+  }
+});
+
+test("Settings offers the personalities, in order, with the defaults the companions use", () => {
+  const { PERSONALITIES, DEFAULT_PERSONALITY, BUILT_IN_PERSONALITY } = fixture("companionCards").module("config.ts");
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const mate = readFileSync(`${root}apps/mate/src/personality.ts`, "utf8");
+  const list = mate.match(/export const PERSONALITIES = \[([^\]]*)\]/)?.[1];
+  assert.deepEqual(JSON.parse(`[${list}]`), [...PERSONALITIES]);
+  assert.match(mate, new RegExp(`export const DEFAULT_PERSONALITY: Personality = "${DEFAULT_PERSONALITY}";`));
+  const table = mate.match(/export const BUILT_IN_PERSONALITY[^=]*= \{([\s\S]*?)\};/)?.[1] ?? "";
+  assert.deepEqual(Object.fromEntries([...table.matchAll(/^\s*(\w+): "(\w+)"/gm)].map(([, id, personality]) => [id, personality])),
+    { ...BUILT_IN_PERSONALITY });
+  assert.deepEqual({ ...BUILT_IN_PERSONALITY }, { cutegirl: "spunky", chloe: "tsundere", plu: "sweet" });
+  // And as muelle_config keeps them: the same list, default and table, empty until the user picks.
+  const companions = readFileSync(`${root}crates/muelle-config/src/companions.rs`, "utf8");
+  const rust = companions.match(/pub const COMPANION_PERSONALITIES: \[&str; \d+\] = \[([^\]]*)\]/)?.[1];
+  assert.deepEqual(JSON.parse(`[${rust.replace(/,\s*$/, "")}]`), [...PERSONALITIES]);
+  assert.match(companions, new RegExp(`pub const COMPANION_DEFAULT_PERSONALITY: &str = "${DEFAULT_PERSONALITY}";`));
+  assert.match(companions, /pub const COMPANION_CAT: &str = "kuro";/);
+  const arms = companions.match(/pub fn companion_default_personality\(id: &str\) -> &'static str \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  assert.deepEqual(Object.fromEntries([...arms.matchAll(/"(\w+)" => "(\w+)"/g)].map(([, id, personality]) => [id, personality])),
+    { ...BUILT_IN_PERSONALITY });
+  const defaults = readFileSync(`${root}crates/muelle-config/src/lib.rs`, "utf8").match(/impl Default for Config \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  assert.match(defaults, /^\s*companion_personalities: BTreeMap::new\(\),$/m);
 });
 
 test("companion alarms are added, edited and removed within the shared limits", async () => {
@@ -2467,7 +2635,7 @@ test("without the companion program the page says how to add it, and every saved
     && !node.props.disabled);
   assert.deepEqual(live.map((node) => node.props.children), [en.companionsRemove, en.companionsRemove, en.companionsAdd]);
 
-  const names = ["Cute Girl", "Chloe", "Plu", "Kuro", "Mika", "Robo"];
+  const names = ["Lizzy", "Chloe", "Ashley", "Kuro", "Mika", "Robo"];
   assert.deepEqual(names.filter((name) => companionCheck(view, name).props.checked), ["Kuro", "Mika"]);
   for (const name of names) assert.equal(companionCheck(view, name).props.disabled, true, name);
   const flagged = body.filter((node) => node.props.className === "companion-card"

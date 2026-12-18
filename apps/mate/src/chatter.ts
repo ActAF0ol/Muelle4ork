@@ -12,9 +12,19 @@
 // may take the next turn. Every table is a shuffle bag (no line again before
 // the table is used up) in an order every companion's window shares, each
 // starting at her own place, so housemates don't echo each other.
+//
+// Personalities (0.1.62): a woman's personality (personality.ts) gives her
+// own lines for the little thoughts, housemates, greetings, the lead-in to a
+// fact, the apps, the welcome back and the windows (voices/): about two times
+// in three she says one of hers, else a shared one, each from its own shuffle
+// bag. The facts, the weather, the time, the battery and the breaks stay the
+// shared ones. Her personality also nudges how chatty she is (`chattinessFor`).
+// Sweet is the shared tables themselves; the cat has no personality.
 
 import type { AppKind, Context, Weather } from "./desktop";
+import { isPersonality, type Personality } from "./personality";
 import type { Gesture, Mood } from "./types";
+import { voiceOf, type Voice, type VoiceLine } from "./voices";
 
 export type Kind = "vrm" | "cat";
 
@@ -138,6 +148,24 @@ const WINDOW_CHATTY = 90;
 const WINDOW_WITHIN = 20;
 /** A housemate in a comment, when someone else is out, this often. */
 const HOUSEMATE = 0.35;
+/** A woman with a personality says one of her own lines this often when her voice has some for the topic (a shared one the rest of the time). */
+const VOICE_SHARE = 0.65;
+
+/**
+ * How talkative each personality is: a factor on the Settings slider before
+ * any pacing (the result clamped to 0 … 1). Shy says the least, annoying the
+ * most; sweet is the slider as it is. The cat is always sweet.
+ */
+export const CHATTINESS_SCALE: Readonly<Record<Personality, number>> = {
+  sweet: 1,
+  spunky: 1.15,
+  flirty: 1.05,
+  tough: 0.9,
+  tsundere: 0.95,
+  yandere: 1.1,
+  shy: 0.7,
+  annoying: 1.35,
+};
 
 const SILENT: ReadonlySet<AppKind> = new Set<AppKind>(["meeting", "video", "game"]);
 
@@ -1777,6 +1805,16 @@ function chattiness(value: number): number {
   return Number.isFinite(value) ? clamp(value, 0, 1) : 0.35;
 }
 
+/**
+ * The slider as a personality hears it: the user's chattiness (0 … 1, the
+ * default when not a number) times her `CHATTINESS_SCALE`, clamped to 0 … 1.
+ * Sweet (and anything unknown) is the slider as it is.
+ */
+export function chattinessFor(value: number, personality: Personality = "sweet"): number {
+  const scale = isPersonality(personality) ? CHATTINESS_SCALE[personality] : 1;
+  return clamp(chattiness(value) * scale, 0, 1);
+}
+
 function frac(x: number): number {
   return x - Math.floor(x);
 }
@@ -1803,9 +1841,10 @@ function seededRandom(seed: number): () => number {
  * The pacing for a chattiness, for one companion alone (exported for the
  * tests): the mean seconds between remarks, the seconds a remark keeps from
  * any other bubble, and the quiet start (plus `stagger` per later companion).
+ * With a personality, the slider is first scaled by `chattinessFor`.
  */
-export function pacing(value: number): { mean: number; after: number; start: number; stagger: number } {
-  const c = chattiness(value);
+export function pacing(value: number, personality: Personality = "sweet"): { mean: number; after: number; start: number; stagger: number } {
+  const c = chattinessFor(value, personality);
   return {
     mean: slide(c, GAP_QUIET, GAP_CHATTY),
     after: slide(c, AFTER_QUIET, AFTER_CHATTY),
@@ -1864,6 +1903,18 @@ class Bags {
 /** What a remark due now may be about (several of these share a topic). */
 type Choice = "fact" | "comment" | "period" | "hour" | "app" | "weather";
 
+/** A voice's remark lines as the shared tables hold them, made once per list. */
+const voiceLines = new WeakMap<readonly VoiceLine[], readonly Line[]>();
+function asLines(list: readonly VoiceLine[] | undefined): readonly Line[] | null {
+  if (!list || list.length === 0) return null;
+  let lines = voiceLines.get(list);
+  if (!lines) {
+    lines = list.map((l): Line => (typeof l === "string" ? [l, null] : [l[0], l[1]]));
+    voiceLines.set(list, lines);
+  }
+  return lines;
+}
+
 // ------------------------------------------------------------------ chatter
 
 export class Chatter {
@@ -1911,14 +1962,37 @@ export class Chatter {
   private windowUntil = -Infinity;
   private windowWhat: "open" | "moved" = "open";
   private windowSaid = -Infinity;
+  /** The slider itself as last seen (`chat` is it scaled for her personality). */
+  private slider = 0.35;
+  /** Her personality (always sweet for the cat) and its lines. */
+  private persona: Personality = "sweet";
+  private voice: Voice = {};
 
   constructor(
     readonly kind: Kind,
     readonly name: string,
     readonly index: number,
     private readonly rand: () => number = Math.random,
+    personality: Personality = "sweet",
   ) {
     this.bags = new Bags(index);
+    this.setPersonality(personality);
+  }
+
+  /** Her personality now (sweet for the cat, whatever was asked). */
+  get personality(): Personality {
+    return this.persona;
+  }
+
+  /**
+   * Changes her personality, live (Settings → Companions): her own lines and
+   * her chattiness follow from the next remark. Anything unknown is sweet; the
+   * cat stays sweet.
+   */
+  setPersonality(p: Personality): void {
+    this.persona = this.kind !== "cat" && isPersonality(p) ? p : "sweet";
+    this.voice = voiceOf(this.persona);
+    this.chat = chattinessFor(this.slider, this.persona);
   }
 
   /** Asked about once a second: a remark to say now, or null (most of the time). */
@@ -1927,7 +2001,8 @@ export class Chatter {
     const step = this.last === null ? 0 : clamp(now - this.last, 0, MAX_STEP);
     this.last = now;
     if (this.start === null) this.start = now;
-    this.chat = chattiness(input.settings.chattiness);
+    this.slider = input.settings.chattiness;
+    this.chat = chattinessFor(this.slider, this.persona);
     this.bags.today(input.wall);
     this.watch(input);
     this.retune(input);
@@ -1969,7 +2044,8 @@ export class Chatter {
    * ignores the schedule and `settings.talk`, never null.
    */
   now(input: ChatterInput): Remark {
-    this.chat = chattiness(input.settings.chattiness);
+    this.slider = input.settings.chattiness;
+    this.chat = chattinessFor(this.slider, this.persona);
     this.bags.today(input.wall);
     this.retune(input);
     const weather = this.weatherKind(input, true) === "report" && this.rand() < 0.35;
@@ -2132,9 +2208,22 @@ export class Chatter {
 
   // ---------------------------------------------------------------- topics
 
+  /**
+   * A line for a topic from her own voice `VOICE_SHARE` of the time when it
+   * has some, else from the shared table: each list its own shuffle bag (hers
+   * keyed by her personality too). Without lines of her own (sweet, the cat,
+   * a topic her voice leaves out) it is the shared bag alone, with no random
+   * draw, exactly as before personalities. `own` says which it was.
+   */
+  private mix<T>(key: string, own: readonly T[] | null | undefined, shared: readonly T[]): { item: T; own: boolean } {
+    if (own && own.length > 0 && this.rand() < VOICE_SHARE) return { item: this.bags.pick(`${key}~${this.persona}`, own), own: true };
+    return { item: this.bags.pick(key, shared), own: false };
+  }
+
   private factRemark(): Remark {
     const cat = this.kind === "cat";
-    const lead = fill(this.bags.pick(`lead-${this.kind}`, cat ? CAT_LEADS : LEADS), { name: this.name });
+    // Her personality may change the lead-in; the fact itself is always a shared one.
+    const lead = fill(this.mix(`lead-${this.kind}`, this.voice.factLeads, cat ? CAT_LEADS : LEADS).item, { name: this.name });
     const fact = this.bags.pick("facts", FACTS);
     const r = this.rand();
     const gesture: Gesture = cat ? (r < 0.75 ? "talk" : "tilt") : r < 0.6 ? "talk" : r < 0.75 ? "tilt" : r < 0.9 ? "chin" : "fingerHeart";
@@ -2161,8 +2250,15 @@ export class Chatter {
         }
       }
       const about = other?.kind === "cat" ? "cat" : "vrm";
-      line = this.bags.pick(`house-${this.kind}-${about}`, HOUSEMATES[cat ? "cat" : "vrm"][about]);
-      vars = { name: this.name, o: other?.name.trim() ?? "" };
+      const o = other?.name.trim() ?? "";
+      // Her voice's lines about a woman are only ever said about a woman; about the cat, its own (if any).
+      const own = about === "cat" ? this.voice.aboutCat : this.voice.aboutHousemate;
+      const picked = this.mix(`house-${this.kind}-${about}`, asLines(own), HOUSEMATES[cat ? "cat" : "vrm"][about]);
+      line = picked.item;
+      // The shared lines name the housemate {o}; a voice's name her {name}.
+      vars = picked.own ? { name: o } : { name: this.name, o };
+    } else if (this.voice.comments?.length && this.rand() < VOICE_SHARE) {
+      line = this.bags.pick(`comment-${this.kind}~${this.persona}`, asLines(this.voice.comments) ?? COMMENTS);
     } else if (!cat && this.rand() < WONDERING) {
       line = [this.bags.pick("wonder", WONDERS), null];
     } else {
@@ -2207,7 +2303,7 @@ export class Chatter {
   private backRemark(input: ChatterInput): Remark {
     this.backSaid = input.now;
     const cat = this.kind === "cat";
-    const [text, detail] = this.bags.pick(`back-${this.kind}`, cat ? CAT_BACK_LINES : BACK_LINES);
+    const [text, detail] = this.mix(`back-${this.kind}`, asLines(this.voice.backRemarks), cat ? CAT_BACK_LINES : BACK_LINES).item;
     return this.remark("back", fill(text, { name: this.name }), detail, cat ? "bounce" : this.rand() < 0.5 ? "waveBoth" : "talk", "happy");
   }
 
@@ -2217,7 +2313,8 @@ export class Chatter {
     const cat = this.kind === "cat";
     const what = this.windowWhat;
     const table = what === "moved" ? (cat ? CAT_WINDOW_MOVED : WINDOW_MOVED) : cat ? CAT_WINDOW_OPENED : WINDOW_OPENED;
-    const [text, detail] = this.bags.pick(`window-${this.kind}-${what}`, table);
+    const own = asLines(what === "moved" ? this.voice.windowMoved : this.voice.windowOpened);
+    const [text, detail] = this.mix(`window-${this.kind}-${what}`, own, table).item;
     const gesture: Gesture = what === "moved" ? (cat ? "bounce" : "cheer") : "tilt";
     return this.remark("window", text, detail, gesture, what === "moved" ? "surprised" : "happy");
   }
@@ -2290,7 +2387,8 @@ export class Chatter {
   private periodRemark(input: ChatterInput, period: Period): Remark {
     this.periodsSaid.add(period);
     const cat = this.kind === "cat";
-    const [text, detail] = this.bags.pick(`period-${this.kind}-${period}`, (cat ? CAT_PERIOD_LINES : PERIOD_LINES)[period]);
+    const own = asLines(this.voice.greetings?.[period]);
+    const [text, detail] = this.mix(`period-${this.kind}-${period}`, own, (cat ? CAT_PERIOD_LINES : PERIOD_LINES)[period]).item;
     const vars = { name: this.name, day: WEEKDAYS[dayOf(input.wall).getDay()] ?? "the weekend" };
     const [vrmGesture, catGesture, mood] = PERIOD_ACT[period];
     return this.remark(periodTopic(period), fill(text, vars), detail === null ? null : fill(detail, vars), cat ? catGesture : vrmGesture, mood);
@@ -2338,7 +2436,7 @@ export class Chatter {
   private appRemark(input: ChatterInput, app: Talky): Remark {
     this.appSaid.set(app, input.now);
     const cat = this.kind === "cat";
-    const [text, detail] = this.bags.pick(`app-${this.kind}-${app}`, (cat ? CAT_APP_LINES : APP_LINES)[app]);
+    const [text, detail] = this.mix(`app-${this.kind}-${app}`, asLines(this.voice.apps?.[app]), (cat ? CAT_APP_LINES : APP_LINES)[app]).item;
     const vars = { name: this.name };
     const [vrmGesture, catGesture] = APP_ACT[app];
     return this.remark("app", fill(text, vars), detail === null ? null : fill(detail, vars), cat ? catGesture : vrmGesture, "happy");
@@ -2380,10 +2478,36 @@ export interface ScriptLine {
 export interface Speaker {
   kind: Kind;
   name: string;
+  /** A woman's personality (0.1.62); sweet when left out. The cat ignores it. */
+  personality?: Personality;
 }
 
 /** Who talks to whom: "v" a woman (VRM), "c" the cat; the starter first. */
 type Pair = "vv" | "vc" | "cv" | "cc";
+
+/** A speaker's personality for her lines: a woman's own (sweet when none or unknown); the cat is always sweet. */
+function personalityOfSpeaker(s: Speaker): Personality {
+  return s.kind !== "cat" && isPersonality(s.personality) ? s.personality : "sweet";
+}
+
+/** How often she says a line of her personality's own instead of a shared one, when it has some (0.1.62). */
+const OWN_LINE = 0.7;
+
+/** A trimmed name, or undefined when there is none. */
+function nameOrNone(name: unknown): string | undefined {
+  return typeof name === "string" && name.trim() ? name.trim() : undefined;
+}
+
+/** A voice's lines that can be said: those with `{name}` only when there is a name. */
+function sayable(lines: readonly string[] | undefined, name: string | undefined): readonly string[] {
+  if (!lines?.length) return [];
+  return name ? lines : lines.filter((l) => !l.includes("{name}"));
+}
+
+/** `{name}` filled in (only `{name}`: voices use no other placeholder). */
+function withName(text: string, name: string | undefined): string {
+  return name ? text.split("{name}").join(name) : text;
+}
 
 interface Scene {
   weather: Weather | null;
@@ -2397,6 +2521,13 @@ export interface ChatTemplate {
   pair: Pair;
   /** Only when this holds (the weather, the time of day). */
   when?: (scene: Scene) => boolean;
+  /**
+   * Only for these personalities (0.1.62): `a` the starter's, `b` the
+   * other's; a side left out is anyone (and the cat's side is always left
+   * out). Never only sweet ones: two sweet companions keep today's chats.
+   * Without it, the chat is one of today's, for anyone.
+   */
+  who?: { a?: readonly Personality[]; b?: readonly Personality[] };
   lines: readonly (readonly [text: string, gesture: Gesture, mood: Mood])[];
 }
 
@@ -2848,6 +2979,110 @@ const HOUSE_CHATS: readonly ChatTemplate[] = [
 /** Every chat (exported for the tests). */
 export const CHATS: readonly ChatTemplate[] = [...FIRST_CHATS, ...HOUSE_CHATS];
 
+/** A chat for some personalities, written like `chat` ("text|gesture|mood"). */
+function duo(id: string, pair: Pair, who: NonNullable<ChatTemplate["who"]>, lines: readonly string[], when?: (scene: Scene) => boolean): ChatTemplate {
+  return when ? { id, pair, who, when, lines: lines.map(line) } : { id, pair, who, lines: lines.map(line) };
+}
+
+/**
+ * Chats for their personalities (0.1.62), each for the `who` it names; when
+ * one fits, it comes about 60 % of the time (today's chats otherwise). The
+ * women may use their personality gestures (a pout with an "angry" mood), the
+ * cat says cat things. Wholesome like everything here: the yandere is only the
+ * cute, comedic kind, and the annoying one is silly, never mean.
+ */
+export const PERSONALITY_CHATS: readonly ChatTemplate[] = [
+  // A yandere starts, with anyone: comically jealous of the user's attention.
+  duo("yan-next-pat", "vv", { a: ["yandere"] }, ["{b}~ let's make a deal.|stare|neutral", "A deal?|tilt|neutral", "The next head pat is mine~ ♡|heart", "And the one after that, {a}?|chin", "Also mine~ Ehehe~ ♡|fingerHeart"]),
+  duo("yan-favorite", "vv", { a: ["yandere"] }, ["{b}, who's their favorite, do you think?|stare|neutral", "Hmm… all of us?|tilt", "Wrong~ It's me~ ♡|heart", "You're so sure, {a}~|peace", "I practice my smile every day~ ♡|stare"]),
+  duo("yan-schedule", "vv", { a: ["yandere"] }, ["I made a schedule, {b}~|talk", "Ooh, for what?|tilt", "Every minute: stay close to them~ ♡|stare", "That's… every minute, {a}.|chin|neutral", "Exactly~ ♡|heart"]),
+  duo("yan-cursor-spot", "vv", { a: ["yandere"] }, ["{b}, the spot by the cursor is mine~|stare|neutral", "Since when, {a}?|tilt|surprised", "Since forever~ I called it~ ♡|fingerHeart", "Can I borrow it for a minute?|tilt", "…Thirty seconds. I'm counting~ ♡|pout|angry"]),
+  // Anyone, then a yandere.
+  duo("yan-every-second", "vv", { b: ["yandere"] }, ["{b}, they're working so hard today~|talk", "I know~ I've cheered every second~ ♡|stare", "Every second, {b}?|tilt|surprised", "Every single one~ ♡|heart"]),
+  duo("yan-cushion", "vv", { b: ["yandere"] }, ["{b}, wanna share the comfy cushion?|tilt", "Only the half closest to them~ ♡|stare", "Ehehe~ deal, {b}!|peace"]),
+  duo("yan-yan", "vv", { a: ["yandere"], b: ["yandere"] }, ["{b}… are you smiling at them?|stare|neutral", "Are YOU smiling at them, {a}?|stare|neutral", "…We both are.|pout|angry", "Then let's take turns~ ♡|fingerHeart", "Me first~ ♡|heart"]),
+  duo("yan-tsun", "vv", { a: ["yandere"], b: ["tsundere"] }, ["{b}, you like them too, don't you~?|stare", "W-what? No! Not at all!|armsCrossed|surprised", "Good~ Then they're all mine~ ♡|heart", "…I didn't say THAT either, {a}!|pout|angry"]),
+
+  // A shy one starts.
+  duo("shy-liked-dance", "vv", { a: ["shy"] }, ["U-um… {b}?|fidget|neutral", "Yes?|tilt", "N-never mind… ehehe…|shy", "Tell me~ I won't laugh!|fingerHeart", "I… I liked your dance today.|fidget", "Aww~ thank you, {a}!|heart"]),
+  duo("shy-cookie", "vv", { a: ["shy"] }, ["{b}… c-can I have half your cookie?|fidget|neutral", "Of course~ here, {a}!|cheer", "Th-thank you… it's yummy…|shy"]),
+  duo("shy-concert", "vv", { a: ["shy"] }, ["La… la…|sway|relaxed", "Ooh, sing louder, {a}~|tilt", "N-no way… only you can hear…|shy", "Then it's our secret concert~ ♪|peace"]),
+  // Anyone, then a shy one.
+  duo("shy-ribbon", "vv", { b: ["shy"] }, ["Hi hi, {b}~!|waveBoth", "H-hi…|wave|neutral", "Your ribbon is so pretty today~|fingerHeart", "U-um… th-thank you, {a}…|hairTwirl"]),
+  duo("shy-shy", "vv", { a: ["shy"], b: ["shy"] }, ["U-um…|fidget|neutral", "Um…|fidget|neutral", "Y-you go first, {b}…|shy", "N-no, you first, {a}…|shy", "…Ehehe.|hairTwirl"]),
+
+  // An annoying one starts: silly, never mean.
+  duo("annoy-hey", "vv", { a: ["annoying"] }, ["Hey. Hey. {b}.|pester", "…What is it, {a}?|tilt|neutral", "Hi~!|waveBoth", "That's it?|chin|neutral", "Hey. Hey.|pester"]),
+  duo("annoy-done-yet", "vv", { a: ["annoying"] }, ["{b}, are they done yet?|tapFoot|neutral", "Not yet~ they're busy.|talk", "How about now?|tilt", "…Still no, {a}.|chin|neutral", "Now?|pester", "Ehehe~ shh!|fingerHeart"]),
+  duo("annoy-poke", "vv", { a: ["annoying"] }, ["Poke.|talk", "Eh?|tilt|surprised", "Poke, poke~|bounce", "{a}~! Stop it~ Ehehe!|shy", "One more poke, {b}. For luck~|peace"]),
+  // Anyone, then an annoying one.
+  duo("annoy-nap", "vv", { b: ["annoying"] }, ["{b}, I'm gonna nap for a bit~|yawn|sleepy", "Sure~! …Are you asleep yet?|tilt", "Not with you asking, {b}!|pout|angry", "Ehehe~ goodnight~! …Now?|pester"]),
+  duo("annoy-annoy", "vv", { a: ["annoying"], b: ["annoying"] }, ["Hey, {b}.|pester", "Hey, {a}.|pester", "I said hey first.|handsOnHips", "I said it louder~|pester", "Hey hey hey hey~!|bounce", "Okay, you win~ Ehehe|peace"]),
+  // Annoying and tough, annoying and shy, annoying and spunky.
+  duo("annoy-tough", "vv", { a: ["annoying"], b: ["tough"] }, ["{b}. {b}. {b}~|pester", "What.|armsCrossed|neutral", "Just checking you're still cool~|peace", "Still cool. Shoo, {a}.|handsOnHips|neutral", "Okay! …Hey, {b}.|pester", "…Hmph. Hi.|armsCrossed"]),
+  duo("tough-annoy", "vv", { a: ["tough"], b: ["annoying"] }, ["{b}, quit tapping your foot.|armsCrossed|neutral", "I'm not tapping~|tapFoot", "You're tapping right now.|handsOnHips|neutral", "It's a dance, {a}~ Wanna join?|bounce", "…Fine. One step.|armsCrossed"]),
+  duo("annoy-shy", "vv", { a: ["annoying"], b: ["shy"] }, ["{b}~! Whatcha doing?|pester", "U-um… nothing…|fidget|neutral", "Can I do nothing with you?|tilt", "…O-okay. Quietly, {a}?|shy", "Super quietly~! …Hi.|fingerHeart"]),
+  duo("shy-annoy", "vv", { a: ["shy"], b: ["annoying"] }, ["{b}… u-um, a little quieter…?|fidget|neutral", "OKAY! …Oops. Okay~|cheer|surprised", "Ehehe… thank you…|shy", "Whisper champion, that's me~ ♪|peace"]),
+  duo("annoy-spunky", "vv", { a: ["annoying"], b: ["spunky"] }, ["Hey {b}! Hey! Hey!|pester", "HEY {a}! HEY! HEY!|pester", "…You're louder than me.|tilt|surprised", "Loudest in the house! Let's gooo!|cheer"]),
+
+  // A tough one starts: blunt, secretly protective.
+  duo("tough-quiet-cheer", "vv", { a: ["tough"] }, ["{b}. They've got a lot to do today.|handsOnHips|neutral", "Should we cheer for them?|tilt", "Quietly. No distractions.|armsCrossed|neutral", "Silent cheer, then~|fingerHeart", "…Good. That's the spirit, {b}.|handsOnHips"]),
+  duo("tough-squats", "vv", { a: ["tough"] }, ["Training time, {b}. Ten squats.|flex", "Ten?! Ehh…|tilt|surprised", "Fine. Five. And a snack after.|handsOnHips", "Deal, {a}~!|cheer"]),
+  // Anyone, then a tough one.
+  duo("tough-pudding", "vv", { b: ["tough"] }, ["{b}, can you open this pudding?|tilt|neutral", "Hand it over.|handsOnHips|neutral", "Wow, one try~!|clap|surprised", "Obviously. Enjoy, {a}.|flex"]),
+  duo("tough-tsun", "vv", { a: ["tough"], b: ["tsundere"] }, ["You worry about them a lot, {b}.|armsCrossed|neutral", "D-do not! Who said that?!|pout|angry", "Your face did.|handsOnHips", "Hmph! …They should take a break, though.|armsCrossed|neutral"]),
+  // Spunky vs tough: a friendly rivalry.
+  duo("spunky-tough-race", "vv", { a: ["spunky"], b: ["tough"] }, ["{b}! Race you to the top window!|cheer", "You'll lose, {a}.|armsCrossed|neutral", "Says who~?!|bounce", "Says the champion.|handsOnHips", "Ready, set… hey, wait for me!|bounce|surprised"]),
+  duo("tough-spunky-arm", "vv", { a: ["tough"], b: ["spunky"] }, ["{b}. Arm wrestle. Now.|flex|neutral", "Ooh, you're on, {a}~!|cheer", "Hope you stretched.|handsOnHips", "I never lose! …Often!|flex", "…Respect.|armsCrossed"]),
+
+  // A spunky one starts.
+  duo("spunky-everything", "vv", { a: ["spunky"] }, ["{b}! {b}! Let's do something fun!|bounce", "Like what, {a}?|tilt", "Everything! Dance, race, games!|cheer", "One at a time~?|chin", "Dance first! Let's gooo!|cheer"]),
+  duo("spunky-eleven", "vv", { a: ["spunky"] }, ["Rock-paper-scissors rematch, {b}!|cheer", "We played ten times already~|tilt", "Eleven is my lucky number!|peace", "Ehehe~ okay, one more, {a}!|fingerHeart"]),
+  // Anyone, then a spunky one.
+  duo("spunky-jumping-jacks", "vv", { b: ["spunky"] }, ["{b}, I'm a little sleepy~|yawn|sleepy", "Sleepy?! Quick, jumping jacks!|bounce", "Ehh~ how about stretching?|stretch|relaxed", "Stretch-jumping! Go go, {a}!|cheer"]),
+  duo("spunky-shy-dance", "vv", { a: ["spunky"], b: ["shy"] }, ["{b}! Dance with me! Right now!|bounce", "E-eh? In front of everyone…?|fidget|surprised", "Just us two~ a tiny dance!|peace", "…A t-tiny one. Okay, {a}.|shy", "Yay! Let's gooo~!|cheer"]),
+
+  // A flirty one starts: charming and PG.
+  duo("flirty-outfit", "vv", { a: ["flirty"] }, ["Hey {b}~ that outfit? Perfect on you.|wink", "Eh? Really~?|tilt|surprised", "Would I ever fib to you~?|hairTwirl", "Ehehe~ such a charmer, {a}!|peace"]),
+  duo("flirty-wave", "vv", { a: ["flirty"] }, ["Ne, {b}~ should we wave at them?|hairTwirl", "A big wave or a little wave?|tilt", "A wink~ works every time.|wink", "Teach me, {a}~!|cheer"]),
+  // Anyone, then a flirty one.
+  duo("flirty-secret", "vv", { b: ["flirty"] }, ["{b}, how do you always look so good?|tilt", "Confidence~ and a good ribbon.|wink", "Teach me your secrets~|fingerHeart", "Lesson one: smile like this, {a}~|wink"]),
+  // Shy and flirty, flirty and tsundere.
+  duo("flirty-shy-smile", "vv", { a: ["flirty"], b: ["shy"] }, ["{b}~ your smile is lovely, you know.|wink", "E-eh?! M-me?|shy|surprised", "Mm-hm~ show it more often~|hairTwirl", "U-um… like this, {a}…?|fidget", "Perfect~ ♡|fingerHeart"]),
+  duo("shy-flirty-wink", "vv", { a: ["shy"], b: ["flirty"] }, ["U-um, {b}… how do you wink?|fidget|neutral", "Easy~ like this!|wink", "L-like th… both eyes closed…|shy", "That's a blink, {a}~ Adorable!|peace"]),
+  duo("flirty-tsun", "vv", { a: ["flirty"], b: ["tsundere"] }, ["{b}~ you look extra lovely today.|wink", "W-what?! Stop that!|armsCrossed|surprised", "Never~ ♡|wink", "…Hmph. You look nice too, {a}. I guess.|pout|angry"]),
+
+  // A tsundere starts: prickly outside, caring inside.
+  duo("tsun-seat", "vv", { a: ["tsundere"] }, ["I saved you a seat, {b}. N-not on purpose!|armsCrossed|neutral", "Aww, thank you, {a}~|heart", "It was just… empty. That's all!|pout|angry", "Ehehe~ sure it was~|fingerHeart"]),
+  duo("tsun-proud", "vv", { a: ["tsundere"] }, ["Hmph. They're working hard. Whatever.|armsCrossed|neutral", "You're proud of them, {a}~|tilt", "I-I am not! …Maybe a little.|pout|angry", "A little a lot~?|peace", "Don't push it, {b}!|armsCrossed|surprised"]),
+  // Anyone, then a tsundere.
+  duo("tsun-pudding", "vv", { b: ["tsundere"] }, ["{b}~ want to share my pudding?|tilt", "I-it's not like I wanted any…|armsCrossed|neutral", "Okay~ I'll eat it all, then!|peace", "W-wait, {a}! Half. I'll take half.|pout|angry"]),
+  // Tsundere and sweet, two tsunderes.
+  duo("tsun-sweet-hair", "vv", { a: ["tsundere"], b: ["sweet"] }, ["{b}, your hair is messy. Hold still.|armsCrossed|neutral", "Ehehe~ you're fixing it for me?|tilt", "Only because it bugs me! …There.|pout|angry", "Thank you, {a}~ ♡|heart", "Hmph. You're… welcome.|shy"]),
+  duo("sweet-tsun-cookie", "vv", { a: ["sweet"], b: ["tsundere"] }, ["{b}~ thank you for the last cookie!|heart", "I didn't save it for you or anything!|armsCrossed|surprised", "It had a little heart on it~|fingerHeart", "It… came that way. Hmph.|pout|angry", "It was perfect, {b}~ ♡|hug"]),
+  duo("tsun-tsun", "vv", { a: ["tsundere"], b: ["tsundere"] }, ["Hmph. Hi, {b}.|armsCrossed|neutral", "Hmph. Hi yourself, {a}.|armsCrossed|neutral", "…I didn't miss you or anything.|pout|angry", "Me neither. At all.|pout|angry", "…Hug?|shy", "…Fine. A quick one.|hug"]),
+
+  // A woman and Kuro: she talks, the cat says cat things.
+  duo("yan-kuro-pets", "vc", { a: ["yandere"] }, ["{b}… do they pet you more than me?|stare|neutral", "Mrrp?|tilt|neutral", "So fluffy… no wonder~ Hmph~|pout|angry", "Purrrr~|headBump", "…Okay, we can share them~ ♡|heart"]),
+  duo("kuro-yan-spot", "cv", { b: ["yandere"] }, ["Purrrr~|slowBlink|relaxed", "{a}… is that my spot near them?|stare|neutral", "Mrrp~|loaf|relaxed", "Fine~ we'll share. Just this once~ ♡|heart"]),
+  duo("tough-kuro-patrol", "vc", { a: ["tough"] }, ["{b}. Report. Any bugs on patrol?|handsOnHips|neutral", "Mrrp!|bounce", "Good work, partner.|flex", "Nya~ ♪|bounce"]),
+  duo("kuro-tough-treat", "cv", { b: ["tough"] }, ["Mrrrow?|tilt|neutral", "No treats, {a}. Rules are rules.|armsCrossed|neutral", "Nyaa…|tilt|sad", "…Fine. One. Don't tell anyone.|handsOnHips", "Purrrr~ ♡|headBump"]),
+  duo("shy-kuro-pet", "vc", { a: ["shy"] }, ["U-um… {b}? Can I pet you?|fidget|neutral", "Mrrp~|headBump", "S-so soft… ehehe…|shy"]),
+  duo("annoy-kuro-hey", "vc", { a: ["annoying"] }, ["{b}. {b}. {b}~|pester", "…Mrrp.|tilt|neutral", "Hi! That's all~|waveBoth", "Mrrow… purr.|loaf|relaxed"]),
+  duo("tsun-kuro-pet", "vc", { a: ["tsundere"] }, ["I'm NOT petting you, {b}. Hmph.|armsCrossed|neutral", "Purrrr~|headBump", "…Okay. Maybe a little.|shy"]),
+  duo("spunky-kuro-chase", "vc", { a: ["spunky"] }, ["{b}! Chase the cursor with me!|cheer", "Nya nya!|bounce", "Go go go~! Let's gooo!|bounce", "Mrrrow~ ♪|bounce"]),
+  duo("flirty-kuro-style", "vc", { a: ["flirty"] }, ["{b}~ who's the most stylish kitty?|wink", "Mrrp~|slowBlink", "That's right~ you are.|hairTwirl"]),
+];
+
+/** How often a chat for their personalities comes when one fits (0.1.62). */
+const THEIR_CHATS = 0.6;
+
+/** Whether a chat is one for these personalities (`pa` the starter's, `pb` the other's). */
+function fitsWho(c: ChatTemplate, pa: Personality, pb: Personality): boolean {
+  const who = c.who;
+  return !!who && (!who.a || who.a.includes(pa)) && (!who.b || who.b.includes(pb));
+}
+
 /** The last few chats started from this window, so the same one doesn't come right back. */
 const recentChats: string[] = [];
 const RECENT_CHATS = 40;
@@ -2863,7 +3098,15 @@ export function chatScriptAt(a: Speaker, b: Speaker, context: Context | null, ra
   const sky = context?.weather;
   const weather = usable(sky) ? sky : null;
   const scene: Scene = { weather, band: weather ? band(weather) : null, hour: wall.getHours() };
-  const fits = CHATS.filter((c) => c.pair === pair && (!c.when || c.when(scene)));
+  const fitsScene = (c: ChatTemplate): boolean => c.pair === pair && (!c.when || c.when(scene));
+  const today = CHATS.filter((c) => !c.who && fitsScene(c));
+  // Chats for their personalities, about 60 % of the time when one fits. No
+  // draw when none does, so two sweet ones get today's chats exactly as before.
+  const pa = personalityOfSpeaker(a);
+  const pb = personalityOfSpeaker(b);
+  const theirs = [...CHATS, ...PERSONALITY_CHATS].filter((c) => fitsScene(c) && fitsWho(c, pa, pb));
+  const fits = theirs.length > 0 && (today.length === 0 || rand() < THEIR_CHATS) ? theirs : today;
+  if (!fits.length) return [];
   // Not one of the last few (up to 40, and never more than 60 % of the chats that fit, so some always remain).
   const keep = Math.min(RECENT_CHATS, Math.floor(fits.length * 0.6));
   const recent = keep > 0 ? recentChats.slice(-keep) : [];
@@ -2874,8 +3117,8 @@ export function chatScriptAt(a: Speaker, b: Speaker, context: Context | null, ra
   recentChats.push(picked.id);
   if (recentChats.length > RECENT_CHATS) recentChats.shift();
   const vars = {
-    a: a.name.trim() || (a.kind === "cat" ? "Kitty" : "friend"),
-    b: b.name.trim() || (b.kind === "cat" ? "Kitty" : "friend"),
+    a: nameOrNone(a.name) ?? (a.kind === "cat" ? "Kitty" : "friend"),
+    b: nameOrNone(b.name) ?? (b.kind === "cat" ? "Kitty" : "friend"),
     t: weather ? degrees(weather.temperature, weather.unit) : "",
   };
   return picked.lines.map(([spoken, gesture, mood], i) => {
@@ -2907,7 +3150,17 @@ export type GameMoment =
   | "petted" // Kuro being petted
   | "busy" // a picked partner who can't play now (tucked away, held, busy) declining
   | "sleepy" // the same, asleep from a nap the user asked for: a mumbled no
-  | "coming"; // a picked partner on another monitor heading over
+  | "coming" // a picked partner on another monitor heading over
+  // Meals together (0.1.62).
+  | "inviteCafe" // asking another one (or saying, alone) for a café break: coffee or tea and a little treat
+  | "inviteMeal" // the same for a proper meal
+  | "inviteDessert" // the same for dessert: cake, a parfait
+  | "itadakimasu" // just before the first bite or sip
+  | "yummy" // while eating or drinking
+  | "cheers" // raising her cup to the partner's
+  | "feed" // offering the partner a bite: "say aaah~"
+  | "fed" // after taking the offered bite
+  | "full"; // finishing: "gochisousama~"
 
 const GAME_LINES: Record<Kind, Record<GameMoment, readonly string[]>> = {
   vrm: {
@@ -2932,6 +3185,15 @@ const GAME_LINES: Record<Kind, Record<GameMoment, readonly string[]>> = {
     busy: ["Not right now~", "In a bit, okay?", "Gomen, later~!", "Give me a sec~"],
     sleepy: ["Zzz… later~", "Mmh… five more minutes…", "Zzz… mm-mm…", "Sleepy… later~"],
     coming: ["Coming~!", "On my way~!", "Wait for me~!", "Be right there~ ♪"],
+    inviteCafe: ["Coffee break~?", "Café time~? ♪", "Tea and a treat~?", "Let's go to the café~!", "A cozy café break~?", "Warm drinks together~?"],
+    inviteMeal: ["Let's eat together~!", "Meal time~! ♪", "I'm hungry~ let's eat!", "Food together~? ♪", "A proper meal~? Yes!", "Tummy's rumbling~ eat?"],
+    inviteDessert: ["Cake time~! ♪", "Dessert~? Yes please!", "Something sweet~?", "Sweets break~? ♡", "Let's share dessert~!", "Sugar time~! ♪"],
+    itadakimasu: ["Itadakimasu~!", "Let's dig in~! ♪", "It looks so good~!", "Itadakimasu~ ♡", "Time to eat~! ♪", "Waaah~ so pretty~!"],
+    yummy: ["Mmm, yummy~!", "Oishii~! ♡", "So good~ ♪", "Meccha oishii~!", "Mmm~ heavenly~", "Best one ever~! ♪"],
+    cheers: ["Cheers~! ♪", "Kanpai~!", "To us~! ♡", "Kanpai, bestie~!", "Clink~! ♪", "To friendship~! ♡"],
+    feed: ["Say aaah~ ♡", "Here, try this~!", "Aaah~ open up!", "One bite for you~ ♪", "Try some, bestie~!", "Here comes a bite~!"],
+    fed: ["Mmm! ♡ Thank you~", "Oishii~! ♡", "Ehehe, so good~", "Nom~! Yummy!", "Thank you, bestie~!", "Mmm~ sharing is best~"],
+    full: ["Gochisousama~! ♡", "So full~ ♪", "That was yummy~!", "Gochisousama deshita~!", "Ahh~ happy tummy~", "Thanks for the meal~ ♡"],
   },
   cat: {
     invite: ["Mrrp? Play?", "Nya nya?", "Mrrrow~?"],
@@ -2955,12 +3217,31 @@ const GAME_LINES: Record<Kind, Record<GameMoment, readonly string[]>> = {
     busy: ["Mrrow… later.", "Mrrp… not now.", "Nya… in a bit."],
     sleepy: ["Zzz… mrrp…", "Nyaaawn… nap.", "Mrrr… zzz…"],
     coming: ["Mrrp! Mrrp~!", "Nya nya~! Pitter-pat!", "Trot, trot~ mrrp!"],
+    inviteCafe: ["Mrrp? Milk?", "Nya~ snack time?", "Mrrrow~ treats?", "Mrrp~ café? Nya!", "Nya? Cream break?"],
+    inviteMeal: ["Nya! Food?", "Mrrp~ food time!", "Mrrrow~ hungry!", "Nya nya! Food bowl!", "Mrrp? Eat together?"],
+    inviteDessert: ["Nya~ sweet?", "Mrrp? Cream?", "Nyaa~ treat time!", "Mrrow~ sweets?", "Purr~ dessert?"],
+    itadakimasu: ["Nya~! ♪", "Mrrp! Sniff, sniff~", "Nyaa~ food!", "Mrrp~ nom time!", "Purr~ sniff~ ♪"],
+    yummy: ["Mrrp~ lap, lap~ ♪", "Nom nom, nya~", "Purrrr~ yum!", "Nya~ crunch, crunch!", "Mrrrow~ tasty!"],
+    cheers: ["Mrrp! ♪", "Nya~! Clink?", "Mrrrow~ ♪", "Nya! Paw up~!", "Purr~ boop the cup!"],
+    feed: ["Mrrp? Share?", "Nya~ for you?", "Mrrp~ here?", "Nya? A nibble~?", "Purr~ you try!"],
+    fed: ["Nom! Purrrr~ ♡", "Mrrp~ yum! ♡", "Nya~ tasty!", "Nyaa~ more?", "Purr~ nom nom~"],
+    full: ["Purrrr~ full~", "Mrrp~ nap now.", "Nyaa~ lick, lick~ ♡", "Mrrow~ round tummy~", "Purr~ so full~ zzz"],
   },
 };
 
-/** A short line (a few words) for a moment of a game. */
-export function gameLine(moment: GameMoment, kind: Kind, rand: () => number = Math.random): string {
+/**
+ * A short line (a few words) for a moment of a game. A woman with a
+ * personality says her voice's own line for the moment most of the time
+ * (about 70 %, when it has some), else the shared one; `name` is the partner,
+ * for her lines with `{name}` (left out without it). The cat ignores both.
+ */
+export function gameLine(moment: GameMoment, kind: Kind, rand: () => number = Math.random, personality: Personality = "sweet", name?: string): string {
   const lines = GAME_LINES[kind === "cat" ? "cat" : "vrm"][moment] ?? GAME_LINES.vrm.thanks;
+  if (kind !== "cat") {
+    const partner = nameOrNone(name);
+    const own = sayable(voiceOf(personality).games?.[moment], partner);
+    if (own.length && rand() < OWN_LINE) return withName(own[int(rand, own.length)], partner);
+  }
   return lines[int(rand, lines.length)];
 }
 
@@ -2981,7 +3262,8 @@ export type LifeEvent =
   | "petted" // (the cat) was petted by a woman
   | "won" // she won a game
   | "remark" // she just told the user something (a fact, the weather…)
-  | "leave"; // she went off to another monitor or was put away
+  | "leave" // she went off to another monitor or was put away
+  | "meal"; // she sat down to a meal, a café break or dessert nearby, without this one (0.1.62)
 
 /** How often she has nothing to say about another one's moment. */
 const REACT_QUIET = 0.2;
@@ -3064,6 +3346,12 @@ const REACTIONS: Record<LifeEvent, Record<Pair, readonly string[]>> = {
     cv: ["Mrrp… bye, {o}…", "Nya~ tail wave, bye-bye!", "Mrrow~?"],
     cc: ["Mrrp~ bye!", "Nya… come back soon~", "Mrrow~"],
   },
+  meal: {
+    vv: ["Ooh, that looks yummy, {o}~!", "Save me a bite, {o}~!", "Enjoy your meal, {o}~ ♪", "Smells so good over there~", "Eat well, {o}~!", "Ehehe~ itadakimasu, {o}!"],
+    vc: ["{o} is having a treat~!", "Yummy, {o}~?", "Eat up, {o}~ ♪", "Aww, {o} loves snack time~"],
+    cv: ["Mrrp? Sniff sniff~", "Nya~? Share, {o}?", "Mrrrow~ smells yummy!", "Purr~ a bite for me?"],
+    cc: ["Mrrp? Sniff, sniff…", "Nya! Snack time?", "Mrrrow~ share, {o}?", "Purr~ crunch, crunch~"],
+  },
 };
 
 /** The reaction lines, read-only, for the tests. */
@@ -3106,7 +3394,9 @@ const lastReactions = new Map<string, string>();
 /**
  * One short line `me` says to or about `other` for their moment, using their
  * names; null when she has nothing to say (the brain then stays quiet).
- * Kuro's lines are cat sounds; a woman may answer the cat in words.
+ * Kuro's lines are cat sounds; a woman may answer the cat in words. A woman
+ * with a personality (`me.personality`) says her voice's own word about 70 %
+ * of the time when it has one for the moment (`{name}` = the other's name).
  */
 export function reactLine(event: LifeEvent, me: Speaker, other: Speaker, context: Context | null, rand: () => number = Math.random): string | null {
   return reactLineAt(event, me, other, context, rand, new Date());
@@ -3118,6 +3408,22 @@ export function reactLineAt(event: LifeEvent, me: Speaker, other: Speaker, conte
   if (!table || !me || !other) return null;
   if (rand() < REACT_QUIET) return null;
   const pair = `${me.kind === "cat" ? "c" : "v"}${other.kind === "cat" ? "c" : "v"}` as Pair;
+  // A woman with a personality: her voice's own word most of the time (0.1.62); no draw for a sweet one.
+  const personality = personalityOfSpeaker(me);
+  const voiced = voiceOf(personality).reactions?.[event];
+  if (voiced?.length) {
+    const otherName = nameOrNone(other.name) ?? (other.kind === "cat" ? "Kitty" : "friend");
+    // Not one the shared table has too (so the two never say the same thing twice in a row).
+    const shared = new Set(table[pair].map((l) => l.split("{o}").join(otherName)));
+    const own = voiced.map((l) => withName(l, otherName)).filter((l) => !shared.has(l));
+    if (own.length && rand() < OWN_LINE) {
+      const key = `${event}-${pair}-${personality}`;
+      let i = int(rand, own.length);
+      if (own.length > 1 && own[i] === lastReactions.get(key)) i = (i + 1 + int(rand, own.length - 1)) % own.length;
+      lastReactions.set(key, own[i]);
+      return own[i];
+    }
+  }
   const sky = context?.weather;
   const weather = usable(sky) ? sky : null;
   let lines = table[pair];
